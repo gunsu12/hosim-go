@@ -76,59 +76,69 @@ func (s *service) CreateDraft(ctx context.Context, req CreateJournalRequest, act
 		return nil, err
 	}
 
-	// 4. Generate nomor voucher urut berikutnya
-	entryNumber, err := s.repo.GenerateNextEntryNumber(ctx, req.EntryType, periodInfo.PeriodKey)
-	if err != nil {
-		return nil, fmt.Errorf("gagal menghasilkan nomor voucher: %w", err)
-	}
-
-	now := time.Now().UTC()
-	entryID := uuid.NewV7().String()
-
-	// 5. Bentuk baris-baris rincian
-	lines := make([]*JournalEntryLine, len(req.Lines))
-	for i, l := range req.Lines {
-		acc := accMap[l.AccountID]
-		lines[i] = &JournalEntryLine{
-			ID:             uuid.NewV7().String(),
-			JournalEntryID: entryID,
-			LineNumber:     i + 1,
-			AccountID:      acc.ID,
-			AccountCode:    acc.Code,
-			AccountName:    acc.Name,
-			EntryPosition:  l.EntryPosition,
-			Amount:         decimal.NewFromFloat(l.Amount),
-			Memo:           l.Memo,
-			DepartmentID:   l.DepartmentID,
-			CreatedAt:      now,
+	// 4. Generate nomor voucher dan simpan draf dengan optimistic retry untuk mencegah tabrakan konkurensi (collision)
+	var entry *JournalEntry
+	maxRetries := 3
+	for attempt := 0; attempt < maxRetries; attempt++ {
+		entryNumber, err := s.repo.GenerateNextEntryNumber(ctx, req.EntryType, periodInfo.PeriodKey)
+		if err != nil {
+			return nil, fmt.Errorf("gagal menghasilkan nomor voucher: %w", err)
 		}
-	}
 
-	entry := &JournalEntry{
-		ID:              entryID,
-		EntryNumber:     entryNumber,
-		EntryDate:       entryDate,
-		FiscalPeriodID:  periodInfo.PeriodID,
-		FiscalPeriod:    periodInfo.PeriodKey,
-		EntryType:       req.EntryType,
-		Status:          JournalStatusDraft,
-		Description:     req.Description,
-		ReferenceNumber: req.ReferenceNumber,
-		CreatedAt:       now,
-		UpdatedAt:       now,
-		CreatedBy:       actor,
-		UpdatedBy:       actor,
-		Lines:           lines,
-	}
+		now := time.Now().UTC()
+		entryID := uuid.NewV7().String()
 
-	// 6. Ring 1: Validasi keseimbangan debit-kredit
-	if err := entry.Validate(); err != nil {
-		return nil, err
-	}
+		// 5. Bentuk baris-baris rincian
+		lines := make([]*JournalEntryLine, len(req.Lines))
+		for i, l := range req.Lines {
+			acc := accMap[l.AccountID]
+			lines[i] = &JournalEntryLine{
+				ID:             uuid.NewV7().String(),
+				JournalEntryID: entryID,
+				LineNumber:     i + 1,
+				AccountID:      acc.ID,
+				AccountCode:    acc.Code,
+				AccountName:    acc.Name,
+				EntryPosition:  l.EntryPosition,
+				Amount:         decimal.NewFromFloat(l.Amount),
+				Memo:           l.Memo,
+				DepartmentID:   l.DepartmentID,
+				CreatedAt:      now,
+			}
+		}
 
-	// 7. Simpan draf
-	if err := s.repo.SaveDraft(ctx, entry); err != nil {
-		return nil, err
+		entry = &JournalEntry{
+			ID:              entryID,
+			EntryNumber:     entryNumber,
+			EntryDate:       entryDate,
+			FiscalPeriodID:  periodInfo.PeriodID,
+			FiscalPeriod:    periodInfo.PeriodKey,
+			EntryType:       req.EntryType,
+			Status:          JournalStatusDraft,
+			Description:     req.Description,
+			ReferenceNumber: req.ReferenceNumber,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+			CreatedBy:       actor,
+			UpdatedBy:       actor,
+			Lines:           lines,
+		}
+
+		// 6. Ring 1: Validasi keseimbangan debit-kredit
+		if err := entry.Validate(); err != nil {
+			return nil, err
+		}
+
+		// 7. Simpan draf
+		if err := s.repo.SaveDraft(ctx, entry); err != nil {
+			errLower := strings.ToLower(err.Error())
+			if (strings.Contains(errLower, "unique") || strings.Contains(errLower, "duplicate")) && attempt < maxRetries-1 {
+				time.Sleep(time.Duration(15*(attempt+1)) * time.Millisecond)
+				continue
+			}
+			return nil, err
+		}
+		break
 	}
 
 	return ToJournalResponse(entry), nil
@@ -364,60 +374,70 @@ func (s *service) PostSystemJournal(ctx context.Context, cmd PostSystemJournalCo
 		return nil, err
 	}
 
-	// 3. Generate nomor voucher
-	entryNumber, err := s.repo.GenerateNextEntryNumber(ctx, cmd.EntryType, periodInfo.PeriodKey)
-	if err != nil {
-		return nil, err
-	}
-
-	now := time.Now().UTC()
-	entryID := uuid.NewV7().String()
-
-	lines := make([]*JournalEntryLine, len(cmd.Lines))
-	for i, l := range cmd.Lines {
-		acc := accMap[l.AccountID]
-		lines[i] = &JournalEntryLine{
-			ID:             uuid.NewV7().String(),
-			JournalEntryID: entryID,
-			LineNumber:     i + 1,
-			AccountID:      acc.ID,
-			AccountCode:    acc.Code,
-			AccountName:    acc.Name,
-			EntryPosition:  l.EntryPosition,
-			Amount:         decimal.NewFromFloat(l.Amount),
-			Memo:           l.Memo,
-			DepartmentID:   l.DepartmentID,
-			CreatedAt:      now,
+	// 3. Generate nomor voucher dan simpan posted entry dengan optimistic retry jika terjadi tabrakan nomor urut
+	var entry *JournalEntry
+	maxRetries := 3
+	for attempt := 0; attempt < maxRetries; attempt++ {
+		entryNumber, err := s.repo.GenerateNextEntryNumber(ctx, cmd.EntryType, periodInfo.PeriodKey)
+		if err != nil {
+			return nil, err
 		}
-	}
 
-	entry := &JournalEntry{
-		ID:              entryID,
-		EntryNumber:     entryNumber,
-		EntryDate:       cmd.EntryDate,
-		FiscalPeriodID:  periodInfo.PeriodID,
-		FiscalPeriod:    periodInfo.PeriodKey,
-		EntryType:       cmd.EntryType,
-		Status:          JournalStatusPosted, // Langsung disahkan
-		Description:     cmd.Description,
-		ReferenceNumber: cmd.ReferenceNumber,
-		PostedAt:        &now,
-		PostedBy:        &cmd.Actor,
-		CreatedAt:       now,
-		UpdatedAt:       now,
-		CreatedBy:       cmd.Actor,
-		UpdatedBy:       cmd.Actor,
-		Lines:           lines,
-	}
+		now := time.Now().UTC()
+		entryID := uuid.NewV7().String()
 
-	// Ring 1 check
-	if err := entry.Validate(); err != nil {
-		return nil, err
-	}
+		lines := make([]*JournalEntryLine, len(cmd.Lines))
+		for i, l := range cmd.Lines {
+			acc := accMap[l.AccountID]
+			lines[i] = &JournalEntryLine{
+				ID:             uuid.NewV7().String(),
+				JournalEntryID: entryID,
+				LineNumber:     i + 1,
+				AccountID:      acc.ID,
+				AccountCode:    acc.Code,
+				AccountName:    acc.Name,
+				EntryPosition:  l.EntryPosition,
+				Amount:         decimal.NewFromFloat(l.Amount),
+				Memo:           l.Memo,
+				DepartmentID:   l.DepartmentID,
+				CreatedAt:      now,
+			}
+		}
 
-	// Simpan & jalankan Ring 3 check secara atomik
-	if err := s.repo.CreatePostedEntry(ctx, entry); err != nil {
-		return nil, err
+		entry = &JournalEntry{
+			ID:              entryID,
+			EntryNumber:     entryNumber,
+			EntryDate:       cmd.EntryDate,
+			FiscalPeriodID:  periodInfo.PeriodID,
+			FiscalPeriod:    periodInfo.PeriodKey,
+			EntryType:       cmd.EntryType,
+			Status:          JournalStatusPosted, // Langsung disahkan
+			Description:     cmd.Description,
+			ReferenceNumber: cmd.ReferenceNumber,
+			PostedAt:        &now,
+			PostedBy:        &cmd.Actor,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+			CreatedBy:       cmd.Actor,
+			UpdatedBy:       cmd.Actor,
+			Lines:           lines,
+		}
+
+		// Ring 1 check
+		if err := entry.Validate(); err != nil {
+			return nil, err
+		}
+
+		// Simpan & jalankan Ring 3 check secara atomik
+		if err := s.repo.CreatePostedEntry(ctx, entry); err != nil {
+			errLower := strings.ToLower(err.Error())
+			if (strings.Contains(errLower, "unique") || strings.Contains(errLower, "duplicate")) && attempt < maxRetries-1 {
+				time.Sleep(time.Duration(15*(attempt+1)) * time.Millisecond)
+				continue
+			}
+			return nil, err
+		}
+		break
 	}
 
 	return entry, nil

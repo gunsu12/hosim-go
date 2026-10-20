@@ -34,7 +34,8 @@
   import {
     ChartOfAccountsPage,
     FiscalPeriodsPage,
-    FiscalYearsPage
+    FiscalYearsPage,
+    JournalsPage
   } from '$lib/pages/accounting';
 
   // Domain Finance & Tariff Pages
@@ -247,18 +248,7 @@
 
         <!-- 3.6 AKUNTANSI & KEUANGAN RS DOMAIN MODULES -->
         {:else if activeNav === 'accounting-journals'}
-          <ModulePlaceholder
-            title="Jurnal Umum & Transaksi Memorial (General Journal)"
-            description="Modul pencatatan transaksi jurnal umum double-entry berimbang (debit = kredit), jurnal penyesuaian, dan approval posting ke buku besar."
-            domainPackage="accounting/journal"
-            backendStatus="Sesuai PRD Akuntansi internal/accounting/PRD.md (Tahap 2: Journal Engine)"
-            plannedEndpoints={[
-              "POST /api/v1/accounting/journals (Input Transaksi Jurnal Double-Entry)",
-              "GET /api/v1/accounting/journals (Daftar & Filter Status Jurnal)",
-              "POST /api/v1/accounting/journals/:id/post (Posting ke Buku Besar)"
-            ]}
-            onBackToLauncher={handleNavigateToDesktop}
-          />
+          <JournalsPage />
 
         {:else if activeNav === 'accounting-ledger'}
           <ModulePlaceholder

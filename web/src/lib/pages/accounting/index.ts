@@ -6,3 +6,4 @@ export {
   FiscalPeriodsPage,
   FiscalYearsPage
 } from './fiscalperiod';
+export { JournalsPage } from './journal';

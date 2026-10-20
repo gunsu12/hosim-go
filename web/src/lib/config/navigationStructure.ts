@@ -124,7 +124,7 @@ export const navigationStructure: MenuItem[] = [
       {
         id: "accounting-journals",
         label: "Jurnal Umum Transaksi",
-        badge: "Tahap 2",
+        badge: "Aktif",
         permission: "accounting:read",
       },
       {
