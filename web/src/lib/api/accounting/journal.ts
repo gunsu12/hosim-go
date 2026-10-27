@@ -5,7 +5,9 @@ import type {
   JournalListResult,
   CreateJournalDTO,
   UpdateJournalDTO,
-  ReverseJournalDTO
+  ReverseJournalDTO,
+  BulkPostJournalsDTO,
+  BulkPostJournalsResult
 } from '../../types/accounting/journal';
 
 // ==========================================
@@ -95,3 +97,15 @@ export async function reversePostedJournal(id: string, payload: ReverseJournalDT
   });
   return res.data;
 }
+
+/**
+ * Mengesahkan banyak draf voucher jurnal ke Buku Besar sekaligus (POSTED)
+ */
+export async function bulkPostJournalsToGL(journalIds: string[]): Promise<BulkPostJournalsResult> {
+  const res = await authFetch<BulkPostJournalsResult>('/accounting/journals/bulk-post', {
+    method: 'POST',
+    body: JSON.stringify({ journal_ids: journalIds }),
+  });
+  return res.data;
+}
+

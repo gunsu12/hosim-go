@@ -78,29 +78,29 @@ var (
 
 // JournalEntry merepresentasikan header lembar voucher transaksi jurnal.
 type JournalEntry struct {
-	ID              string             `gorm:"primaryKey;type:varchar(36)" json:"id"`
-	EntryNumber     string             `gorm:"type:varchar(50);not null" json:"entry_number"`
-	EntryDate       time.Time          `gorm:"type:date;not null" json:"entry_date"`
-	FiscalPeriodID  string             `gorm:"type:varchar(36);not null;index" json:"fiscal_period_id"`
-	FiscalPeriod    string             `gorm:"type:varchar(7);not null;index" json:"fiscal_period"`
-	EntryType       JournalType        `gorm:"type:varchar(30);not null;index" json:"entry_type"`
-	Status          JournalStatus      `gorm:"type:varchar(20);not null;default:'DRAFT';index" json:"status"`
-	Description     string             `gorm:"type:text;not null" json:"description"`
-	ReferenceNumber *string            `gorm:"type:varchar(100)" json:"reference_number,omitempty"`
-	TotalDebit      decimal.Decimal    `gorm:"type:numeric(18,2);not null;default:0" json:"total_debit"`
-	TotalCredit     decimal.Decimal    `gorm:"type:numeric(18,2);not null;default:0" json:"total_credit"`
-	ReversedEntryID *string            `gorm:"type:varchar(36)" json:"reversed_entry_id,omitempty"`
-	ReversalReason  *string            `gorm:"type:text" json:"reversal_reason,omitempty"`
-	PostedAt        *time.Time         `gorm:"type:timestamptz" json:"posted_at,omitempty"`
-	PostedBy        *string            `gorm:"type:varchar(50)" json:"posted_by,omitempty"`
-	ReversedAt      *time.Time         `gorm:"type:timestamptz" json:"reversed_at,omitempty"`
-	ReversedBy      *string            `gorm:"type:varchar(50)" json:"reversed_by,omitempty"`
-	CreatedAt       time.Time          `gorm:"type:timestamptz;not null;default:CURRENT_TIMESTAMP" json:"created_at"`
-	UpdatedAt       time.Time          `gorm:"type:timestamptz;not null;default:CURRENT_TIMESTAMP" json:"updated_at"`
-	DeletedAt       gorm.DeletedAt     `gorm:"index" json:"-"`
-	CreatedBy       string             `gorm:"type:varchar(50);not null;default:'SYSTEM'" json:"created_by"`
-	UpdatedBy       string             `gorm:"type:varchar(50);not null;default:'SYSTEM'" json:"updated_by"`
-	DeletedBy       *string            `gorm:"type:varchar(50)" json:"deleted_by,omitempty"`
+	ID              string              `gorm:"primaryKey;type:varchar(36)" json:"id"`
+	EntryNumber     string              `gorm:"type:varchar(50);not null" json:"entry_number"`
+	EntryDate       time.Time           `gorm:"type:date;not null" json:"entry_date"`
+	FiscalPeriodID  string              `gorm:"type:varchar(36);not null;index" json:"fiscal_period_id"`
+	FiscalPeriod    string              `gorm:"type:varchar(7);not null;index" json:"fiscal_period"`
+	EntryType       JournalType         `gorm:"type:varchar(30);not null;index" json:"entry_type"`
+	Status          JournalStatus       `gorm:"type:varchar(20);not null;default:'DRAFT';index" json:"status"`
+	Description     string              `gorm:"type:text;not null" json:"description"`
+	ReferenceNumber *string             `gorm:"type:varchar(100)" json:"reference_number,omitempty"`
+	TotalDebit      decimal.Decimal     `gorm:"type:numeric(18,2);not null;default:0" json:"total_debit"`
+	TotalCredit     decimal.Decimal     `gorm:"type:numeric(18,2);not null;default:0" json:"total_credit"`
+	ReversedEntryID *string             `gorm:"type:varchar(36)" json:"reversed_entry_id,omitempty"`
+	ReversalReason  *string             `gorm:"type:text" json:"reversal_reason,omitempty"`
+	PostedAt        *time.Time          `gorm:"type:timestamptz" json:"posted_at,omitempty"`
+	PostedBy        *string             `gorm:"type:varchar(50)" json:"posted_by,omitempty"`
+	ReversedAt      *time.Time          `gorm:"type:timestamptz" json:"reversed_at,omitempty"`
+	ReversedBy      *string             `gorm:"type:varchar(50)" json:"reversed_by,omitempty"`
+	CreatedAt       time.Time           `gorm:"type:timestamptz;not null;default:CURRENT_TIMESTAMP" json:"created_at"`
+	UpdatedAt       time.Time           `gorm:"type:timestamptz;not null;default:CURRENT_TIMESTAMP" json:"updated_at"`
+	DeletedAt       gorm.DeletedAt      `gorm:"index" json:"-"`
+	CreatedBy       string              `gorm:"type:varchar(50);not null;default:'SYSTEM'" json:"created_by"`
+	UpdatedBy       string              `gorm:"type:varchar(50);not null;default:'SYSTEM'" json:"updated_by"`
+	DeletedBy       *string             `gorm:"type:varchar(50)" json:"deleted_by,omitempty"`
 	Lines           []*JournalEntryLine `gorm:"foreignKey:JournalEntryID;constraint:OnDelete:CASCADE" json:"lines,omitempty"`
 }
 

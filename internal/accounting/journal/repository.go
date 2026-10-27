@@ -212,7 +212,7 @@ func (r *repository) PostEntry(ctx context.Context, entry *JournalEntry) error {
 			SELECT COALESCE(ROUND(SUM(CASE WHEN jel.entry_position = 'DEBIT' THEN jel.amount ELSE -jel.amount END), 4), 0)
 			FROM journal_entry_lines jel
 			JOIN journal_entries je ON je.id = jel.journal_entry_id
-			WHERE je.status = 'POSTED' AND je.deleted_at IS NULL
+			WHERE je.status IN ('POSTED', 'REVERSED') AND je.deleted_at IS NULL
 		`).Scan(&discrepancy).Error
 		if err != nil {
 			return err
@@ -248,7 +248,7 @@ func (r *repository) CreatePostedEntry(ctx context.Context, entry *JournalEntry)
 			SELECT COALESCE(ROUND(SUM(CASE WHEN jel.entry_position = 'DEBIT' THEN jel.amount ELSE -jel.amount END), 4), 0)
 			FROM journal_entry_lines jel
 			JOIN journal_entries je ON je.id = jel.journal_entry_id
-			WHERE je.status = 'POSTED' AND je.deleted_at IS NULL
+			WHERE je.status IN ('POSTED', 'REVERSED') AND je.deleted_at IS NULL
 		`).Scan(&discrepancy).Error
 		if err != nil {
 			return err
@@ -302,7 +302,7 @@ func (r *repository) ReverseEntry(ctx context.Context, original *JournalEntry, r
 			SELECT COALESCE(ROUND(SUM(CASE WHEN jel.entry_position = 'DEBIT' THEN jel.amount ELSE -jel.amount END), 4), 0)
 			FROM journal_entry_lines jel
 			JOIN journal_entries je ON je.id = jel.journal_entry_id
-			WHERE je.status = 'POSTED' AND je.deleted_at IS NULL
+			WHERE je.status IN ('POSTED', 'REVERSED') AND je.deleted_at IS NULL
 		`).Scan(&discrepancy).Error
 		if err != nil {
 			return err

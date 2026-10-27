@@ -7,3 +7,4 @@ export {
   FiscalYearsPage
 } from './fiscalperiod';
 export { JournalsPage } from './journal';
+export { LedgerPage } from './ledger';

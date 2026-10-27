@@ -2,6 +2,7 @@ package journal
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -42,6 +43,8 @@ func (h *Handler) RegisterRoutes(router *gin.RouterGroup) {
 		journals.DELETE("/:id", middleware.RequirePermission("accounting:journal:delete"), h.Delete)
 		journals.POST("/:id/post", middleware.RequirePermission("accounting:journal:post"), h.Post)
 		journals.POST("/:id/reverse", middleware.RequirePermission("accounting:journal:reverse"), h.Reverse)
+		journals.POST("/bulk-post", middleware.RequirePermission("accounting:journal:post"), h.BulkPost)
+		journals.POST("/post-all", middleware.RequirePermission("accounting:journal:post"), h.BulkPost)
 	}
 }
 
@@ -169,6 +172,52 @@ func (h *Handler) Post(ctx *gin.Context) {
 	}
 
 	response.Success(ctx, http.StatusOK, "Jurnal berhasil disahkan (POSTED) ke Buku Besar", res)
+}
+
+// BulkPost mengesahkan banyak draf voucher jurnal sekaligus ke Buku Besar.
+func (h *Handler) BulkPost(ctx *gin.Context) {
+	var req BulkPostJournalsRequest
+	if err := ctx.ShouldBindJSON(&req); err != nil {
+		response.Error(ctx, http.StatusBadRequest, "Validasi gagal: format data tidak sesuai", err.Error())
+		return
+	}
+
+	ids := req.JournalIDs
+	if len(ids) == 0 {
+		ids = req.IDs
+	}
+	if len(ids) == 0 && req.ID != "" {
+		ids = []string{req.ID}
+	}
+
+	if len(ids) == 0 {
+		response.Error(ctx, http.StatusBadRequest, "Validasi gagal: minimal 1 ID voucher jurnal wajib disertakan", nil)
+		return
+	}
+
+	if len(ids) > MaxBulkPostBatchSize {
+		response.Error(ctx, http.StatusBadRequest, fmt.Sprintf("Validasi gagal: maksimal %d voucher jurnal dapat diposting dalam satu transaksi masal", MaxBulkPostBatchSize), nil)
+		return
+	}
+
+	operator := getOperator(ctx)
+	res, err := h.service.BulkPostJournals(ctx.Request.Context(), ids, operator)
+	if err != nil {
+		response.Error(ctx, http.StatusBadRequest, err.Error(), nil)
+		return
+	}
+
+	if res.SuccessCount == 0 && res.FailedCount > 0 {
+		response.Error(ctx, http.StatusBadRequest, "Semua voucher jurnal yang dipilih gagal diposting ke Buku Besar", res.Errors)
+		return
+	}
+
+	msg := fmt.Sprintf("%d voucher jurnal berhasil disahkan (POSTED) ke Buku Besar", res.SuccessCount)
+	if res.FailedCount > 0 {
+		msg = fmt.Sprintf("%d voucher jurnal berhasil disahkan, %d gagal", res.SuccessCount, res.FailedCount)
+	}
+
+	response.Success(ctx, http.StatusOK, msg, res)
 }
 
 // Reverse membatalkan jurnal berstatus POSTED dengan menerbitkan jurnal pembalik.

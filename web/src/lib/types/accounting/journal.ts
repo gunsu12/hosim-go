@@ -97,3 +97,16 @@ export interface JournalListResult {
   page: number;
   limit: number;
 }
+
+export interface BulkPostJournalsDTO {
+  journal_ids: string[];
+}
+
+export interface BulkPostJournalsResult {
+  total_requested: number;
+  success_count: number;
+  failed_count: number;
+  success_ids: string[];
+  errors?: Record<string, string>;
+}
+

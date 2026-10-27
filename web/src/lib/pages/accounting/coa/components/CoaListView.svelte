@@ -61,7 +61,7 @@
           {#each accounts as acc (acc.id)}
             {@const typeMeta = accountTypeConfig[acc.type] || accountTypeConfig.ASSET}
             <tr class="hover:bg-[#f8fafd] dark:hover:bg-surface-container-high/80 transition-colors {acc.is_postable ? '' : 'bg-[#f0f4f9]/50 dark:bg-surface-container-high/40 font-medium'}">
-              <td class="py-3 px-4 font-mono font-bold {acc.is_postable ? 'text-on-surface-variant' : 'text-primary'}">
+              <td class="py-3 px-4 font-sans tabular-nums font-bold {acc.is_postable ? 'text-on-surface-variant' : 'text-primary'}">
                 {acc.code}
               </td>
               <td class="py-3 px-4">

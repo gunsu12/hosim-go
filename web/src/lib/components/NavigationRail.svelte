@@ -43,7 +43,8 @@
         if (activeModule === "clinical")
           return item.id === "clinical" || item.id === "activity";
         if (activeModule === "auth") return item.id === "auth";
-        if (activeModule === "accounting") return item.id.startsWith("accounting");
+        if (activeModule === "accounting")
+          return item.id.startsWith("accounting");
         if (activeModule === "finance")
           return item.id.startsWith("tariff") || item.id === "customer";
         return item.id === activeModule;
@@ -76,7 +77,9 @@
     if (!target) return;
 
     // Cek apakah klik berada di dalam container item rail yang sedang aktif flyout-nya
-    const activeItemContainer = document.querySelector(`[data-rail-item="${flyoutMenuId}"]`);
+    const activeItemContainer = document.querySelector(
+      `[data-rail-item="${flyoutMenuId}"]`,
+    );
     if (activeItemContainer && activeItemContainer.contains(target)) {
       return;
     }
@@ -197,7 +200,9 @@
             {#if isOpen}
               <ChevronDown class="w-4 h-4 text-[#747775] dark:text-[#8e918f]" />
             {:else}
-              <ChevronRight class="w-4 h-4 text-[#747775] dark:text-[#8e918f]" />
+              <ChevronRight
+                class="w-4 h-4 text-[#747775] dark:text-[#8e918f]"
+              />
             {/if}
           </button>
 
@@ -231,7 +236,10 @@
         </div>
       {:else}
         <!-- MODE MINIMAL: COMPACT ICON RAIL DENGAN FLYOUT POPOVER (GOOGLE M3 PILL) -->
-        <div class="relative w-full flex flex-col items-center" data-rail-item={item.id}>
+        <div
+          class="relative w-full flex flex-col items-center"
+          data-rail-item={item.id}
+        >
           <button
             type="button"
             onclick={() => handleRailItemClick(item.id)}
@@ -268,7 +276,8 @@
                 class="px-3 py-1.5 text-xs font-bold text-[#1f1f1f] dark:text-[#e3e3e3] border-b border-[#e1e5ea] dark:border-[#353738] mb-1 flex items-center justify-between"
               >
                 <span>{item.label}</span>
-                <span class="text-[10px] text-[#747775] dark:text-[#8e918f] font-normal"
+                <span
+                  class="text-[10px] text-[#747775] dark:text-[#8e918f] font-normal"
                   >{item.children.length} Menu</span
                 >
               </div>
@@ -282,15 +291,6 @@
                     : 'text-[#444746] dark:text-[#c4c7c5] hover:bg-[#e9eef6] dark:hover:bg-[#28292a] hover:text-[#1f1f1f] dark:hover:text-white'}"
                 >
                   <span class="truncate">{sub.label}</span>
-                  {#if sub.badge}
-                    <span
-                      class="text-[10px] px-1.5 py-0.2 rounded-md font-semibold {isSubActive
-                        ? 'bg-white/20 text-white'
-                        : 'bg-[#e9eef6] dark:bg-[#28292a] text-[#444746] dark:text-[#c4c7c5]'}"
-                    >
-                      {sub.badge}
-                    </span>
-                  {/if}
                 </button>
               {/each}
             </div>

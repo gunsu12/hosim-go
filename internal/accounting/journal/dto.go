@@ -35,6 +35,25 @@ type ReverseJournalRequest struct {
 	Reason string `json:"reason" binding:"required"`
 }
 
+// MaxBulkPostBatchSize adalah batas maksimum voucher jurnal yang dapat disahkan dalam 1 request masal.
+const MaxBulkPostBatchSize = 100
+
+// BulkPostJournalsRequest merepresentasikan payload untuk posting masal voucher jurnal ke Buku Besar.
+type BulkPostJournalsRequest struct {
+	JournalIDs []string `json:"journal_ids"`
+	IDs        []string `json:"ids"`
+	ID         string   `json:"id"`
+}
+
+// BulkPostJournalsResult adalah ringkasan hasil posting masal voucher jurnal ke Buku Besar.
+type BulkPostJournalsResult struct {
+	TotalRequested int               `json:"total_requested"`
+	SuccessCount   int               `json:"success_count"`
+	FailedCount    int               `json:"failed_count"`
+	SuccessIDs     []string          `json:"success_ids"`
+	Errors         map[string]string `json:"errors,omitempty"`
+}
+
 // JournalLineResponse merepresentasikan rincian baris jurnal untuk client API.
 type JournalLineResponse struct {
 	ID            string        `json:"id"`

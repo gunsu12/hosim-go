@@ -2,6 +2,7 @@ package journal
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ type Service interface {
 	GetJournal(ctx context.Context, id string) (*JournalResponse, error)
 	ListJournals(ctx context.Context, params ListJournalParams) ([]*JournalResponse, int64, error)
 	PostJournal(ctx context.Context, id string, actor string) (*JournalResponse, error)
+	BulkPostJournals(ctx context.Context, ids []string, actor string) (*BulkPostJournalsResult, error)
 	ReverseJournal(ctx context.Context, id string, req ReverseJournalRequest, actor string) (*JournalResponse, error)
 }
 
@@ -299,6 +301,46 @@ func (s *service) PostJournal(ctx context.Context, id string, actor string) (*Jo
 	}
 
 	return ToJournalResponse(entry), nil
+}
+
+func (s *service) BulkPostJournals(ctx context.Context, ids []string, actor string) (*BulkPostJournalsResult, error) {
+	uniqueMap := make(map[string]struct{})
+	var cleanIDs []string
+	for _, id := range ids {
+		trimmed := strings.TrimSpace(id)
+		if trimmed != "" {
+			if _, exists := uniqueMap[trimmed]; !exists {
+				uniqueMap[trimmed] = struct{}{}
+				cleanIDs = append(cleanIDs, trimmed)
+			}
+		}
+	}
+
+	if len(cleanIDs) == 0 {
+		return nil, errors.New("minimal 1 ID jurnal yang valid wajib disertakan")
+	}
+	if len(cleanIDs) > MaxBulkPostBatchSize {
+		return nil, fmt.Errorf("maksimal %d voucher jurnal dapat diposting dalam satu transaksi masal", MaxBulkPostBatchSize)
+	}
+
+	result := &BulkPostJournalsResult{
+		TotalRequested: len(cleanIDs),
+		SuccessIDs:     make([]string, 0, len(cleanIDs)),
+		Errors:         make(map[string]string),
+	}
+
+	for _, id := range cleanIDs {
+		_, err := s.PostJournal(ctx, id, actor)
+		if err != nil {
+			result.FailedCount++
+			result.Errors[id] = err.Error()
+		} else {
+			result.SuccessCount++
+			result.SuccessIDs = append(result.SuccessIDs, id)
+		}
+	}
+
+	return result, nil
 }
 
 func (s *service) ReverseJournal(ctx context.Context, id string, req ReverseJournalRequest, actor string) (*JournalResponse, error) {

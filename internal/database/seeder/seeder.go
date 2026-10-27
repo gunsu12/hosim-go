@@ -86,3 +86,9 @@ func RunAccountingHeadAccounts(db *gorm.DB) error {
 	log.Println("[SEEDER] Menjalankan seeder Akun Kepala / Induk (Chart of Accounts)...")
 	return account.SeedHeadAccounts(db)
 }
+
+// RunFamilyCOA menginisialisasi bagan akun keuangan keluarga (Family COA)
+func RunFamilyCOA(db *gorm.DB) error {
+	log.Println("[SEEDER] Menjalankan seeder Bagan Akun Keuangan Keluarga...")
+	return account.SeedFamilyChartOfAccounts(db)
+}

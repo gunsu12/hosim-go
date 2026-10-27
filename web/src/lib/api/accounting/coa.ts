@@ -25,8 +25,14 @@ export async function getAccounts(params?: AccountListParams): Promise<AccountLi
   if (params?.is_active !== undefined) q.set('is_active', String(params.is_active));
   if (params?.level !== undefined) q.set('level', String(params.level));
   const queryStr = q.toString() ? `?${q.toString()}` : '';
-  const res = await authFetch<AccountListResponse>(`/accounting/accounts${queryStr}`);
-  return res.data;
+  const res = await authFetch<AccountRecord[]>(`/accounting/accounts${queryStr}`);
+  const items = Array.isArray(res.data) ? res.data : [];
+  return {
+    items,
+    total: res.meta?.total_items ?? items.length,
+    page: res.meta?.current_page ?? params?.page ?? 1,
+    limit: res.meta?.per_page ?? params?.limit ?? 10
+  };
 }
 
 export async function getAccountTree(activeOnly: boolean = false): Promise<AccountTreeNode[]> {

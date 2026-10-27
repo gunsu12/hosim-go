@@ -377,3 +377,91 @@ func TestService_UpdateDraftFiscalPeriodChange(t *testing.T) {
 		t.Errorf("expected regenerated EntryNumber prefix JV/202610/, got %s", updated.EntryNumber)
 	}
 }
+
+func TestBulkPostJournals(t *testing.T) {
+	ctx := context.Background()
+	repo := newMockRepository()
+	accountVerifier := &mockAccountVerifier{
+		accounts: map[string]*AccountSummary{
+			"acc-cash": {ID: "acc-cash", Code: "1111", Name: "Kas Kasir", IsActive: true, IsPostable: true},
+			"acc-rev":  {ID: "acc-rev", Code: "4110", Name: "Pendapatan Rawat Jalan", IsActive: true, IsPostable: true},
+		},
+	}
+	fiscalGuard := &mockFiscalPeriodGuard{status: fiscalperiod.PeriodStatusOpen}
+
+	svc := NewService(repo, accountVerifier, fiscalGuard)
+
+	// Buat 2 draf jurnal
+	req1 := CreateJournalRequest{
+		EntryDate:   "2026-10-27",
+		EntryType:   JournalTypeGeneral,
+		Description: "Draf 1",
+		Lines: []JournalLineInput{
+			{AccountID: "acc-cash", EntryPosition: EntryPositionDebit, Amount: 100000},
+			{AccountID: "acc-rev", EntryPosition: EntryPositionCredit, Amount: 100000},
+		},
+	}
+	draft1, err := svc.CreateDraft(ctx, req1, "user-tester")
+	if err != nil {
+		t.Fatalf("failed to create draft 1: %v", err)
+	}
+
+	req2 := CreateJournalRequest{
+		EntryDate:   "2026-10-27",
+		EntryType:   JournalTypeGeneral,
+		Description: "Draf 2",
+		Lines: []JournalLineInput{
+			{AccountID: "acc-cash", EntryPosition: EntryPositionDebit, Amount: 200000},
+			{AccountID: "acc-rev", EntryPosition: EntryPositionCredit, Amount: 200000},
+		},
+	}
+	draft2, err := svc.CreateDraft(ctx, req2, "user-tester")
+	if err != nil {
+		t.Fatalf("failed to create draft 2: %v", err)
+	}
+
+	// 1. Test empty IDs
+	_, err = svc.BulkPostJournals(ctx, []string{}, "user-supervisor")
+	if err == nil {
+		t.Errorf("expected error when posting empty IDs, got nil")
+	}
+
+	// Test exceeding batch limit
+	excessiveIDs := make([]string, MaxBulkPostBatchSize+1)
+	for i := 0; i <= MaxBulkPostBatchSize; i++ {
+		excessiveIDs[i] = fmt.Sprintf("id-%d", i)
+	}
+	_, err = svc.BulkPostJournals(ctx, excessiveIDs, "user-supervisor")
+	if err == nil {
+		t.Errorf("expected error when exceeding MaxBulkPostBatchSize, got nil")
+	}
+
+	// 2. Test bulk posting 2 valid + 1 invalid ID
+	res, err := svc.BulkPostJournals(ctx, []string{draft1.ID, draft2.ID, "non-existent-id"}, "user-supervisor")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if res.TotalRequested != 3 {
+		t.Errorf("expected TotalRequested 3, got %d", res.TotalRequested)
+	}
+	if res.SuccessCount != 2 {
+		t.Errorf("expected SuccessCount 2, got %d", res.SuccessCount)
+	}
+	if res.FailedCount != 1 {
+		t.Errorf("expected FailedCount 1, got %d", res.FailedCount)
+	}
+	if len(res.Errors) != 1 || res.Errors["non-existent-id"] == "" {
+		t.Errorf("expected error for non-existent-id, got %v", res.Errors)
+	}
+
+	// Pastikan status di repo berubah menjadi POSTED
+	j1, _ := repo.FindByID(ctx, draft1.ID)
+	if j1.Status != JournalStatusPosted {
+		t.Errorf("expected draft1 status POSTED, got %s", j1.Status)
+	}
+	j2, _ := repo.FindByID(ctx, draft2.ID)
+	if j2.Status != JournalStatusPosted {
+		t.Errorf("expected draft2 status POSTED, got %s", j2.Status)
+	}
+}

@@ -39,3 +39,9 @@ web/node_modules/
 
 #agent skills
 .agent/
+
+# custom import
+import/
+
+# ai starch
+scratch/

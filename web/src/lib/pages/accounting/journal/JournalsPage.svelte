@@ -31,6 +31,7 @@
     deleteDraftJournal,
     postJournalToGL,
     reversePostedJournal,
+    bulkPostJournalsToGL,
   } from "$lib/api/accounting";
   import type {
     JournalRecord,
@@ -81,6 +82,11 @@
   // Row Action Dropdown Menu
   let activeMenuId = $state<string | null>(null);
 
+  // Bulk Selection & Action State
+  let selectedJournalIds = $state<string[]>([]);
+  let showBulkPostConfirm = $state(false);
+  let bulkPostTargetIds = $state<string[]>([]);
+
   // Permissions
   const canRead = $derived(
     auth.hasPermission("accounting:journal:read") ||
@@ -96,6 +102,19 @@
   let draftCount = $state(0);
   let postedCount = $state(0);
   let reversedCount = $state(0);
+
+  // Derived helpers for batch selection
+  const draftJournalsOnPage = $derived(
+    journals.filter((j) => j.status === "DRAFT"),
+  );
+  const isAllDraftsSelected = $derived(
+    draftJournalsOnPage.length > 0 &&
+      draftJournalsOnPage.every((j) => selectedJournalIds.includes(j.id)),
+  );
+  const isSomeDraftsSelected = $derived(
+    draftJournalsOnPage.some((j) => selectedJournalIds.includes(j.id)) &&
+      !isAllDraftsSelected,
+  );
 
   onMount(async () => {
     await fetchJournals();
@@ -317,6 +336,84 @@
     }
   }
 
+  // Bulk selection & Posting All handlers
+  function toggleSelectAllOnPage() {
+    if (isAllDraftsSelected) {
+      const pageDraftIds = draftJournalsOnPage.map((j) => j.id);
+      selectedJournalIds = selectedJournalIds.filter(
+        (id) => !pageDraftIds.includes(id),
+      );
+    } else {
+      const pageDraftIds = draftJournalsOnPage.map((j) => j.id);
+      selectedJournalIds = Array.from(
+        new Set([...selectedJournalIds, ...pageDraftIds]),
+      );
+    }
+  }
+
+  function toggleSelectJournal(id: string) {
+    if (selectedJournalIds.includes(id)) {
+      selectedJournalIds = selectedJournalIds.filter((item) => item !== id);
+    } else {
+      selectedJournalIds = [...selectedJournalIds, id];
+    }
+  }
+
+  function clearSelection() {
+    selectedJournalIds = [];
+  }
+
+  function handleTriggerBulkPostSelected() {
+    if (selectedJournalIds.length === 0) return;
+    bulkPostTargetIds = [...selectedJournalIds];
+    showBulkPostConfirm = true;
+  }
+
+  function handleTriggerPostAllDrafts() {
+    if (selectedJournalIds.length > 0) {
+      handleTriggerBulkPostSelected();
+      return;
+    }
+    const pageDraftIds = draftJournalsOnPage.map((j) => j.id);
+    if (pageDraftIds.length === 0) {
+      showToast("Tidak ada draf voucher jurnal pada halaman ini untuk diposting.");
+      return;
+    }
+    bulkPostTargetIds = pageDraftIds;
+    showBulkPostConfirm = true;
+  }
+
+  async function handleConfirmBulkPost() {
+    if (bulkPostTargetIds.length === 0) return;
+    isSubmitting = true;
+    errorMessage = null;
+    try {
+      const res = await bulkPostJournalsToGL(bulkPostTargetIds);
+      if (res.failed_count > 0 && res.success_count > 0) {
+        showToast(
+          `${res.success_count} voucher jurnal berhasil disahkan, ${res.failed_count} gagal diposting.`,
+        );
+      } else if (res.success_count > 0) {
+        showToast(
+          `${res.success_count} voucher jurnal berhasil disahkan (POSTED) ke Buku Besar`,
+        );
+      } else {
+        errorMessage = "Semua voucher jurnal yang dipilih gagal diposting ke Buku Besar.";
+      }
+      showBulkPostConfirm = false;
+      selectedJournalIds = selectedJournalIds.filter(
+        (id) => !res.success_ids.includes(id),
+      );
+      bulkPostTargetIds = [];
+      await fetchJournals();
+      await updateStatsSummary();
+    } catch (err: any) {
+      errorMessage = err?.message || "Gagal melakukan posting masal ke Buku Besar";
+    } finally {
+      isSubmitting = false;
+    }
+  }
+
   function formatCurrency(val: number): string {
     return new Intl.NumberFormat("id-ID", {
       style: "currency",
@@ -410,7 +507,7 @@
       </p>
     </div>
 
-    <div class="flex items-center gap-2">
+    <div class="flex items-center gap-2 flex-wrap">
       <M3Button
         variant="outlined"
         size="sm"
@@ -423,6 +520,19 @@
         <RefreshCw class="w-4 h-4 mr-1.5 {isLoading ? 'animate-spin' : ''}" />
         Segarkan
       </M3Button>
+
+      {#if canPost && draftCount > 0}
+        <M3Button
+          variant="tonal"
+          size="sm"
+          onclick={handleTriggerPostAllDrafts}
+          disabled={isLoading || isSubmitting}
+          title="Posting draf voucher jurnal ke Buku Besar"
+        >
+          <Send class="w-4 h-4 mr-1.5 text-emerald-600 dark:text-emerald-400" />
+          Posting Semua Draf ({selectedJournalIds.length > 0 ? selectedJournalIds.length : (draftJournalsOnPage.length > 0 ? `${draftJournalsOnPage.length} di hal ini` : draftCount)})
+        </M3Button>
+      {/if}
 
       {#if canCreate}
         <M3Button variant="filled" size="sm" onclick={handleOpenCreate}>
@@ -557,6 +667,41 @@
     </form>
   </div>
 
+  <!-- Floating/Inline Bulk Selection Bar -->
+  {#if selectedJournalIds.length > 0}
+    <div
+      class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-primary/10 border border-primary/20 text-xs shadow-xs animate-in fade-in duration-200"
+    >
+      <div class="flex items-center gap-2">
+        <CheckCircle2 class="w-4 h-4 text-primary shrink-0" />
+        <span class="font-semibold text-on-surface">
+          {selectedJournalIds.length} draf jurnal dipilih
+        </span>
+        <button
+          type="button"
+          onclick={clearSelection}
+          class="text-xs text-on-surface-variant hover:text-primary underline ml-2 cursor-pointer"
+        >
+          Batalkan pilihan
+        </button>
+      </div>
+
+      <div class="flex items-center gap-2 w-full sm:w-auto justify-end">
+        {#if canPost}
+          <M3Button
+            variant="filled"
+            size="sm"
+            onclick={handleTriggerBulkPostSelected}
+            disabled={isSubmitting}
+          >
+            <Send class="w-3.5 h-3.5 mr-1.5" />
+            Posting {selectedJournalIds.length} Voucher ke GL
+          </M3Button>
+        {/if}
+      </div>
+    </div>
+  {/if}
+
   <!-- Table Container -->
   <div
     class="rounded-2xl border border-outline-variant/70 bg-surface shadow-xs overflow-hidden"
@@ -567,6 +712,17 @@
           class="bg-surface-container font-semibold text-on-surface-variant border-b border-outline-variant/70"
         >
           <tr>
+            <th class="py-3 px-3 w-10 text-center">
+              <input
+                type="checkbox"
+                class="rounded border-outline-variant text-primary focus:ring-primary h-4 w-4 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                checked={isAllDraftsSelected}
+                indeterminate={isSomeDraftsSelected}
+                onchange={toggleSelectAllOnPage}
+                disabled={draftJournalsOnPage.length === 0 || !canPost}
+                title={draftJournalsOnPage.length === 0 ? "Tidak ada draf di halaman ini" : "Pilih semua draf di halaman ini"}
+              />
+            </th>
             <th class="py-3 px-3.5 w-36">No. Voucher</th>
             <th class="py-3 px-3 w-28">Tanggal</th>
             <th class="py-3 px-3 w-28">Periode</th>
@@ -580,7 +736,7 @@
         <tbody class="divide-y divide-outline-variant/40">
           {#if isLoading}
             <tr>
-              <td colspan="8" class="py-12 text-center text-on-surface-variant">
+              <td colspan="9" class="py-12 text-center text-on-surface-variant">
                 <RefreshCw
                   class="w-6 h-6 animate-spin mx-auto text-primary mb-2"
                 />
@@ -591,7 +747,7 @@
             </tr>
           {:else if journals.length === 0}
             <tr>
-              <td colspan="8" class="py-12 text-center text-on-surface-variant">
+              <td colspan="9" class="py-12 text-center text-on-surface-variant">
                 <FileText
                   class="w-8 h-8 mx-auto text-on-surface-variant/40 mb-2"
                 />
@@ -606,7 +762,19 @@
             </tr>
           {:else}
             {#each journals as item (item.id)}
-              <tr class="hover:bg-surface-container-low transition-colors">
+              <tr class="hover:bg-surface-container-low transition-colors {selectedJournalIds.includes(item.id) ? 'bg-primary/5' : ''}">
+                <!-- Checkbox -->
+                <td class="py-3 px-3 text-center">
+                  <input
+                    type="checkbox"
+                    class="rounded border-outline-variant text-primary focus:ring-primary h-4 w-4 cursor-pointer disabled:opacity-25 disabled:cursor-not-allowed"
+                    checked={selectedJournalIds.includes(item.id)}
+                    disabled={item.status !== "DRAFT" || !canPost}
+                    onchange={() => toggleSelectJournal(item.id)}
+                    title={item.status !== "DRAFT" ? "Hanya draf yang dapat diposting" : "Pilih voucher ini untuk diposting"}
+                  />
+                </td>
+
                 <!-- No Voucher -->
                 <td class="py-3 px-3.5 font-mono font-bold text-primary">
                   <button
@@ -909,3 +1077,19 @@
     journalToDelete = null;
   }}
 />
+
+<!-- Dialog Konfirmasi: Posting Masal ke GL -->
+<M3ConfirmDialog
+  isOpen={showBulkPostConfirm}
+  title="Konfirmasi Posting Masal ke Buku Besar"
+  message={`Apakah Anda yakin ingin mengesahkan (Posting) ${bulkPostTargetIds.length} voucher jurnal draf ke Buku Besar (GL)? Transaksi yang telah diposting tidak dapat diubah lagi.`}
+  confirmText={`Ya, Posting ${bulkPostTargetIds.length} Jurnal`}
+  cancelText="Batal"
+  variant="primary"
+  onConfirm={handleConfirmBulkPost}
+  onCancel={() => {
+    showBulkPostConfirm = false;
+    bulkPostTargetIds = [];
+  }}
+/>
+

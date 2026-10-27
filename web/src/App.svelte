@@ -35,7 +35,8 @@
     ChartOfAccountsPage,
     FiscalPeriodsPage,
     FiscalYearsPage,
-    JournalsPage
+    JournalsPage,
+    LedgerPage
   } from '$lib/pages/accounting';
 
   // Domain Finance & Tariff Pages
@@ -167,7 +168,7 @@
       <!-- Main Content Canvas (Google Drive Spacious Content Island) -->
       <main
         bind:this={mainContainerRef}
-        class="flex-1 bg-surface-container-lowest md:rounded-3xl border border-outline-variant shadow-xs {!activeModule ? 'md:ml-3' : ''} md:mr-3 md:mb-3 overflow-y-auto p-4 sm:p-6 flex flex-col gap-5"
+        class="flex-1 min-w-0 bg-surface-container-lowest md:rounded-3xl border border-outline-variant shadow-xs {!activeModule ? 'md:ml-3' : ''} md:mr-3 md:mb-3 overflow-y-auto overflow-x-hidden p-4 sm:p-6 flex flex-col gap-5"
       >
         <!-- Patient Summary Banner (Hanya ditampilkan pada konteks pelayanan klinis pasien aktif) -->
         {#if activeModule === 'clinical' && activeNav !== 'desktop'}
@@ -251,18 +252,7 @@
           <JournalsPage />
 
         {:else if activeNav === 'accounting-ledger'}
-          <ModulePlaceholder
-            title="Buku Besar & Kas/Bank (General Ledger & Treasury)"
-            description="Modul rekap mutasi buku besar per akun, mutasi rekening koran kas/bank RS, rekonsiliasi bank, dan ringkasan saldo berjalan."
-            domainPackage="accounting/ledger"
-            backendStatus="Terintegrasi dengan akun bertipe Treasury pada tabel chart_of_accounts"
-            plannedEndpoints={[
-              "GET /api/v1/accounting/ledger/:id (Mutasi Buku Besar Per Akun)",
-              "GET /api/v1/accounting/treasury/book (Buku Kas & Bank Berjalan)",
-              "GET /api/v1/accounting/trial-balance (Neraca Saldo / Trial Balance)"
-            ]}
-            onBackToLauncher={handleNavigateToDesktop}
-          />
+          <LedgerPage onBackToLauncher={handleNavigateToDesktop} />
 
         {:else if activeNav === 'accounting-reports'}
           <ModulePlaceholder

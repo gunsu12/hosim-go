@@ -89,7 +89,7 @@
         {/if}
 
         <div class="flex items-baseline gap-2 min-w-0 truncate">
-          <span class="font-mono text-xs font-bold {isHeader ? 'text-primary' : 'text-on-surface-variant'} shrink-0">
+          <span class="font-sans tabular-nums text-xs font-bold {isHeader ? 'text-primary' : 'text-on-surface-variant'} shrink-0">
             {node.code}
           </span>
           <span class="text-xs truncate {isHeader ? 'font-bold text-on-surface' : 'text-on-surface'}" title={node.name}>

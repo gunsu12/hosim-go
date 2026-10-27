@@ -18,19 +18,20 @@ Penggunaan:
 
 Opsi Flag:
   -type string   Kategori seeder yang ingin dijalankan (default: "all")
-                 Pilihan: all, rbac, customer, satusehat, practitioner, catalog, accounting, coa-head
+                 Pilihan: all, rbac, customer, satusehat, practitioner, catalog, accounting, coa-head, family, family-coa
 
 Contoh:
   go run cmd/seed/main.go
-  go run cmd/seed/main.go -type=customer
+  go run cmd/seed/main.go -type=family
   go run cmd/seed/main.go -type=accounting
+  go run cmd/seed/main.go -type=customer
   go run cmd/seed/main.go -type=coa-head
   go run cmd/seed/main.go -type=catalog
   go run cmd/seed/main.go -type=rbac
 `
 
 func main() {
-	seedType := flag.String("type", "all", "Kategori seeder: all | rbac | customer | satusehat | practitioner | catalog | accounting | coa-head")
+	seedType := flag.String("type", "all", "Kategori seeder: all | rbac | customer | satusehat | practitioner | catalog | accounting | coa-head | family | family-coa")
 	flag.Usage = func() {
 		fmt.Print(usage)
 	}
@@ -66,8 +67,10 @@ func main() {
 		seedErr = seeder.RunAccountingCOA(db)
 	case "accounting-head", "coa-head":
 		seedErr = seeder.RunAccountingHeadAccounts(db)
+	case "family", "family-coa":
+		seedErr = seeder.RunFamilyCOA(db)
 	default:
-		log.Printf("[ERROR] Tipe seeder '%s' tidak valid. Gunakan: all, rbac, customer, satusehat, practitioner, catalog, accounting, coa-head\n", *seedType)
+		log.Printf("[ERROR] Tipe seeder '%s' tidak valid. Gunakan: all, rbac, customer, satusehat, practitioner, catalog, accounting, coa-head, family\n", *seedType)
 		flag.Usage()
 		os.Exit(1)
 	}

@@ -14,6 +14,7 @@ import (
 	"hosim-go/internal/accounting/account"
 	"hosim-go/internal/accounting/fiscalperiod"
 	"hosim-go/internal/accounting/journal"
+	"hosim-go/internal/accounting/ledger"
 	"hosim-go/internal/audit"
 	"hosim-go/internal/auth"
 	"hosim-go/internal/catalog/item"
@@ -184,6 +185,11 @@ func main() {
 	journalService := journal.NewService(journalRepo, accountVerifier, fiscalPeriodService)
 	journalHandler := journal.NewHandler(journalService)
 
+	// Buku Besar & Neraca Saldo (General Ledger & Trial Balance)
+	ledgerRepo := ledger.NewRepository(db)
+	ledgerService := ledger.NewService(ledgerRepo)
+	ledgerHandler := ledger.NewHandler(ledgerService)
+
 	// Skema Harga & Aturan Penyesuaian Tarif (Price Schema & Rules)
 	txManager := database.NewTransactionManager(db)
 	auditWriter := audit.NewWriter(db)
@@ -283,6 +289,7 @@ func main() {
 			accountHandler.RegisterRoutes(protected)
 			fiscalPeriodHandler.RegisterRoutes(protected)
 			journalHandler.RegisterRoutes(protected)
+			ledgerHandler.RegisterRoutes(protected)
 			priceSchemaHandler.RegisterRoutes(protected)
 		}
 	}
