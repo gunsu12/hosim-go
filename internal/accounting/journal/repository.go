@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
+
+	"hosim-go/internal/database"
 
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -21,12 +22,23 @@ func NewRepository(db *gorm.DB) Repository {
 	return &repository{db: db}
 }
 
+func (r *repository) conn(ctx context.Context) *gorm.DB {
+	return database.DBFromContextOr(ctx, r.db)
+}
+
+func (r *repository) runTx(ctx context.Context, fn func(tx *gorm.DB) error) error {
+	if tx := database.GetTxFromContext(ctx); tx != nil {
+		return fn(tx.WithContext(ctx))
+	}
+	return r.db.WithContext(ctx).Transaction(fn)
+}
+
 func (r *repository) SaveDraft(ctx context.Context, entry *JournalEntry) error {
-	return r.db.WithContext(ctx).Create(entry).Error
+	return r.conn(ctx).Create(entry).Error
 }
 
 func (r *repository) UpdateDraft(ctx context.Context, entry *JournalEntry) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return r.runTx(ctx, func(tx *gorm.DB) error {
 		// 1. Verifikasi status harus DRAFT dengan row-level lock (FOR UPDATE)
 		var existing JournalEntry
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&existing, "id = ?", entry.ID).Error; err != nil {
@@ -57,7 +69,7 @@ func (r *repository) UpdateDraft(ctx context.Context, entry *JournalEntry) error
 }
 
 func (r *repository) DeleteDraft(ctx context.Context, id string, actor string) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return r.runTx(ctx, func(tx *gorm.DB) error {
 		// 1. Verifikasi status harus DRAFT dengan row-level lock (FOR UPDATE)
 		var existing JournalEntry
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&existing, "id = ?", id).Error; err != nil {
@@ -90,7 +102,7 @@ func (r *repository) DeleteDraft(ctx context.Context, id string, actor string) e
 
 func (r *repository) FindByID(ctx context.Context, id string) (*JournalEntry, error) {
 	var entry JournalEntry
-	err := r.db.WithContext(ctx).
+	err := r.conn(ctx).
 		Preload("Lines", func(db *gorm.DB) *gorm.DB {
 			return db.Order("line_number ASC")
 		}).
@@ -106,7 +118,7 @@ func (r *repository) FindByID(ctx context.Context, id string) (*JournalEntry, er
 
 func (r *repository) FindByEntryNumber(ctx context.Context, entryNumber string) (*JournalEntry, error) {
 	var entry JournalEntry
-	err := r.db.WithContext(ctx).
+	err := r.conn(ctx).
 		Preload("Lines", func(db *gorm.DB) *gorm.DB {
 			return db.Order("line_number ASC")
 		}).
@@ -120,8 +132,40 @@ func (r *repository) FindByEntryNumber(ctx context.Context, entryNumber string) 
 	return &entry, nil
 }
 
+func (r *repository) FindByIdempotencyKey(ctx context.Context, key string) (*JournalEntry, error) {
+	var entry JournalEntry
+	err := r.conn(ctx).
+		Preload("Lines", func(db *gorm.DB) *gorm.DB {
+			return db.Order("line_number ASC")
+		}).
+		First(&entry, "idempotency_key = ?", key).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrJournalNotFound
+		}
+		return nil, err
+	}
+	return &entry, nil
+}
+
+func (r *repository) FindBySourceRef(ctx context.Context, module, sourceID string) (*JournalEntry, error) {
+	var entry JournalEntry
+	err := r.conn(ctx).
+		Preload("Lines", func(db *gorm.DB) *gorm.DB {
+			return db.Order("line_number ASC")
+		}).
+		First(&entry, "source_module = ? AND source_id = ?", module, sourceID).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrJournalNotFound
+		}
+		return nil, err
+	}
+	return &entry, nil
+}
+
 func (r *repository) List(ctx context.Context, params ListJournalParams) ([]*JournalEntry, int64, error) {
-	query := r.db.WithContext(ctx).Model(&JournalEntry{})
+	query := r.conn(ctx).Model(&JournalEntry{})
 
 	if params.StartDate != nil {
 		dateStr := params.StartDate.Format("2006-01-02")
@@ -178,18 +222,38 @@ func (r *repository) List(ctx context.Context, params ListJournalParams) ([]*Jou
 	return entries, total, nil
 }
 
+func verifyVoucherBalanceInTx(tx *gorm.DB, journalEntryID string) error {
+	var discrepancy decimal.Decimal
+	err := tx.Raw(`
+		SELECT COALESCE(ROUND(SUM(CASE WHEN entry_position = 'DEBIT' THEN amount ELSE -amount END), 4), 0)
+		FROM journal_entry_lines
+		WHERE journal_entry_id = ?
+	`, journalEntryID).Scan(&discrepancy).Error
+	if err != nil {
+		return err
+	}
+	if !discrepancy.IsZero() {
+		return fmt.Errorf("%w: selisih voucher = %s", ErrTrialBalanceCorrupted, discrepancy.StringFixed(4))
+	}
+	return nil
+}
+
 func (r *repository) PostEntry(ctx context.Context, entry *JournalEntry) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// 1. Verifikasi periode fiskal masih berstatus OPEN di dalam transaksi ini (mencegah TOCTOU race)
+	return r.runTx(ctx, func(tx *gorm.DB) error {
+		// 1. Kunci baris periode fiskal dengan FOR SHARE untuk mencegah TOCTOU race saat penutupan periode
 		var periodStatus string
-		if err := tx.Table("fiscal_periods").Select("status").Where("id = ?", entry.FiscalPeriodID).Scan(&periodStatus).Error; err != nil {
+		if err := tx.Table("fiscal_periods").
+			Clauses(clause.Locking{Strength: "SHARE"}).
+			Select("status").
+			Where("id = ?", entry.FiscalPeriodID).
+			Scan(&periodStatus).Error; err != nil {
 			return err
 		}
 		if periodStatus != "OPEN" {
 			return fmt.Errorf("transaksi dibatalkan: periode fiskal %s tidak berstatus OPEN (status saat ini: %s)", entry.FiscalPeriod, periodStatus)
 		}
 
-		// 2. Simpan perubahan status menjadi POSTED secara atomik bersyarat (mencegah TOCTOU race)
+		// 2. Simpan perubahan status menjadi POSTED secara atomik bersyarat
 		res := tx.Model(&JournalEntry{}).
 			Where("id = ? AND status = ?", entry.ID, JournalStatusDraft).
 			Updates(map[string]any{
@@ -206,31 +270,20 @@ func (r *repository) PostEntry(ctx context.Context, entry *JournalEntry) error {
 			return ErrJournalNotDraft
 		}
 
-		// 2. Ring 3: Sanity Check Neraca Saldo Global
-		var discrepancy decimal.Decimal
-		err := tx.Raw(`
-			SELECT COALESCE(ROUND(SUM(CASE WHEN jel.entry_position = 'DEBIT' THEN jel.amount ELSE -jel.amount END), 4), 0)
-			FROM journal_entry_lines jel
-			JOIN journal_entries je ON je.id = jel.journal_entry_id
-			WHERE je.status IN ('POSTED', 'REVERSED') AND je.deleted_at IS NULL
-		`).Scan(&discrepancy).Error
-		if err != nil {
-			return err
-		}
-
-		if !discrepancy.IsZero() {
-			return fmt.Errorf("%w: selisih global buku besar = %s", ErrTrialBalanceCorrupted, discrepancy.StringFixed(4))
-		}
-
-		return nil
+		// 3. Verifikasi keseimbangan debit-kredit O(1) per-voucher di database
+		return verifyVoucherBalanceInTx(tx, entry.ID)
 	})
 }
 
 func (r *repository) CreatePostedEntry(ctx context.Context, entry *JournalEntry) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// 1. Verifikasi periode fiskal berstatus OPEN di dalam transaksi ini
+	return r.runTx(ctx, func(tx *gorm.DB) error {
+		// 1. Kunci baris periode fiskal dengan FOR SHARE di dalam transaksi ini
 		var periodStatus string
-		if err := tx.Table("fiscal_periods").Select("status").Where("id = ?", entry.FiscalPeriodID).Scan(&periodStatus).Error; err != nil {
+		if err := tx.Table("fiscal_periods").
+			Clauses(clause.Locking{Strength: "SHARE"}).
+			Select("status").
+			Where("id = ?", entry.FiscalPeriodID).
+			Scan(&periodStatus).Error; err != nil {
 			return err
 		}
 		if periodStatus != "OPEN" {
@@ -242,31 +295,20 @@ func (r *repository) CreatePostedEntry(ctx context.Context, entry *JournalEntry)
 			return err
 		}
 
-		// 3. Ring 3: Sanity Check Neraca Saldo Global
-		var discrepancy decimal.Decimal
-		err := tx.Raw(`
-			SELECT COALESCE(ROUND(SUM(CASE WHEN jel.entry_position = 'DEBIT' THEN jel.amount ELSE -jel.amount END), 4), 0)
-			FROM journal_entry_lines jel
-			JOIN journal_entries je ON je.id = jel.journal_entry_id
-			WHERE je.status IN ('POSTED', 'REVERSED') AND je.deleted_at IS NULL
-		`).Scan(&discrepancy).Error
-		if err != nil {
-			return err
-		}
-
-		if !discrepancy.IsZero() {
-			return fmt.Errorf("%w: selisih global buku besar = %s", ErrTrialBalanceCorrupted, discrepancy.StringFixed(4))
-		}
-
-		return nil
+		// 3. Verifikasi keseimbangan debit-kredit O(1) per-voucher di database
+		return verifyVoucherBalanceInTx(tx, entry.ID)
 	})
 }
 
 func (r *repository) ReverseEntry(ctx context.Context, original *JournalEntry, reversal *JournalEntry) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// 1. Verifikasi periode reversal berstatus OPEN di dalam transaksi ini
+	return r.runTx(ctx, func(tx *gorm.DB) error {
+		// 1. Kunci baris periode reversal dengan FOR SHARE di dalam transaksi ini
 		var periodStatus string
-		if err := tx.Table("fiscal_periods").Select("status").Where("id = ?", reversal.FiscalPeriodID).Scan(&periodStatus).Error; err != nil {
+		if err := tx.Table("fiscal_periods").
+			Clauses(clause.Locking{Strength: "SHARE"}).
+			Select("status").
+			Where("id = ?", reversal.FiscalPeriodID).
+			Scan(&periodStatus).Error; err != nil {
 			return err
 		}
 		if periodStatus != "OPEN" {
@@ -296,30 +338,16 @@ func (r *repository) ReverseEntry(ctx context.Context, original *JournalEntry, r
 			return err
 		}
 
-		// 3. Ring 3: Sanity Check Neraca Saldo Global
-		var discrepancy decimal.Decimal
-		err := tx.Raw(`
-			SELECT COALESCE(ROUND(SUM(CASE WHEN jel.entry_position = 'DEBIT' THEN jel.amount ELSE -jel.amount END), 4), 0)
-			FROM journal_entry_lines jel
-			JOIN journal_entries je ON je.id = jel.journal_entry_id
-			WHERE je.status IN ('POSTED', 'REVERSED') AND je.deleted_at IS NULL
-		`).Scan(&discrepancy).Error
-		if err != nil {
-			return err
-		}
-
-		if !discrepancy.IsZero() {
-			return fmt.Errorf("%w: selisih global buku besar setelah reversal = %s", ErrTrialBalanceCorrupted, discrepancy.StringFixed(4))
-		}
-
-		return nil
+		// 4. Verifikasi keseimbangan debit-kredit O(1) per-voucher di database
+		return verifyVoucherBalanceInTx(tx, reversal.ID)
 	})
 }
 
 func (r *repository) GenerateNextEntryNumber(ctx context.Context, entryType JournalType, periodKey string) (string, error) {
-	// Tentukan prefix berdasarkan tipe jurnal
 	var prefix string
 	switch entryType {
+	case JournalTypeOpening:
+		prefix = "OPN"
 	case JournalTypeGeneral:
 		prefix = "JV"
 	case JournalTypeAdjustment:
@@ -339,38 +367,30 @@ func (r *repository) GenerateNextEntryNumber(ctx context.Context, entryType Jour
 	}
 
 	cleanPeriod := strings.ReplaceAll(periodKey, "-", "")
-	pattern := fmt.Sprintf("%s/%s/%%", prefix, cleanPeriod)
 
-	var lastEntry JournalEntry
-	err := r.db.WithContext(ctx).Model(&JournalEntry{}).
-		Unscoped().
-		Where("entry_number LIKE ?", pattern).
-		Order("entry_number DESC").
-		Limit(1).
-		Find(&lastEntry).Error
+	var nextSeq int64
+	err := r.conn(ctx).Raw(`
+		INSERT INTO journal_sequences (prefix, period_key, last_seq, updated_at)
+		VALUES (?, ?, 1, CURRENT_TIMESTAMP)
+		ON CONFLICT (prefix, period_key) DO UPDATE
+		SET last_seq = journal_sequences.last_seq + 1,
+		    updated_at = CURRENT_TIMESTAMP
+		RETURNING last_seq
+	`, prefix, cleanPeriod).Scan(&nextSeq).Error
 	if err != nil {
 		return "", err
 	}
 
-	var nextSeq int64 = 1
-	if lastEntry.EntryNumber != "" {
-		parts := strings.Split(lastEntry.EntryNumber, "/")
-		if len(parts) == 3 {
-			if seq, err := strconv.ParseInt(parts[2], 10, 64); err == nil {
-				nextSeq = seq + 1
-			}
-		}
-	}
 	return fmt.Sprintf("%s/%s/%05d", prefix, cleanPeriod, nextSeq), nil
 }
 
 func (r *repository) CheckTrialBalanceDiscrepancy(ctx context.Context) (decimal.Decimal, error) {
 	var discrepancy decimal.Decimal
-	err := r.db.WithContext(ctx).Raw(`
+	err := r.conn(ctx).Raw(`
 		SELECT COALESCE(ROUND(SUM(CASE WHEN jel.entry_position = 'DEBIT' THEN jel.amount ELSE -jel.amount END), 4), 0)
 		FROM journal_entry_lines jel
 		JOIN journal_entries je ON je.id = jel.journal_entry_id
-		WHERE je.status = 'POSTED' AND je.deleted_at IS NULL
+		WHERE je.status IN ('POSTED', 'REVERSED') AND je.deleted_at IS NULL
 	`).Scan(&discrepancy).Error
 	if err != nil {
 		return decimal.Zero, err

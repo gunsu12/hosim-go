@@ -8,3 +8,4 @@ export {
 } from './fiscalperiod';
 export { JournalsPage } from './journal';
 export { LedgerPage } from './ledger';
+export { ReportsPage } from './report';

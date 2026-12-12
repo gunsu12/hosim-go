@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"hosim-go/internal/accounting/fiscalperiod"
+	"hosim-go/internal/audit"
 	"hosim-go/internal/middleware"
 	"hosim-go/pkg/response"
 
@@ -31,6 +33,16 @@ func getOperator(c *gin.Context) string {
 		return uid
 	}
 	return "SYSTEM"
+}
+
+func enrichAuditContext(c *gin.Context) context.Context {
+	principal := middleware.GetPrincipal(c)
+	return audit.ContextWithActor(c.Request.Context(), audit.ActorInfo{
+		ActorID:       principal.UserID,
+		ActorUsername: principal.Username,
+		ActorRole:     principal.Role,
+		CorrelationID: c.GetHeader("X-Correlation-ID"),
+	})
 }
 
 func (h *Handler) RegisterRoutes(router *gin.RouterGroup) {
@@ -57,7 +69,7 @@ func (h *Handler) Create(ctx *gin.Context) {
 	}
 
 	operator := getOperator(ctx)
-	res, err := h.service.CreateDraft(ctx.Request.Context(), req, operator)
+	res, err := h.service.CreateDraft(enrichAuditContext(ctx), req, operator)
 	if err != nil {
 		h.handleError(ctx, err)
 		return
@@ -138,7 +150,7 @@ func (h *Handler) Update(ctx *gin.Context) {
 	}
 
 	operator := getOperator(ctx)
-	res, err := h.service.UpdateDraft(ctx.Request.Context(), id, req, operator)
+	res, err := h.service.UpdateDraft(enrichAuditContext(ctx), id, req, operator)
 	if err != nil {
 		h.handleError(ctx, err)
 		return
@@ -152,7 +164,7 @@ func (h *Handler) Delete(ctx *gin.Context) {
 	id := ctx.Param("id")
 	operator := getOperator(ctx)
 
-	if err := h.service.DeleteDraft(ctx.Request.Context(), id, operator); err != nil {
+	if err := h.service.DeleteDraft(enrichAuditContext(ctx), id, operator); err != nil {
 		h.handleError(ctx, err)
 		return
 	}
@@ -165,7 +177,7 @@ func (h *Handler) Post(ctx *gin.Context) {
 	id := ctx.Param("id")
 	operator := getOperator(ctx)
 
-	res, err := h.service.PostJournal(ctx.Request.Context(), id, operator)
+	res, err := h.service.PostJournal(enrichAuditContext(ctx), id, operator)
 	if err != nil {
 		h.handleError(ctx, err)
 		return
@@ -201,7 +213,7 @@ func (h *Handler) BulkPost(ctx *gin.Context) {
 	}
 
 	operator := getOperator(ctx)
-	res, err := h.service.BulkPostJournals(ctx.Request.Context(), ids, operator)
+	res, err := h.service.BulkPostJournals(enrichAuditContext(ctx), ids, operator)
 	if err != nil {
 		response.Error(ctx, http.StatusBadRequest, err.Error(), nil)
 		return
@@ -230,7 +242,7 @@ func (h *Handler) Reverse(ctx *gin.Context) {
 	}
 
 	operator := getOperator(ctx)
-	res, err := h.service.ReverseJournal(ctx.Request.Context(), id, req, operator)
+	res, err := h.service.ReverseJournal(enrichAuditContext(ctx), id, req, operator)
 	if err != nil {
 		h.handleError(ctx, err)
 		return
@@ -243,14 +255,23 @@ func (h *Handler) handleError(ctx *gin.Context, err error) {
 	switch {
 	case errors.Is(err, ErrJournalNotFound):
 		response.Error(ctx, http.StatusNotFound, err.Error(), nil)
+	case errors.Is(err, ErrMakerCheckerViolation):
+		response.Error(ctx, http.StatusForbidden, err.Error(), nil)
 	case errors.Is(err, ErrJournalUnbalanced),
 		errors.Is(err, ErrJournalMinimumLines),
 		errors.Is(err, ErrJournalNotDraft),
 		errors.Is(err, ErrJournalAlreadyPosted),
 		errors.Is(err, ErrJournalAlreadyReversed),
 		errors.Is(err, ErrCannotReverseUnpostedJournal),
+		errors.Is(err, ErrCannotReverseReversalJournal),
+		errors.Is(err, ErrInvalidReversalDate),
+		errors.Is(err, ErrFutureDateNotAllowed),
 		errors.Is(err, ErrInvalidEntryPosition),
 		errors.Is(err, ErrInvalidAmount),
+		errors.Is(err, ErrInvalidAmountPrecision),
+		errors.Is(err, ErrInvalidEntryType),
+		errors.Is(err, ErrManualEntryTypeNotAllowed),
+		errors.Is(err, ErrControlAccountManualPostingNotAllowed),
 		errors.Is(err, ErrReversalReasonRequired),
 		errors.Is(err, ErrAccountNotPostable),
 		errors.Is(err, ErrBackdateReferenceRequired),

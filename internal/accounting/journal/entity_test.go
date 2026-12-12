@@ -163,8 +163,9 @@ func TestJournalEntry_CreateReversal(t *testing.T) {
 	actor := "manager"
 	reason := "Koreksi salah input tarif pasien"
 	revNumber := "REV/202610/00001"
+	revDate := time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
 
-	reversal, err := original.CreateReversalEntry(revNumber, reason, actor)
+	reversal, err := original.CreateReversalEntry(revNumber, revDate, reason, actor)
 	if err != nil {
 		t.Fatalf("unexpected error creating reversal: %v", err)
 	}
@@ -204,7 +205,7 @@ func TestJournalEntry_CreateReversal(t *testing.T) {
 	}
 
 	// Tidak boleh re-reverse
-	_, err = original.CreateReversalEntry("REV/202610/00002", "Ulang", actor)
+	_, err = original.CreateReversalEntry("REV/202610/00002", revDate, "Ulang", actor)
 	if err != ErrJournalAlreadyReversed {
 		t.Errorf("expected ErrJournalAlreadyReversed, got %v", err)
 	}

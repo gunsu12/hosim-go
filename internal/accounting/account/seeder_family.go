@@ -556,14 +556,15 @@ var DefaultFamilyCOA = []SeedCOAItem{
 
 	// LEVEL 2: KELOMPOK BEBAN
 	{
-		Code:        "5100",
-		ParentCode:  "5000",
-		Name:        "BEBAN UTILITAS, TRANSPORTASI & DIGITAL",
-		Type:        enums.AccountTypeExpense,
-		Position:    enums.AccountPositionDebit,
-		IsPostable:  false,
-		Currency:    "IDR",
-		Description: strPtr("Tagihan utilitas rumah, transportasi BBM, dan langganan cloud/AI"),
+		Code:           "5100",
+		ParentCode:     "5000",
+		Name:           "BEBAN UTILITAS, TRANSPORTASI & DIGITAL",
+		Type:           enums.AccountTypeExpense,
+		Position:       enums.AccountPositionDebit,
+		ReportCategory: enums.ReportCategoryOperatingExpense,
+		IsPostable:     false,
+		Currency:       "IDR",
+		Description:    strPtr("Tagihan utilitas rumah, transportasi BBM, dan langganan cloud/AI"),
 	},
 	{
 		Code:        "5200",
@@ -763,12 +764,27 @@ func SeedFamilyChartOfAccounts(db *gorm.DB) error {
 
 	// 2. Iterasi akun keluarga dan lakukan upsert terarah
 	for _, item := range DefaultFamilyCOA {
+		reportCat := item.ReportCategory
+		if reportCat == "" {
+			if strings.HasPrefix(item.Code, "51") && item.Type == enums.AccountTypeExpense {
+				reportCat = enums.ReportCategoryOperatingExpense
+			} else {
+				reportCat = enums.DefaultReportCategory(item.Type, item.Code, item.Position)
+			}
+		}
+		cfActivity := item.CashFlowActivity
+		if cfActivity == "" {
+			cfActivity = enums.DefaultCashFlowActivity(item.Type, reportCat)
+		}
+
 		existing, found := accountMap[item.Code]
 		if found {
 			// Perbarui metadata akun agar sesuai model keluarga
 			updates := map[string]interface{}{
 				"name":                item.Name,
 				"description":         item.Description,
+				"report_category":     reportCat,
+				"cash_flow_activity":  cfActivity,
 				"is_postable":         item.IsPostable,
 				"is_treasury_account": item.IsTreasuryAccount,
 				"bank_name":           item.BankName,
@@ -825,9 +841,12 @@ func SeedFamilyChartOfAccounts(db *gorm.DB) error {
 			Description:       item.Description,
 			Type:              item.Type,
 			Position:          item.Position,
+			ReportCategory:    reportCat,
+			CashFlowActivity:  cfActivity,
 			AccountLevel:      level,
 			IsPostable:        item.IsPostable,
 			IsTreasuryAccount: item.IsTreasuryAccount,
+			IsControlAccount:  item.IsControlAccount,
 			BankName:          item.BankName,
 			BankAccountNumber: item.BankAccountNumber,
 			Currency:          item.Currency,

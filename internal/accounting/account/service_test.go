@@ -7,24 +7,27 @@ import (
 	"time"
 
 	"hosim-go/internal/accounting/account"
+	"hosim-go/internal/audit"
 	"hosim-go/pkg/enums"
 
 	"gorm.io/gorm"
 )
 
 type mockAccountRepo struct {
-	createFn                 func(ctx context.Context, acc *account.ChartOfAccount) error
-	createWithParentUpdateFn func(ctx context.Context, acc *account.ChartOfAccount, parentID string) error
-	updateFn                 func(ctx context.Context, acc *account.ChartOfAccount) error
-	deleteFn                 func(ctx context.Context, id, deletedBy string) error
-	deleteWithParentCheckFn  func(ctx context.Context, id string, parentID *string, deletedBy string) error
-	findByIDFn               func(ctx context.Context, id string) (*account.ChartOfAccount, error)
-	findByCodeFn             func(ctx context.Context, code string) (*account.ChartOfAccount, error)
-	findAllFn                func(ctx context.Context, params account.AccountListParams) ([]account.ChartOfAccount, int64, error)
-	findAllRawFn             func(ctx context.Context, activeOnly bool) ([]account.ChartOfAccount, error)
-	findChildrenCountFn      func(ctx context.Context, parentID string) (int64, error)
-	isCodeUsedInTariffFn     func(ctx context.Context, code string) (bool, error)
-	setPostableFn            func(ctx context.Context, id string, isPostable bool) error
+	createFn                   func(ctx context.Context, acc *account.ChartOfAccount) error
+	createWithParentUpdateFn   func(ctx context.Context, acc *account.ChartOfAccount, parentID string) error
+	updateFn                   func(ctx context.Context, acc *account.ChartOfAccount) error
+	deleteFn                   func(ctx context.Context, id, deletedBy string) error
+	deleteWithParentCheckFn    func(ctx context.Context, id string, parentID *string, deletedBy string) error
+	findByIDFn                 func(ctx context.Context, id string) (*account.ChartOfAccount, error)
+	findByCodeFn               func(ctx context.Context, code string) (*account.ChartOfAccount, error)
+	findAllFn                  func(ctx context.Context, params account.AccountListParams) ([]account.ChartOfAccount, int64, error)
+	findAllRawFn               func(ctx context.Context, activeOnly bool) ([]account.ChartOfAccount, error)
+	findChildrenCountFn        func(ctx context.Context, parentID string) (int64, error)
+	isCodeUsedInTariffFn       func(ctx context.Context, code string) (bool, error)
+	isAccountUsedInJournalFn   func(ctx context.Context, accountID string) (bool, error)
+	findRetainedEarningsAccFn  func(ctx context.Context) (*account.ChartOfAccount, error)
+	setPostableFn              func(ctx context.Context, id string, isPostable bool) error
 }
 
 func (m *mockAccountRepo) Create(ctx context.Context, acc *account.ChartOfAccount) error {
@@ -102,6 +105,20 @@ func (m *mockAccountRepo) IsCodeUsedInTariff(ctx context.Context, code string) (
 		return m.isCodeUsedInTariffFn(ctx, code)
 	}
 	return false, nil
+}
+
+func (m *mockAccountRepo) IsAccountUsedInJournal(ctx context.Context, accountID string) (bool, error) {
+	if m.isAccountUsedInJournalFn != nil {
+		return m.isAccountUsedInJournalFn(ctx, accountID)
+	}
+	return false, nil
+}
+
+func (m *mockAccountRepo) FindRetainedEarningsAccount(ctx context.Context) (*account.ChartOfAccount, error) {
+	if m.findRetainedEarningsAccFn != nil {
+		return m.findRetainedEarningsAccFn(ctx)
+	}
+	return nil, gorm.ErrRecordNotFound
 }
 
 func (m *mockAccountRepo) SetPostable(ctx context.Context, id string, isPostable bool) error {
@@ -470,4 +487,112 @@ func TestService_CreateAccount_ExplicitHeadAccount(t *testing.T) {
 	if res.IsPostable {
 		t.Errorf("expected is_postable=false for explicit head account, got: %v", res.IsPostable)
 	}
+}
+
+type mockAuditWriter struct {
+	entries []audit.AuditEntry
+}
+
+func (m *mockAuditWriter) Write(ctx context.Context, entry audit.AuditEntry) error {
+	m.entries = append(m.entries, entry)
+	return nil
+}
+
+func TestService_HistoricalJournalProtectionsAndAudit(t *testing.T) {
+	ctx := context.Background()
+	parentID := "acc-1111"
+
+	t.Run("reject delete account used in journal", func(t *testing.T) {
+		repo := &mockAccountRepo{
+			findByIDFn: func(ctx context.Context, id string) (*account.ChartOfAccount, error) {
+				return &account.ChartOfAccount{ID: id, Code: "1111", AccountLevel: 4, Type: enums.AccountTypeAsset, Position: enums.AccountPositionDebit, Currency: "IDR"}, nil
+			},
+			isAccountUsedInJournalFn: func(ctx context.Context, accountID string) (bool, error) {
+				return true, nil
+			},
+		}
+		svc := account.NewService(repo)
+		if err := svc.DeleteAccount(ctx, "acc-1111", "admin"); !errors.Is(err, account.ErrCannotDeleteAccountInUse) {
+			t.Fatalf("expected ErrCannotDeleteAccountInUse, got %v", err)
+		}
+	})
+
+	t.Run("reject child under posted parent or treasury parent", func(t *testing.T) {
+		repoPosted := &mockAccountRepo{
+			findByCodeFn: func(ctx context.Context, code string) (*account.ChartOfAccount, error) {
+				return nil, gorm.ErrRecordNotFound
+			},
+			findByIDFn: func(ctx context.Context, id string) (*account.ChartOfAccount, error) {
+				return &account.ChartOfAccount{ID: id, Code: "1121", Type: enums.AccountTypeAsset, AccountLevel: 4, IsPostable: true}, nil
+			},
+			isAccountUsedInJournalFn: func(ctx context.Context, accountID string) (bool, error) {
+				return true, nil
+			},
+		}
+		svcPosted := account.NewService(repoPosted)
+		_, err := svcPosted.CreateAccount(ctx, account.CreateAccountRequest{
+			Code: "1121.01", Name: "Sub Piutang", ParentID: &parentID, Type: enums.AccountTypeAsset,
+		}, "admin")
+		if !errors.Is(err, account.ErrCannotAddChildToPostedAccount) {
+			t.Fatalf("expected ErrCannotAddChildToPostedAccount, got %v", err)
+		}
+
+		repoTreasury := &mockAccountRepo{
+			findByCodeFn: func(ctx context.Context, code string) (*account.ChartOfAccount, error) {
+				return nil, gorm.ErrRecordNotFound
+			},
+			findByIDFn: func(ctx context.Context, id string) (*account.ChartOfAccount, error) {
+				return &account.ChartOfAccount{ID: id, Code: "1111", Type: enums.AccountTypeAsset, AccountLevel: 4, IsPostable: true, IsTreasuryAccount: true}, nil
+			},
+		}
+		svcTreasury := account.NewService(repoTreasury)
+		_, err = svcTreasury.CreateAccount(ctx, account.CreateAccountRequest{
+			Code: "1111.01", Name: "Sub Kas", ParentID: &parentID, Type: enums.AccountTypeAsset,
+		}, "admin")
+		if !errors.Is(err, account.ErrCannotAddChildToTreasuryAccount) {
+			t.Fatalf("expected ErrCannotAddChildToTreasuryAccount, got %v", err)
+		}
+	})
+
+	t.Run("reject position change when used in journal and unsupported currency", func(t *testing.T) {
+		auditW := &mockAuditWriter{}
+		repo := &mockAccountRepo{
+			findByIDFn: func(ctx context.Context, id string) (*account.ChartOfAccount, error) {
+				return &account.ChartOfAccount{
+					ID: id, Code: "1121", Name: "Piutang", Type: enums.AccountTypeAsset,
+					Position: enums.AccountPositionDebit, AccountLevel: 4, IsPostable: true, Currency: "IDR",
+				}, nil
+			},
+			isAccountUsedInJournalFn: func(ctx context.Context, accountID string) (bool, error) {
+				return true, nil
+			},
+		}
+		svc := account.NewService(repo, account.WithAuditWriter(auditW))
+		posCredit := enums.AccountPositionCredit
+		_, err := svc.UpdateAccount(ctx, "acc-1121", account.UpdateAccountRequest{
+			Name: "Piutang Updated", Position: &posCredit,
+		}, "admin")
+		if !errors.Is(err, account.ErrCannotModifyPostedAccountAttributes) {
+			t.Fatalf("expected ErrCannotModifyPostedAccountAttributes, got %v", err)
+		}
+
+		// Unsupported currency rejected
+		_, err = svc.CreateAccount(ctx, account.CreateAccountRequest{
+			Code: "1199", Name: "Kas USD", Type: enums.AccountTypeAsset, Currency: "USD",
+		}, "admin")
+		if !errors.Is(err, account.ErrUnsupportedCurrency) {
+			t.Fatalf("expected ErrUnsupportedCurrency, got %v", err)
+		}
+
+		// Valid name update records audit log
+		_, err = svc.UpdateAccount(ctx, "acc-1121", account.UpdateAccountRequest{
+			Name: "Piutang Pasien Umum",
+		}, "admin")
+		if err != nil {
+			t.Fatalf("expected valid update, got %v", err)
+		}
+		if len(auditW.entries) != 1 || auditW.entries[0].Action != "ACCOUNT_UPDATE" {
+			t.Errorf("expected ACCOUNT_UPDATE audit entry, got %+v", auditW.entries)
+		}
+	})
 }

@@ -54,6 +54,9 @@ func (h *Handler) GetAccountLedger(ctx *gin.Context) {
 	if fp := strings.TrimSpace(ctx.Query("fiscal_period")); fp != "" {
 		params.FiscalPeriod = &fp
 	}
+	if dept := strings.TrimSpace(ctx.Query("department_id")); dept != "" {
+		params.DepartmentID = &dept
+	}
 	if l := strings.TrimSpace(ctx.Query("limit")); l != "" {
 		if limit, err := strconv.Atoi(l); err == nil && limit > 0 {
 			params.Limit = limit
@@ -101,6 +104,9 @@ func (h *Handler) GetTrialBalance(ctx *gin.Context) {
 	}
 	if fp := strings.TrimSpace(ctx.Query("fiscal_period")); fp != "" {
 		params.FiscalPeriod = &fp
+	}
+	if dept := strings.TrimSpace(ctx.Query("department_id")); dept != "" {
+		params.DepartmentID = &dept
 	}
 
 	res, err := h.service.GetTrialBalance(ctx.Request.Context(), params)

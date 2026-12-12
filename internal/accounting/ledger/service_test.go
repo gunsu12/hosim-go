@@ -7,16 +7,26 @@ import (
 
 	"hosim-go/internal/accounting/account"
 	"hosim-go/pkg/enums"
+
+	"github.com/shopspring/decimal"
 )
 
 type mockLedgerRepo struct {
 	accounts          []account.ChartOfAccount
 	accountMap        map[string]*account.ChartOfAccount
-	openingDebit      float64
-	openingCredit     float64
+	openingDebit      decimal.Decimal
+	openingCredit     decimal.Decimal
 	lines             []RawLedgerLine
 	periodAggregates  []AccountAggregate
 	openingAggregates []AccountAggregate
+	summaryDebit      decimal.Decimal
+	summaryCredit     decimal.Decimal
+	summaryCount      int64
+	skippedDebit      decimal.Decimal
+	skippedCredit     decimal.Decimal
+
+	lastOpeningBefore *time.Time
+	lastOpenAggBefore *time.Time
 }
 
 func (m *mockLedgerRepo) FindAccountByIDOrCode(ctx context.Context, idOrCode string) (*account.ChartOfAccount, error) {
@@ -27,12 +37,21 @@ func (m *mockLedgerRepo) FindAccountByIDOrCode(ctx context.Context, idOrCode str
 	return acc, nil
 }
 
-func (m *mockLedgerRepo) GetOpeningBalance(ctx context.Context, accountID string, beforeDate time.Time) (float64, float64, error) {
+func (m *mockLedgerRepo) GetOpeningBalance(ctx context.Context, accountID string, beforeDate time.Time, departmentID *string) (decimal.Decimal, decimal.Decimal, error) {
+	m.lastOpeningBefore = &beforeDate
 	return m.openingDebit, m.openingCredit, nil
 }
 
 func (m *mockLedgerRepo) GetLedgerLines(ctx context.Context, accountID string, params LedgerFilterParams) ([]RawLedgerLine, error) {
 	return m.lines, nil
+}
+
+func (m *mockLedgerRepo) GetPeriodSummary(ctx context.Context, accountID string, params LedgerFilterParams) (decimal.Decimal, decimal.Decimal, int64, error) {
+	return m.summaryDebit, m.summaryCredit, m.summaryCount, nil
+}
+
+func (m *mockLedgerRepo) GetSkippedOffsetDelta(ctx context.Context, accountID string, params LedgerFilterParams) (decimal.Decimal, decimal.Decimal, error) {
+	return m.skippedDebit, m.skippedCredit, nil
 }
 
 func (m *mockLedgerRepo) GetAllAccounts(ctx context.Context) ([]account.ChartOfAccount, error) {
@@ -43,7 +62,8 @@ func (m *mockLedgerRepo) GetAggregates(ctx context.Context, params LedgerFilterP
 	return m.periodAggregates, nil
 }
 
-func (m *mockLedgerRepo) GetOpeningAggregates(ctx context.Context, beforeDate time.Time) ([]AccountAggregate, error) {
+func (m *mockLedgerRepo) GetOpeningAggregates(ctx context.Context, beforeDate time.Time, departmentID *string) ([]AccountAggregate, error) {
+	m.lastOpenAggBefore = &beforeDate
 	return m.openingAggregates, nil
 }
 
@@ -64,15 +84,15 @@ func TestGetAccountLedger(t *testing.T) {
 			"acc-cash": acc,
 			"1111":     acc,
 		},
-		openingDebit:  1000000,
-		openingCredit: 200000,
+		openingDebit:  decimal.NewFromInt(1000000),
+		openingCredit: decimal.NewFromInt(200000),
 		lines: []RawLedgerLine{
 			{
 				LineID:        "line-1",
 				EntryNumber:   "JV/202610/0001",
 				EntryDate:     time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC),
 				EntryPosition: "DEBIT",
-				Amount:        500000,
+				Amount:        decimal.NewFromInt(500000),
 				Description:   "Penerimaan Kas",
 			},
 			{
@@ -80,7 +100,7 @@ func TestGetAccountLedger(t *testing.T) {
 				EntryNumber:   "JV/202610/0002",
 				EntryDate:     time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC),
 				EntryPosition: "CREDIT",
-				Amount:        300000,
+				Amount:        decimal.NewFromInt(300000),
 				Description:   "Pembayaran Beban",
 			},
 		},
@@ -97,22 +117,15 @@ func TestGetAccountLedger(t *testing.T) {
 	if res.OpeningBalance != 800000 {
 		t.Errorf("expected OpeningBalance 800000, got %f", res.OpeningBalance)
 	}
-
-	// Total Debit in period: 500,000
 	if res.TotalDebit != 500000 {
 		t.Errorf("expected TotalDebit 500000, got %f", res.TotalDebit)
 	}
-
-	// Total Credit in period: 300,000
 	if res.TotalCredit != 300000 {
 		t.Errorf("expected TotalCredit 300000, got %f", res.TotalCredit)
 	}
-
-	// Ending Balance: 800,000 + 500,000 - 300,000 = 1,000,000
 	if res.EndingBalance != 1000000 {
 		t.Errorf("expected EndingBalance 1000000, got %f", res.EndingBalance)
 	}
-
 	if len(res.Entries) != 2 {
 		t.Fatalf("expected 2 entries, got %d", len(res.Entries))
 	}
@@ -124,110 +137,178 @@ func TestGetAccountLedger(t *testing.T) {
 	}
 }
 
-func TestGetTrialBalance_CumulativeWithPeriod(t *testing.T) {
+func TestGetAccountLedger_FiscalPeriodAndPagination(t *testing.T) {
 	ctx := context.Background()
-
-	accCash := account.ChartOfAccount{
+	acc := &account.ChartOfAccount{
 		ID:         "acc-cash",
 		Code:       "1111",
-		Name:       "Kas BCA",
+		Name:       "Kas Utama",
 		Type:       enums.AccountTypeAsset,
 		Position:   enums.AccountPositionDebit,
 		IsPostable: true,
 	}
+
+	fp := "2026-10"
+	repo := &mockLedgerRepo{
+		accountMap: map[string]*account.ChartOfAccount{
+			"1111": acc,
+		},
+		openingDebit:  decimal.NewFromInt(1000000),
+		openingCredit: decimal.Zero,
+		// Skipped page 1 had +250,000 debit -> running balance before page 2 = 1,250,000
+		skippedDebit:  decimal.NewFromInt(250000),
+		skippedCredit: decimal.Zero,
+		lines: []RawLedgerLine{
+			{
+				LineID:        "line-2",
+				EntryNumber:   "JV/202610/0002",
+				EntryDate:     time.Date(2026, 10, 15, 0, 0, 0, 0, time.UTC),
+				EntryPosition: "DEBIT",
+				Amount:        decimal.NewFromInt(150000),
+				Description:   "Halaman 2",
+			},
+		},
+		summaryDebit:  decimal.NewFromInt(400000),
+		summaryCredit: decimal.Zero,
+		summaryCount:  2,
+	}
+
+	svc := NewService(repo)
+	res, err := svc.GetAccountLedger(ctx, "1111", LedgerFilterParams{
+		FiscalPeriod: &fp,
+		Limit:        1,
+		Offset:       1,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if repo.lastOpeningBefore == nil || repo.lastOpeningBefore.Format("2006-01-02") != "2026-10-01" {
+		t.Errorf("expected fiscal_period 2026-10 to resolve opening before 2026-10-01, got %v", repo.lastOpeningBefore)
+	}
+	if res.OpeningBalance != 1000000 {
+		t.Errorf("expected OpeningBalance 1000000, got %f", res.OpeningBalance)
+	}
+	// Page 2 running balance: 1,000,000 + 250,000 (skipped) + 150,000 = 1,400,000
+	if len(res.Entries) != 1 || res.Entries[0].Balance != 1400000 {
+		t.Errorf("expected page 2 running balance 1400000, got %+v", res.Entries)
+	}
+	if res.TotalDebit != 400000 || res.EndingBalance != 1400000 || res.TotalEntriesCount != 2 {
+		t.Errorf("expected full period summary (400k, ending 1.4M, count 2), got debit=%f ending=%f total=%d", res.TotalDebit, res.EndingBalance, res.TotalEntriesCount)
+	}
+}
+
+func TestGetTrialBalance_CumulativeWithPeriodAndHeaderRollup(t *testing.T) {
+	ctx := context.Background()
+
+	headAssetID := "acc-1000"
+	accHeadAsset := account.ChartOfAccount{
+		ID:           headAssetID,
+		Code:         "1000",
+		Name:         "ASET",
+		Type:         enums.AccountTypeAsset,
+		Position:     enums.AccountPositionDebit,
+		AccountLevel: 1,
+		IsPostable:   false,
+		IsActive:     true,
+	}
+	accCash := account.ChartOfAccount{
+		ID:           "acc-cash",
+		ParentID:     &headAssetID,
+		Code:         "1111",
+		Name:         "Kas BCA",
+		Type:         enums.AccountTypeAsset,
+		Position:     enums.AccountPositionDebit,
+		AccountLevel: 2,
+		IsPostable:   true,
+		IsActive:     true,
+	}
+	// Akun non-aktif yang masih memiliki saldo historis tidak boleh dibuang dari Neraca Saldo
+	accInactiveBank := account.ChartOfAccount{
+		ID:           "acc-old-bank",
+		ParentID:     &headAssetID,
+		Code:         "1119",
+		Name:         "Bank Lama (Nonaktif)",
+		Type:         enums.AccountTypeAsset,
+		Position:     enums.AccountPositionDebit,
+		AccountLevel: 2,
+		IsPostable:   true,
+		IsActive:     false,
+	}
 	accEquity := account.ChartOfAccount{
-		ID:         "acc-equity",
-		Code:       "3110",
-		Name:       "Modal Awal",
-		Type:       enums.AccountTypeEquity,
-		Position:   enums.AccountPositionCredit,
-		IsPostable: true,
+		ID:           "acc-equity",
+		Code:         "3110",
+		Name:         "Modal Awal",
+		Type:         enums.AccountTypeEquity,
+		Position:     enums.AccountPositionCredit,
+		AccountLevel: 1,
+		IsPostable:   true,
+		IsActive:     true,
 	}
 	accExpense := account.ChartOfAccount{
-		ID:         "acc-exp",
-		Code:       "5101",
-		Name:       "Beban Listrik",
-		Type:       enums.AccountTypeExpense,
-		Position:   enums.AccountPositionDebit,
-		IsPostable: true,
+		ID:           "acc-exp",
+		Code:         "5101",
+		Name:         "Beban Listrik",
+		Type:         enums.AccountTypeExpense,
+		Position:     enums.AccountPositionDebit,
+		AccountLevel: 1,
+		IsPostable:   true,
+		IsActive:     true,
 	}
 
-	startDate := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
-
-	// Saldo Awal sebelum 1 Okt:
-	// Kas: Debit 10,000,000
-	// Modal: Credit 10,000,000
+	fp := "2026-10"
 	openingAggs := []AccountAggregate{
-		{AccountID: "acc-cash", TotalDebit: 10000000, TotalCredit: 0},
-		{AccountID: "acc-equity", TotalDebit: 0, TotalCredit: 10000000},
+		{AccountID: "acc-cash", TotalDebit: decimal.NewFromInt(8000000), TotalCredit: decimal.Zero},
+		{AccountID: "acc-old-bank", TotalDebit: decimal.NewFromInt(2000000), TotalCredit: decimal.Zero},
+		{AccountID: "acc-equity", TotalDebit: decimal.Zero, TotalCredit: decimal.NewFromInt(10000000)},
 	}
-
-	// Mutasi Periode 1 Okt s/d 31 Okt:
-	// Beban Listrik: Debit 500,000
-	// Kas: Credit 500,000
 	periodAggs := []AccountAggregate{
-		{AccountID: "acc-exp", TotalDebit: 500000, TotalCredit: 0},
-		{AccountID: "acc-cash", TotalDebit: 0, TotalCredit: 500000},
+		{AccountID: "acc-exp", TotalDebit: decimal.NewFromInt(500000), TotalCredit: decimal.Zero},
+		{AccountID: "acc-cash", TotalDebit: decimal.Zero, TotalCredit: decimal.NewFromInt(500000)},
 	}
 
 	repo := &mockLedgerRepo{
-		accounts:          []account.ChartOfAccount{accCash, accEquity, accExpense},
+		accounts:          []account.ChartOfAccount{accHeadAsset, accCash, accInactiveBank, accEquity, accExpense},
 		openingAggregates: openingAggs,
 		periodAggregates:  periodAggs,
 	}
 
 	svc := NewService(repo)
 
-	tb, err := svc.GetTrialBalance(ctx, LedgerFilterParams{StartDate: &startDate})
+	tb, err := svc.GetTrialBalance(ctx, LedgerFilterParams{FiscalPeriod: &fp})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	// 1. Kas BCA: Saldo Akhir = 10,000,000 - 500,000 = 9,500,000 (Debit)
-	var cashItem, equityItem, expItem *TrialBalanceItem
-	for i := range tb.Items {
-		if tb.Items[i].AccountID == "acc-cash" {
-			cashItem = &tb.Items[i]
-		}
-		if tb.Items[i].AccountID == "acc-equity" {
-			equityItem = &tb.Items[i]
-		}
-		if tb.Items[i].AccountID == "acc-exp" {
-			expItem = &tb.Items[i]
-		}
+	if repo.lastOpenAggBefore == nil || repo.lastOpenAggBefore.Format("2006-01-02") != "2026-10-01" {
+		t.Errorf("expected opening aggregates before 2026-10-01, got %v", repo.lastOpenAggBefore)
 	}
 
-	if cashItem == nil || equityItem == nil || expItem == nil {
-		t.Fatalf("missing expected accounts in trial balance")
+	byID := make(map[string]TrialBalanceItem)
+	for _, it := range tb.Items {
+		byID[it.AccountID] = it
 	}
 
-	if cashItem.TotalCredit != 500000 {
-		t.Errorf("expected period mutasi credit 500000 for cash, got %f", cashItem.TotalCredit)
+	// Header 1000 rolled up: OpeningDebit = 8M + 2M = 10M, TotalCredit = 500k, DebitBalance = 9.5M
+	head := byID[headAssetID]
+	if head.OpeningDebit != 10000000 || head.TotalCredit != 500000 || head.DebitBalance != 9500000 {
+		t.Errorf("unexpected header rollup for 1000: %+v", head)
 	}
-	if cashItem.DebitBalance != 9500000 {
-		t.Errorf("expected ending DebitBalance 9500000 for cash, got %f", cashItem.DebitBalance)
+	if byID["acc-old-bank"].DebitBalance != 2000000 {
+		t.Errorf("expected inactive historical account included with 2000000, got %+v", byID["acc-old-bank"])
+	}
+	if byID["acc-cash"].OpeningDebit != 8000000 || byID["acc-cash"].DebitBalance != 7500000 {
+		t.Errorf("unexpected cash item: %+v", byID["acc-cash"])
+	}
+	if byID["acc-equity"].OpeningCredit != 10000000 || byID["acc-equity"].CreditBalance != 10000000 {
+		t.Errorf("unexpected equity item: %+v", byID["acc-equity"])
+	}
+	if byID["acc-exp"].DebitBalance != 500000 {
+		t.Errorf("unexpected expense item: %+v", byID["acc-exp"])
 	}
 
-	// 2. Modal Awal: Saldo Akhir = 10,000,000 (Credit)
-	if equityItem.CreditBalance != 10000000 {
-		t.Errorf("expected ending CreditBalance 10000000 for equity, got %f", equityItem.CreditBalance)
-	}
-
-	// 3. Beban Listrik: Saldo Akhir = 500,000 (Debit)
-	if expItem.DebitBalance != 500000 {
-		t.Errorf("expected ending DebitBalance 500000 for expense, got %f", expItem.DebitBalance)
-	}
-
-	// 4. Keseimbangan Neraca Saldo:
-	// Total Debit: 9,500,000 (Kas) + 500,000 (Beban) = 10,000,000
-	// Total Credit: 10,000,000 (Modal)
-	if tb.TotalDebitBalance != 10000000 {
-		t.Errorf("expected TotalDebitBalance 10000000, got %f", tb.TotalDebitBalance)
-	}
-	if tb.TotalCreditBalance != 10000000 {
-		t.Errorf("expected TotalCreditBalance 10000000, got %f", tb.TotalCreditBalance)
-	}
-	if !tb.IsBalanced {
-		t.Errorf("expected trial balance to be balanced, discrepancy is %f", tb.Discrepancy)
+	// Total global tanpa double-counting header: 7.5M + 2M + 500k = 10M Debit vs 10M Credit
+	if tb.TotalDebitBalance != 10000000 || tb.TotalCreditBalance != 10000000 || !tb.IsBalanced {
+		t.Errorf("expected balanced 10M vs 10M without double counting, got D=%f C=%f balanced=%v", tb.TotalDebitBalance, tb.TotalCreditBalance, tb.IsBalanced)
 	}
 }

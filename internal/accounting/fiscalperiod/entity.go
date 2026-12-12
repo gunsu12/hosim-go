@@ -39,23 +39,29 @@ var (
 	ErrYearAlreadyClosed              = errors.New("tahun buku sudah ditutup permanen")
 	ErrPeriodLocked                   = errors.New("periode fiskal sedang terkunci sementara (LOCKED)")
 	ErrPeriodClosed                   = errors.New("periode fiskal sudah ditutup permanen (CLOSED)")
+	ErrPeriodHasDraftJournals         = errors.New("periode tidak dapat ditutup karena masih terdapat jurnal berstatus DRAFT")
+	ErrPreviousPeriodNotClosed        = errors.New("periode sebelumnya harus ditutup (CLOSED) terlebih dahulu sebelum menutup periode ini")
+	ErrPeriodUnbalanced               = errors.New("periode tidak dapat ditutup karena neraca saldo periode tidak seimbang")
+	ErrRetainedEarningsAccountRequired = errors.New("akun saldo laba ditahan (retained earnings) tidak ditemukan untuk jurnal penutup")
 )
 
 // FiscalYear merepresentasikan tahun buku akuntansi (1 Januari - 31 Desember).
 type FiscalYear struct {
-	ID        string          `gorm:"primaryKey;type:varchar(36)" json:"id"`
-	Year      int             `gorm:"type:integer;uniqueIndex;not null" json:"year"`
-	StartDate time.Time       `gorm:"type:date;not null" json:"start_date"`
-	EndDate   time.Time       `gorm:"type:date;not null" json:"end_date"`
-	IsClosed  bool            `gorm:"type:boolean;not null;default:false" json:"is_closed"`
-	ClosedAt  *time.Time      `gorm:"type:timestamptz" json:"closed_at"`
-	ClosedBy  *string         `gorm:"type:varchar(50)" json:"closed_by"`
-	Notes     *string         `gorm:"type:text" json:"notes"`
-	CreatedAt time.Time       `gorm:"type:timestamptz;not null;default:CURRENT_TIMESTAMP" json:"created_at"`
-	UpdatedAt time.Time       `gorm:"type:timestamptz;not null;default:CURRENT_TIMESTAMP" json:"updated_at"`
-	CreatedBy string          `gorm:"type:varchar(50);not null;default:'SYSTEM'" json:"created_by"`
-	UpdatedBy string          `gorm:"type:varchar(50);not null;default:'SYSTEM'" json:"updated_by"`
-	Periods   []*FiscalPeriod `gorm:"foreignKey:FiscalYearID" json:"periods,omitempty"`
+	ID                        string          `gorm:"primaryKey;type:varchar(36)" json:"id"`
+	Year                      int             `gorm:"type:integer;uniqueIndex;not null" json:"year"`
+	StartDate                 time.Time       `gorm:"type:date;not null" json:"start_date"`
+	EndDate                   time.Time       `gorm:"type:date;not null" json:"end_date"`
+	IsClosed                  bool            `gorm:"type:boolean;not null;default:false" json:"is_closed"`
+	ClosedAt                  *time.Time      `gorm:"type:timestamptz" json:"closed_at"`
+	ClosedBy                  *string         `gorm:"type:varchar(50)" json:"closed_by"`
+	ClosingJournalID          *string         `gorm:"type:varchar(36)" json:"closing_journal_id"`
+	RetainedEarningsAccountID *string         `gorm:"type:varchar(36)" json:"retained_earnings_account_id"`
+	Notes                     *string         `gorm:"type:text" json:"notes"`
+	CreatedAt                 time.Time       `gorm:"type:timestamptz;not null;default:CURRENT_TIMESTAMP" json:"created_at"`
+	UpdatedAt                 time.Time       `gorm:"type:timestamptz;not null;default:CURRENT_TIMESTAMP" json:"updated_at"`
+	CreatedBy                 string          `gorm:"type:varchar(50);not null;default:'SYSTEM'" json:"created_by"`
+	UpdatedBy                 string          `gorm:"type:varchar(50);not null;default:'SYSTEM'" json:"updated_by"`
+	Periods                   []*FiscalPeriod `gorm:"foreignKey:FiscalYearID" json:"periods,omitempty"`
 }
 
 func (FiscalYear) TableName() string {
@@ -69,25 +75,26 @@ func (y *FiscalYear) BeforeCreate(tx *gorm.DB) error {
 	return nil
 }
 
-// FiscalPeriod merepresentasikan satu periode akuntansi bulanan (misal: 2026-10).
+// FiscalPeriod merepresentasikan satu periode akuntansi bulanan (misal: 2026-10) atau periode penutup (2026-13).
 type FiscalPeriod struct {
-	ID           string       `gorm:"primaryKey;type:varchar(36)" json:"id"`
-	FiscalYearID string       `gorm:"type:varchar(36);not null;index" json:"fiscal_year_id"`
-	PeriodNumber int          `gorm:"type:integer;not null" json:"period_number"`
-	PeriodKey    string       `gorm:"type:varchar(7);uniqueIndex;not null" json:"period_key"`
-	Name         string       `gorm:"type:varchar(100);not null" json:"name"`
-	StartDate    time.Time    `gorm:"type:date;not null" json:"start_date"`
-	EndDate      time.Time    `gorm:"type:date;not null" json:"end_date"`
-	Status       PeriodStatus `gorm:"type:varchar(20);not null;default:'OPEN';index" json:"status"`
-	LockedAt     *time.Time   `gorm:"type:timestamptz" json:"locked_at"`
-	LockedBy     *string      `gorm:"type:varchar(50)" json:"locked_by"`
-	ClosedAt     *time.Time   `gorm:"type:timestamptz" json:"closed_at"`
-	ClosedBy     *string      `gorm:"type:varchar(50)" json:"closed_by"`
-	Notes        *string      `gorm:"type:text" json:"notes"`
-	CreatedAt    time.Time    `gorm:"type:timestamptz;not null;default:CURRENT_TIMESTAMP" json:"created_at"`
-	UpdatedAt    time.Time    `gorm:"type:timestamptz;not null;default:CURRENT_TIMESTAMP" json:"updated_at"`
-	CreatedBy    string       `gorm:"type:varchar(50);not null;default:'SYSTEM'" json:"created_by"`
-	UpdatedBy    string       `gorm:"type:varchar(50);not null;default:'SYSTEM'" json:"updated_by"`
+	ID                 string       `gorm:"primaryKey;type:varchar(36)" json:"id"`
+	FiscalYearID       string       `gorm:"type:varchar(36);not null;index" json:"fiscal_year_id"`
+	PeriodNumber       int          `gorm:"type:integer;not null" json:"period_number"`
+	PeriodKey          string       `gorm:"type:varchar(7);uniqueIndex;not null" json:"period_key"`
+	Name               string       `gorm:"type:varchar(100);not null" json:"name"`
+	StartDate          time.Time    `gorm:"type:date;not null" json:"start_date"`
+	EndDate            time.Time    `gorm:"type:date;not null" json:"end_date"`
+	Status             PeriodStatus `gorm:"type:varchar(20);not null;default:'OPEN';index" json:"status"`
+	IsAdjustmentPeriod bool         `gorm:"type:boolean;not null;default:false" json:"is_adjustment_period"`
+	LockedAt           *time.Time   `gorm:"type:timestamptz" json:"locked_at"`
+	LockedBy           *string      `gorm:"type:varchar(50)" json:"locked_by"`
+	ClosedAt           *time.Time   `gorm:"type:timestamptz" json:"closed_at"`
+	ClosedBy           *string      `gorm:"type:varchar(50)" json:"closed_by"`
+	Notes              *string      `gorm:"type:text" json:"notes"`
+	CreatedAt          time.Time    `gorm:"type:timestamptz;not null;default:CURRENT_TIMESTAMP" json:"created_at"`
+	UpdatedAt          time.Time    `gorm:"type:timestamptz;not null;default:CURRENT_TIMESTAMP" json:"updated_at"`
+	CreatedBy          string       `gorm:"type:varchar(50);not null;default:'SYSTEM'" json:"created_by"`
+	UpdatedBy          string       `gorm:"type:varchar(50);not null;default:'SYSTEM'" json:"updated_by"`
 }
 
 func (FiscalPeriod) TableName() string {
@@ -228,20 +235,47 @@ func (p *FiscalPeriod) Close(actor string, notes *string) error {
 	return nil
 }
 
-// CloseYear menutup buku tahunan jika dan hanya jika seluruh 12 periode bulanan sudah berstatus CLOSED.
+// NewAdjustmentPeriod membuat entity Periode 13 (Penyesuaian & Penutup Akhir Tahun) pada 31 Desember.
+func NewAdjustmentPeriod(fy *FiscalYear, actor string) *FiscalPeriod {
+	if actor == "" {
+		actor = "SYSTEM"
+	}
+	now := time.Now().UTC()
+	dec31 := time.Date(fy.Year, time.December, 31, 0, 0, 0, 0, time.UTC)
+	return &FiscalPeriod{
+		ID:                 uuid.NewV7().String(),
+		FiscalYearID:       fy.ID,
+		PeriodNumber:       13,
+		PeriodKey:          fmt.Sprintf("%04d-13", fy.Year),
+		Name:               fmt.Sprintf("Penyesuaian & Penutup %04d", fy.Year),
+		StartDate:          dec31,
+		EndDate:            dec31,
+		Status:             PeriodStatusOpen,
+		IsAdjustmentPeriod: true,
+		CreatedAt:          now,
+		UpdatedAt:          now,
+		CreatedBy:          actor,
+		UpdatedBy:          actor,
+	}
+}
+
+// CloseYear menutup buku tahunan jika dan hanya jika seluruh 12 periode bulanan reguler sudah berstatus CLOSED.
 func (y *FiscalYear) CloseYear(periods []*FiscalPeriod, actor string) error {
 	if y.IsClosed {
 		return ErrYearAlreadyClosed
 	}
 
-	if len(periods) < 12 {
-		return ErrCannotCloseYearWithOpenPeriods
-	}
-
+	regularClosed := 0
 	for _, p := range periods {
-		if p.Status != PeriodStatusClosed {
-			return fmt.Errorf("%w: periode %s masih berstatus %s", ErrCannotCloseYearWithOpenPeriods, p.PeriodKey, p.Status)
+		if p.PeriodNumber >= 1 && p.PeriodNumber <= 12 {
+			if p.Status != PeriodStatusClosed {
+				return fmt.Errorf("%w: periode %s masih berstatus %s", ErrCannotCloseYearWithOpenPeriods, p.PeriodKey, p.Status)
+			}
+			regularClosed++
 		}
+	}
+	if regularClosed < 12 {
+		return ErrCannotCloseYearWithOpenPeriods
 	}
 
 	now := time.Now().UTC()

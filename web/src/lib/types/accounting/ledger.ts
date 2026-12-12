@@ -32,6 +32,7 @@ export interface LedgerAccountRecord {
   total_credit: number;
   ending_balance: number;
   entries_count: number;
+  total_entries_count?: number;
   entries: LedgerEntryRecord[];
 }
 
@@ -44,6 +45,8 @@ export interface TrialBalanceItemRecord {
   position: AccountPosition;
   account_level: number;
   is_postable: boolean;
+  opening_debit?: number;
+  opening_credit?: number;
   total_debit: number;
   total_credit: number;
   debit_balance: number;
@@ -67,4 +70,5 @@ export interface LedgerFilterDTO {
   start_date?: string;
   end_date?: string;
   fiscal_period?: string;
+  department_id?: string;
 }

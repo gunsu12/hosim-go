@@ -1,11 +1,13 @@
 package account
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"hosim-go/internal/audit"
 	"hosim-go/internal/middleware"
 	"hosim-go/pkg/enums"
 	"hosim-go/pkg/response"
@@ -31,6 +33,16 @@ func getOperator(c *gin.Context) string {
 	return "SYSTEM"
 }
 
+func enrichAuditContext(c *gin.Context) context.Context {
+	principal := middleware.GetPrincipal(c)
+	return audit.ContextWithActor(c.Request.Context(), audit.ActorInfo{
+		ActorID:       principal.UserID,
+		ActorUsername: principal.Username,
+		ActorRole:     principal.Role,
+		CorrelationID: c.GetHeader("X-Correlation-ID"),
+	})
+}
+
 func (h *Handler) RegisterRoutes(router *gin.RouterGroup) {
 	accounts := router.Group("/accounting/accounts")
 	{
@@ -54,7 +66,7 @@ func (h *Handler) Create(ctx *gin.Context) {
 	}
 
 	operator := getOperator(ctx)
-	result, err := h.service.CreateAccount(ctx.Request.Context(), req, operator)
+	result, err := h.service.CreateAccount(enrichAuditContext(ctx), req, operator)
 	if err != nil {
 		h.handleError(ctx, err)
 		return
@@ -203,7 +215,7 @@ func (h *Handler) Update(ctx *gin.Context) {
 	}
 
 	operator := getOperator(ctx)
-	result, err := h.service.UpdateAccount(ctx.Request.Context(), id, req, operator)
+	result, err := h.service.UpdateAccount(enrichAuditContext(ctx), id, req, operator)
 	if err != nil {
 		h.handleError(ctx, err)
 		return
@@ -217,7 +229,7 @@ func (h *Handler) Delete(ctx *gin.Context) {
 	id := ctx.Param("id")
 	operator := getOperator(ctx)
 
-	if err := h.service.DeleteAccount(ctx.Request.Context(), id, operator); err != nil {
+	if err := h.service.DeleteAccount(enrichAuditContext(ctx), id, operator); err != nil {
 		h.handleError(ctx, err)
 		return
 	}
@@ -242,11 +254,18 @@ func (h *Handler) handleError(ctx *gin.Context, err error) {
 		errors.Is(err, ErrTreasuryMustBeAsset),
 		errors.Is(err, ErrTreasuryMustBePostable),
 		errors.Is(err, ErrNonPostableAccount),
-		errors.Is(err, ErrAccountInactive):
+		errors.Is(err, ErrAccountInactive),
+		errors.Is(err, ErrInvalidReportCategory),
+		errors.Is(err, ErrInvalidCashFlowActivity),
+		errors.Is(err, ErrControlAccountMustBePostable),
+		errors.Is(err, ErrUnsupportedCurrency):
 		response.Error(ctx, http.StatusBadRequest, err.Error(), nil)
 	case errors.Is(err, ErrCannotDeleteAccountWithChildren),
 		errors.Is(err, ErrCannotDeleteAccountInUse),
-		errors.Is(err, ErrCannotDeleteLevelOneAccount):
+		errors.Is(err, ErrCannotDeleteLevelOneAccount),
+		errors.Is(err, ErrCannotAddChildToPostedAccount),
+		errors.Is(err, ErrCannotAddChildToTreasuryAccount),
+		errors.Is(err, ErrCannotModifyPostedAccountAttributes):
 		response.Error(ctx, http.StatusUnprocessableEntity, err.Error(), nil)
 	default:
 		response.Error(ctx, http.StatusInternalServerError, err.Error(), nil)

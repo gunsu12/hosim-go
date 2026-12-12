@@ -44,35 +44,45 @@ var (
 	ErrCannotDeleteAccountWithChildren = errors.New("akun tidak dapat dihapus karena masih memiliki akun turunan")
 	ErrCannotDeleteAccountInUse        = errors.New("akun tidak dapat dihapus karena sudah digunakan dalam transaksi atau konfigurasi tarif")
 	ErrCannotDeleteLevelOneAccount     = errors.New("akun klasifikasi utama level 1 tidak dapat dihapus")
-	ErrTreasuryMustBeAsset             = errors.New("akun perbendaharaan/kas-bank harus bertipe ASSET")
-	ErrTreasuryMustBePostable          = errors.New("akun perbendaharaan/kas-bank harus berstatus postable (bukan header)")
-	ErrNonPostableAccount              = errors.New("akun header/kategori tidak dapat menerima transaksi langsung (is_postable = false)")
-	ErrAccountInactive                 = errors.New("akun dalam status non-aktif")
+	ErrTreasuryMustBeAsset                = errors.New("akun perbendaharaan/kas-bank harus bertipe ASSET")
+	ErrTreasuryMustBePostable             = errors.New("akun perbendaharaan/kas-bank harus berstatus postable (bukan header)")
+	ErrNonPostableAccount                 = errors.New("akun header/kategori tidak dapat menerima transaksi langsung (is_postable = false)")
+	ErrAccountInactive                    = errors.New("akun dalam status non-aktif")
+	ErrCannotAddChildToPostedAccount      = errors.New("akun induk tidak dapat memiliki sub-akun karena sudah memiliki riwayat transaksi jurnal")
+	ErrCannotAddChildToTreasuryAccount    = errors.New("akun perbendaharaan (kas/bank) tidak dapat dijadikan induk bagi sub-akun baru")
+	ErrCannotModifyPostedAccountAttributes = errors.New("posisi saldo normal dan mata uang tidak dapat diubah karena akun sudah memiliki transaksi jurnal")
+	ErrInvalidReportCategory              = errors.New("kategori laporan keuangan tidak valid atau tidak sesuai dengan tipe akun")
+	ErrInvalidCashFlowActivity            = errors.New("aktivitas arus kas tidak valid (harus OPERATING, INVESTING, atau FINANCING)")
+	ErrControlAccountMustBePostable       = errors.New("akun kontrol sub-ledger harus berstatus postable")
+	ErrUnsupportedCurrency                = errors.New("saat ini sistem hanya mendukung mata uang IDR")
 )
 
 // ChartOfAccount merepresentasikan entitas bagan akun rumah sakit
 type ChartOfAccount struct {
-	ID                string          `gorm:"size:36;primaryKey" json:"id"`
-	ParentID          *string         `gorm:"size:36;index" json:"parent_id,omitempty"`
-	ParentCode        *string         `gorm:"size:50" json:"parent_code,omitempty"`
-	Code              string          `gorm:"size:50;not null" json:"code"`
-	Name              string          `gorm:"size:150;not null" json:"name"`
-	Description       *string         `gorm:"type:text" json:"description,omitempty"`
-	Type              AccountType     `gorm:"size:30;not null;index" json:"type"`
-	Position          AccountPosition `gorm:"size:10;not null" json:"position"`
-	AccountLevel      int             `gorm:"default:1;not null" json:"account_level"`
-	IsPostable        bool            `gorm:"not null;index" json:"is_postable"`
-	IsTreasuryAccount bool            `gorm:"default:false;not null;index" json:"is_treasury_account"`
-	BankName          *string         `gorm:"size:100" json:"bank_name,omitempty"`
-	BankAccountNumber *string         `gorm:"size:50" json:"bank_account_number,omitempty"`
-	Currency          string          `gorm:"size:10;default:'IDR';not null" json:"currency"`
-	IsActive          bool            `gorm:"default:true;not null;index" json:"is_active"`
-	CreatedAt         time.Time       `gorm:"default:CURRENT_TIMESTAMP" json:"created_at"`
-	UpdatedAt         time.Time       `gorm:"default:CURRENT_TIMESTAMP;OnUpdate:CURRENT_TIMESTAMP" json:"updated_at"`
-	DeletedAt         gorm.DeletedAt  `gorm:"index" json:"-"`
-	CreatedBy         string          `gorm:"default:'SYSTEM'" json:"created_by"`
-	UpdatedBy         string          `gorm:"default:'SYSTEM'" json:"updated_by"`
-	DeletedBy         *string         `json:"deleted_by,omitempty"`
+	ID                string                      `gorm:"size:36;primaryKey" json:"id"`
+	ParentID          *string                     `gorm:"size:36;index" json:"parent_id,omitempty"`
+	ParentCode        *string                     `gorm:"size:50" json:"parent_code,omitempty"`
+	Code              string                      `gorm:"size:50;not null" json:"code"`
+	Name              string                      `gorm:"size:150;not null" json:"name"`
+	Description       *string                     `gorm:"type:text" json:"description,omitempty"`
+	Type              AccountType                 `gorm:"size:30;not null;index" json:"type"`
+	Position          AccountPosition             `gorm:"size:10;not null" json:"position"`
+	ReportCategory    enums.AccountReportCategory `gorm:"size:40" json:"report_category,omitempty"`
+	CashFlowActivity  enums.CashFlowActivity      `gorm:"size:20" json:"cash_flow_activity,omitempty"`
+	AccountLevel      int                         `gorm:"default:1;not null" json:"account_level"`
+	IsPostable        bool                        `gorm:"not null;index" json:"is_postable"`
+	IsTreasuryAccount bool                        `gorm:"default:false;not null;index" json:"is_treasury_account"`
+	IsControlAccount  bool                        `gorm:"default:false;not null" json:"is_control_account"`
+	BankName          *string                     `gorm:"size:100" json:"bank_name,omitempty"`
+	BankAccountNumber *string                     `gorm:"size:50" json:"bank_account_number,omitempty"`
+	Currency          string                      `gorm:"size:10;default:'IDR';not null" json:"currency"`
+	IsActive          bool                        `gorm:"default:true;not null;index" json:"is_active"`
+	CreatedAt         time.Time                   `gorm:"default:CURRENT_TIMESTAMP" json:"created_at"`
+	UpdatedAt         time.Time                   `gorm:"default:CURRENT_TIMESTAMP;OnUpdate:CURRENT_TIMESTAMP" json:"updated_at"`
+	DeletedAt         gorm.DeletedAt              `gorm:"index" json:"-"`
+	CreatedBy         string                      `gorm:"default:'SYSTEM'" json:"created_by"`
+	UpdatedBy         string                      `gorm:"default:'SYSTEM'" json:"updated_by"`
+	DeletedBy         *string                     `json:"deleted_by,omitempty"`
 
 	// Relasi hierarki pohon (Self-Referencing)
 	Parent   *ChartOfAccount  `gorm:"foreignKey:ParentID" json:"parent,omitempty"`
@@ -118,6 +128,10 @@ func IsValidPosition(p AccountPosition) bool {
 func (a *ChartOfAccount) Validate() error {
 	a.Code = strings.TrimSpace(a.Code)
 	a.Name = strings.TrimSpace(a.Name)
+	a.Currency = strings.ToUpper(strings.TrimSpace(a.Currency))
+	if a.Currency == "" {
+		a.Currency = "IDR"
+	}
 
 	if a.Code == "" {
 		return ErrAccountCodeRequired
@@ -131,11 +145,22 @@ func (a *ChartOfAccount) Validate() error {
 	if !IsValidPosition(a.Position) {
 		return ErrInvalidAccountPosition
 	}
+	if a.Currency != "IDR" {
+		return ErrUnsupportedCurrency
+	}
 	if a.AccountLevel < 1 {
 		return ErrInvalidAccountLevel
 	}
 	if a.ParentID != nil && a.ID != "" && *a.ParentID == a.ID {
 		return ErrParentCannotBeSelf
+	}
+	if a.ReportCategory != "" {
+		if !a.ReportCategory.IsValid() || !a.ReportCategory.IsCompatibleWithAccountType(a.Type) {
+			return ErrInvalidReportCategory
+		}
+	}
+	if a.CashFlowActivity != "" && !a.CashFlowActivity.IsValid() {
+		return ErrInvalidCashFlowActivity
 	}
 
 	// Invariant Akun Perbendaharaan (Treasury)
@@ -146,6 +171,11 @@ func (a *ChartOfAccount) Validate() error {
 		if !a.IsPostable {
 			return ErrTreasuryMustBePostable
 		}
+	}
+
+	// Invariant Akun Kontrol Sub-Ledger
+	if a.IsControlAccount && !a.IsPostable {
+		return ErrControlAccountMustBePostable
 	}
 
 	return nil

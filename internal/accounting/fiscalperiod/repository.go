@@ -5,6 +5,8 @@ import (
 	"errors"
 	"time"
 
+	"hosim-go/internal/database"
+
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -17,25 +19,37 @@ func NewRepository(db *gorm.DB) Repository {
 	return &repository{db: db}
 }
 
+func (r *repository) conn(ctx context.Context) *gorm.DB {
+	return database.DBFromContextOr(ctx, r.db)
+}
+
 func (r *repository) CreateFiscalYearWithPeriods(ctx context.Context, year *FiscalYear, periods []*FiscalPeriod) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	run := func(tx *gorm.DB) error {
 		// 1. Simpan induk tahun buku
 		if err := tx.Create(year).Error; err != nil {
 			return err
 		}
-		// 2. Simpan 12 periode bulanan
+		// 2. Simpan periode bulanan
 		if len(periods) > 0 {
 			if err := tx.Create(&periods).Error; err != nil {
 				return err
 			}
 		}
 		return nil
-	})
+	}
+	if tx := database.GetTxFromContext(ctx); tx != nil {
+		return run(tx.WithContext(ctx))
+	}
+	return r.db.WithContext(ctx).Transaction(run)
+}
+
+func (r *repository) CreatePeriod(ctx context.Context, period *FiscalPeriod) error {
+	return r.conn(ctx).Create(period).Error
 }
 
 func (r *repository) FindYearByID(ctx context.Context, id string) (*FiscalYear, error) {
 	var fy FiscalYear
-	err := r.db.WithContext(ctx).
+	err := r.conn(ctx).
 		Preload("Periods", func(db *gorm.DB) *gorm.DB {
 			return db.Order("period_number ASC")
 		}).
@@ -51,7 +65,7 @@ func (r *repository) FindYearByID(ctx context.Context, id string) (*FiscalYear, 
 
 func (r *repository) FindYearByYear(ctx context.Context, year int) (*FiscalYear, error) {
 	var fy FiscalYear
-	err := r.db.WithContext(ctx).
+	err := r.conn(ctx).
 		Preload("Periods", func(db *gorm.DB) *gorm.DB {
 			return db.Order("period_number ASC")
 		}).
@@ -67,7 +81,7 @@ func (r *repository) FindYearByYear(ctx context.Context, year int) (*FiscalYear,
 
 func (r *repository) ListYears(ctx context.Context) ([]*FiscalYear, error) {
 	var years []*FiscalYear
-	err := r.db.WithContext(ctx).
+	err := r.conn(ctx).
 		Preload("Periods", func(db *gorm.DB) *gorm.DB {
 			return db.Order("period_number ASC")
 		}).
@@ -80,7 +94,7 @@ func (r *repository) ListYears(ctx context.Context) ([]*FiscalYear, error) {
 }
 
 func (r *repository) UpdateYear(ctx context.Context, year *FiscalYear) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	run := func(tx *gorm.DB) error {
 		var current FiscalYear
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id = ?", year.ID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -92,19 +106,25 @@ func (r *repository) UpdateYear(ctx context.Context, year *FiscalYear) error {
 			return ErrYearAlreadyClosed
 		}
 		return tx.Model(&FiscalYear{}).Where("id = ?", year.ID).Updates(map[string]any{
-			"is_closed":  year.IsClosed,
-			"closed_at":  year.ClosedAt,
-			"closed_by":  year.ClosedBy,
-			"notes":      year.Notes,
-			"updated_at": year.UpdatedAt,
-			"updated_by": year.UpdatedBy,
+			"is_closed":                    year.IsClosed,
+			"closed_at":                    year.ClosedAt,
+			"closed_by":                    year.ClosedBy,
+			"closing_journal_id":           year.ClosingJournalID,
+			"retained_earnings_account_id": year.RetainedEarningsAccountID,
+			"notes":                        year.Notes,
+			"updated_at":                   year.UpdatedAt,
+			"updated_by":                   year.UpdatedBy,
 		}).Error
-	})
+	}
+	if tx := database.GetTxFromContext(ctx); tx != nil {
+		return run(tx.WithContext(ctx))
+	}
+	return r.db.WithContext(ctx).Transaction(run)
 }
 
 func (r *repository) FindPeriodByID(ctx context.Context, id string) (*FiscalPeriod, error) {
 	var p FiscalPeriod
-	err := r.db.WithContext(ctx).First(&p, "id = ?", id).Error
+	err := r.conn(ctx).First(&p, "id = ?", id).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrPeriodNotFound
@@ -116,7 +136,7 @@ func (r *repository) FindPeriodByID(ctx context.Context, id string) (*FiscalPeri
 
 func (r *repository) FindPeriodByKey(ctx context.Context, key string) (*FiscalPeriod, error) {
 	var p FiscalPeriod
-	err := r.db.WithContext(ctx).First(&p, "period_key = ?", key).Error
+	err := r.conn(ctx).First(&p, "period_key = ?", key).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrPeriodNotFound
@@ -129,8 +149,8 @@ func (r *repository) FindPeriodByKey(ctx context.Context, key string) (*FiscalPe
 func (r *repository) FindPeriodByDate(ctx context.Context, date time.Time) (*FiscalPeriod, error) {
 	dateStr := date.Format("2006-01-02")
 	var p FiscalPeriod
-	err := r.db.WithContext(ctx).
-		Where("? BETWEEN start_date AND end_date", dateStr).
+	err := r.conn(ctx).
+		Where("? BETWEEN start_date AND end_date AND is_adjustment_period = false", dateStr).
 		First(&p).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -143,7 +163,7 @@ func (r *repository) FindPeriodByDate(ctx context.Context, date time.Time) (*Fis
 
 func (r *repository) ListPeriodsByYearID(ctx context.Context, yearID string) ([]*FiscalPeriod, error) {
 	var periods []*FiscalPeriod
-	err := r.db.WithContext(ctx).
+	err := r.conn(ctx).
 		Where("fiscal_year_id = ?", yearID).
 		Order("period_number ASC").
 		Find(&periods).Error
@@ -154,7 +174,7 @@ func (r *repository) ListPeriodsByYearID(ctx context.Context, yearID string) ([]
 }
 
 func (r *repository) ListPeriods(ctx context.Context, year *int, status *string) ([]*FiscalPeriod, error) {
-	query := r.db.WithContext(ctx).Model(&FiscalPeriod{})
+	query := r.conn(ctx).Model(&FiscalPeriod{})
 
 	if year != nil {
 		query = query.Joins("JOIN fiscal_years ON fiscal_years.id = fiscal_periods.fiscal_year_id").
@@ -174,7 +194,7 @@ func (r *repository) ListPeriods(ctx context.Context, year *int, status *string)
 }
 
 func (r *repository) UpdatePeriod(ctx context.Context, period *FiscalPeriod) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	run := func(tx *gorm.DB) error {
 		var current FiscalPeriod
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id = ?", period.ID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -183,6 +203,9 @@ func (r *repository) UpdatePeriod(ctx context.Context, period *FiscalPeriod) err
 			return err
 		}
 		if current.Status == PeriodStatusClosed && period.Status != PeriodStatusClosed {
+			if period.Status == PeriodStatusOpen {
+				return ErrPeriodAlreadyClosed
+			}
 			return ErrCannotLockClosedPeriod
 		}
 		return tx.Model(&FiscalPeriod{}).Where("id = ?", period.ID).Updates(map[string]any{
@@ -195,5 +218,9 @@ func (r *repository) UpdatePeriod(ctx context.Context, period *FiscalPeriod) err
 			"updated_at": period.UpdatedAt,
 			"updated_by": period.UpdatedBy,
 		}).Error
-	})
+	}
+	if tx := database.GetTxFromContext(ctx); tx != nil {
+		return run(tx.WithContext(ctx))
+	}
+	return r.db.WithContext(ctx).Transaction(run)
 }

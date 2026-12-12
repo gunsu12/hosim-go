@@ -16,8 +16,11 @@ type SeedCOAItem struct {
 	Name              string
 	Type              enums.AccountType
 	Position          enums.AccountPosition
+	ReportCategory    enums.AccountReportCategory
+	CashFlowActivity  enums.CashFlowActivity
 	IsPostable        bool
 	IsTreasuryAccount bool
+	IsControlAccount  bool
 	BankName          *string
 	BankAccountNumber *string
 	Currency          string
@@ -595,6 +598,15 @@ func seedAccountsList(db *gorm.DB, items []SeedCOAItem) error {
 			}
 		}
 
+		reportCat := item.ReportCategory
+		if reportCat == "" {
+			reportCat = enums.DefaultReportCategory(item.Type, item.Code, item.Position)
+		}
+		cfActivity := item.CashFlowActivity
+		if cfActivity == "" {
+			cfActivity = enums.DefaultCashFlowActivity(item.Type, reportCat)
+		}
+
 		newAccount := ChartOfAccount{
 			ID:                uuid.NewV7().String(),
 			ParentID:          parentID,
@@ -604,9 +616,12 @@ func seedAccountsList(db *gorm.DB, items []SeedCOAItem) error {
 			Description:       item.Description,
 			Type:              item.Type,
 			Position:          item.Position,
+			ReportCategory:    reportCat,
+			CashFlowActivity:  cfActivity,
 			AccountLevel:      level,
 			IsPostable:        item.IsPostable,
 			IsTreasuryAccount: item.IsTreasuryAccount,
+			IsControlAccount:  item.IsControlAccount,
 			BankName:          item.BankName,
 			BankAccountNumber: item.BankAccountNumber,
 			Currency:          item.Currency,

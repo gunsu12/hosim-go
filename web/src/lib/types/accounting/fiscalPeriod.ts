@@ -12,6 +12,7 @@ export interface FiscalPeriodRecord {
   start_date: string; // "YYYY-MM-DD"
   end_date: string; // "YYYY-MM-DD"
   status: PeriodStatus;
+  is_adjustment_period?: boolean;
   locked_at?: string | null;
   locked_by?: string | null;
   closed_at?: string | null;
@@ -29,6 +30,8 @@ export interface FiscalYearRecord {
   is_closed: boolean;
   closed_at?: string | null;
   closed_by?: string | null;
+  closing_journal_id?: string | null;
+  retained_earnings_account_id?: string | null;
   notes?: string | null;
   periods_count: number;
   periods?: FiscalPeriodRecord[];

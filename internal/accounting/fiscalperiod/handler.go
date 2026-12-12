@@ -1,11 +1,14 @@
 package fiscalperiod
 
 import (
+	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"hosim-go/internal/audit"
 	"hosim-go/internal/middleware"
 	"hosim-go/pkg/response"
 
@@ -28,6 +31,16 @@ func getOperator(c *gin.Context) string {
 		return uid
 	}
 	return "SYSTEM"
+}
+
+func enrichAuditContext(c *gin.Context) context.Context {
+	principal := middleware.GetPrincipal(c)
+	return audit.ContextWithActor(c.Request.Context(), audit.ActorInfo{
+		ActorID:       principal.UserID,
+		ActorUsername: principal.Username,
+		ActorRole:     principal.Role,
+		CorrelationID: c.GetHeader("X-Correlation-ID"),
+	})
 }
 
 func (h *Handler) RegisterRoutes(router *gin.RouterGroup) {
@@ -61,7 +74,7 @@ func (h *Handler) CreateYear(ctx *gin.Context) {
 	}
 
 	operator := getOperator(ctx)
-	res, err := h.service.CreateFiscalYear(ctx.Request.Context(), req, operator)
+	res, err := h.service.CreateFiscalYear(enrichAuditContext(ctx), req, operator)
 	if err != nil {
 		h.handleError(ctx, err)
 		return
@@ -96,9 +109,14 @@ func (h *Handler) GetYearByID(ctx *gin.Context) {
 // CloseYear menutup buku tahunan (seluruh 12 bulan harus sudah closed).
 func (h *Handler) CloseYear(ctx *gin.Context) {
 	id := ctx.Param("id")
-	operator := getOperator(ctx)
+	var req CloseFiscalYearRequest
+	if err := ctx.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		response.Error(ctx, http.StatusBadRequest, "Validasi gagal: format data tidak sesuai", err.Error())
+		return
+	}
 
-	res, err := h.service.CloseFiscalYear(ctx.Request.Context(), id, operator)
+	operator := getOperator(ctx)
+	res, err := h.service.CloseFiscalYear(enrichAuditContext(ctx), id, &req, operator)
 	if err != nil {
 		h.handleError(ctx, err)
 		return
@@ -161,7 +179,7 @@ func (h *Handler) LockPeriod(ctx *gin.Context) {
 	_ = ctx.ShouldBindJSON(&req)
 
 	operator := getOperator(ctx)
-	res, err := h.service.LockFiscalPeriod(ctx.Request.Context(), id, req.Notes, operator)
+	res, err := h.service.LockFiscalPeriod(enrichAuditContext(ctx), id, req.Notes, operator)
 	if err != nil {
 		h.handleError(ctx, err)
 		return
@@ -177,7 +195,7 @@ func (h *Handler) UnlockPeriod(ctx *gin.Context) {
 	_ = ctx.ShouldBindJSON(&req)
 
 	operator := getOperator(ctx)
-	res, err := h.service.UnlockFiscalPeriod(ctx.Request.Context(), id, req.Notes, operator)
+	res, err := h.service.UnlockFiscalPeriod(enrichAuditContext(ctx), id, req.Notes, operator)
 	if err != nil {
 		h.handleError(ctx, err)
 		return
@@ -193,7 +211,7 @@ func (h *Handler) ClosePeriod(ctx *gin.Context) {
 	_ = ctx.ShouldBindJSON(&req)
 
 	operator := getOperator(ctx)
-	res, err := h.service.CloseFiscalPeriod(ctx.Request.Context(), id, req.Notes, operator)
+	res, err := h.service.CloseFiscalPeriod(enrichAuditContext(ctx), id, req.Notes, operator)
 	if err != nil {
 		h.handleError(ctx, err)
 		return
@@ -214,7 +232,11 @@ func (h *Handler) handleError(ctx *gin.Context, err error) {
 		errors.Is(err, ErrCannotLockClosedPeriod),
 		errors.Is(err, ErrYearAlreadyClosed):
 		response.Error(ctx, http.StatusBadRequest, err.Error(), nil)
-	case errors.Is(err, ErrCannotCloseYearWithOpenPeriods):
+	case errors.Is(err, ErrCannotCloseYearWithOpenPeriods),
+		errors.Is(err, ErrPeriodHasDraftJournals),
+		errors.Is(err, ErrPreviousPeriodNotClosed),
+		errors.Is(err, ErrPeriodUnbalanced),
+		errors.Is(err, ErrRetainedEarningsAccountRequired):
 		response.Error(ctx, http.StatusUnprocessableEntity, err.Error(), nil)
 	default:
 		response.Error(ctx, http.StatusInternalServerError, err.Error(), nil)

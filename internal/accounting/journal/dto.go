@@ -2,15 +2,17 @@ package journal
 
 import (
 	"time"
+
+	"github.com/shopspring/decimal"
 )
 
 // JournalLineInput adalah payload input untuk satu baris jurnal.
 type JournalLineInput struct {
-	AccountID     string        `json:"account_id" binding:"required"`
-	EntryPosition EntryPosition `json:"entry_position" binding:"required"`
-	Amount        float64       `json:"amount" binding:"required,gt=0"`
-	Memo          *string       `json:"memo,omitempty"`
-	DepartmentID  *string       `json:"department_id,omitempty"`
+	AccountID     string          `json:"account_id" binding:"required"`
+	EntryPosition EntryPosition   `json:"entry_position" binding:"required"`
+	Amount        decimal.Decimal `json:"amount" binding:"required"`
+	Memo          *string         `json:"memo,omitempty"`
+	DepartmentID  *string         `json:"department_id,omitempty"`
 }
 
 // CreateJournalRequest adalah payload untuk membuat draf jurnal manual baru.
@@ -32,7 +34,8 @@ type UpdateJournalRequest struct {
 
 // ReverseJournalRequest adalah payload saat melakukan pembatalan jurnal berstatus POSTED.
 type ReverseJournalRequest struct {
-	Reason string `json:"reason" binding:"required"`
+	Reason       string  `json:"reason" binding:"required"`
+	ReversalDate *string `json:"reversal_date,omitempty"` // Opsional, Format: YYYY-MM-DD
 }
 
 // MaxBulkPostBatchSize adalah batas maksimum voucher jurnal yang dapat disahkan dalam 1 request masal.

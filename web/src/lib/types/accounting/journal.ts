@@ -4,6 +4,7 @@
 export type JournalStatus = 'DRAFT' | 'POSTED' | 'REVERSED';
 
 export type JournalType =
+  | 'OPENING'
   | 'GENERAL'
   | 'ADJUSTMENT'
   | 'CLOSING'
@@ -39,6 +40,7 @@ export interface UpdateJournalDTO {
 
 export interface ReverseJournalDTO {
   reason: string;
+  reversal_date?: string;
 }
 
 export interface JournalLineRecord {

@@ -57,3 +57,41 @@ func TestDefaultPositionForAccountType(t *testing.T) {
 		t.Errorf("expected REVENUE to default to CREDIT")
 	}
 }
+
+func TestAccountReportCategoryAndCashFlow(t *testing.T) {
+	if !ReportCategoryCurrentAsset.IsValid() || !ReportCategoryCOGS.IsValid() {
+		t.Errorf("expected standard report categories to be valid")
+	}
+	if AccountReportCategory("UNKNOWN").IsValid() {
+		t.Errorf("expected UNKNOWN report category to be invalid")
+	}
+	if !ReportCategoryCurrentAsset.IsCompatibleWithAccountType(AccountTypeAsset) {
+		t.Errorf("expected CURRENT_ASSET compatible with ASSET")
+	}
+	if ReportCategoryCurrentAsset.IsCompatibleWithAccountType(AccountTypeExpense) {
+		t.Errorf("expected CURRENT_ASSET incompatible with EXPENSE")
+	}
+
+	if DefaultReportCategory(AccountTypeAsset, "1111", AccountPositionDebit) != ReportCategoryCurrentAsset {
+		t.Errorf("expected 1111 to default to CURRENT_ASSET")
+	}
+	if DefaultReportCategory(AccountTypeAsset, "1210", AccountPositionDebit) != ReportCategoryFixedAsset {
+		t.Errorf("expected 1210 to default to FIXED_ASSET")
+	}
+	if DefaultReportCategory(AccountTypeEquity, "3200", AccountPositionCredit) != ReportCategoryRetainedEarnings {
+		t.Errorf("expected 3200 to default to RETAINED_EARNINGS")
+	}
+	if DefaultReportCategory(AccountTypeEquity, "3300", AccountPositionDebit) != ReportCategoryDrawingsDividends {
+		t.Errorf("expected debit equity 3300 to default to DRAWINGS_DIVIDENDS")
+	}
+
+	if DefaultCashFlowActivity(AccountTypeAsset, ReportCategoryFixedAsset) != CashFlowActivityInvesting {
+		t.Errorf("expected FIXED_ASSET to default to INVESTING")
+	}
+	if DefaultCashFlowActivity(AccountTypeLiability, ReportCategoryLongTermLiability) != CashFlowActivityFinancing {
+		t.Errorf("expected LONG_TERM_LIABILITY to default to FINANCING")
+	}
+	if DefaultCashFlowActivity(AccountTypeRevenue, ReportCategoryOperatingRevenue) != CashFlowActivityOperating {
+		t.Errorf("expected OPERATING_REVENUE to default to OPERATING")
+	}
+}

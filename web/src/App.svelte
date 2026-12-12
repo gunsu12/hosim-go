@@ -36,7 +36,8 @@
     FiscalPeriodsPage,
     FiscalYearsPage,
     JournalsPage,
-    LedgerPage
+    LedgerPage,
+    ReportsPage
   } from '$lib/pages/accounting';
 
   // Domain Finance & Tariff Pages
@@ -255,18 +256,7 @@
           <LedgerPage onBackToLauncher={handleNavigateToDesktop} />
 
         {:else if activeNav === 'accounting-reports'}
-          <ModulePlaceholder
-            title="Laporan Keuangan & Fiskal RS (Financial Reports)"
-            description="Laporan Laba Rugi Operasional RS, Neraca Saldo Keuangan, Laporan Arus Kas, Perubahan Ekuitas, serta Tutup Buku Akhir Tahun Fiskal."
-            domainPackage="accounting/report"
-            backendStatus="Mengikuti Pedoman Standar Akuntansi Keuangan Rumah Sakit (PSAK / PARS)"
-            plannedEndpoints={[
-              "GET /api/v1/accounting/reports/balance-sheet (Laporan Posisi Keuangan / Neraca)",
-              "GET /api/v1/accounting/reports/income-statement (Laporan Laba Rugi RS)",
-              "POST /api/v1/accounting/fiscal-years/close (Tutup Buku Akhir Tahun Fiskal)"
-            ]}
-            onBackToLauncher={handleNavigateToDesktop}
-          />
+          <ReportsPage onBackToLauncher={handleNavigateToDesktop} />
 
         <!-- 3.5 AUTH & USER MANAGEMENT DOMAIN MODULE -->
         {:else if activeNav === 'auth-users'}

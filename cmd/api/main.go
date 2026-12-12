@@ -15,6 +15,7 @@ import (
 	"hosim-go/internal/accounting/fiscalperiod"
 	"hosim-go/internal/accounting/journal"
 	"hosim-go/internal/accounting/ledger"
+	"hosim-go/internal/accounting/report"
 	"hosim-go/internal/audit"
 	"hosim-go/internal/auth"
 	"hosim-go/internal/catalog/item"
@@ -169,20 +170,48 @@ func main() {
 	itemProductLineService := item.NewProductLineService(itemRepo)
 	itemProductLineHandler := item.NewProductLineHandler(itemProductLineService)
 
+	// Infrastruktur Transaksi, Audit Trail, & Zona Waktu Bisnis
+	txManager := database.NewTransactionManager(db)
+	auditWriter := audit.NewWriter(db)
+	bizLoc := config.BusinessLocation(cfg.AppTimezone)
+
 	// Bagan Akun (Chart of Accounts)
 	accountRepo := account.NewRepository(db)
-	accountService := account.NewService(accountRepo)
+	accountService := account.NewService(
+		accountRepo,
+		account.WithTransactionManager(txManager),
+		account.WithAuditWriter(auditWriter),
+	)
 	accountHandler := account.NewHandler(accountService)
+
+	// Jurnal Repository & Adapter Penutupan Periode / Akhir Tahun
+	accountVerifier := journal.NewAccountServiceAdapter(accountService)
+	journalRepo := journal.NewRepository(db)
+	periodClosingGuard := journal.NewPeriodClosingGuardAdapter(db)
+	yearClosingAdapter := journal.NewYearClosingAdapter(db, accountRepo, journalRepo, auditWriter)
 
 	// Kalender Akuntansi & Periode Fiskal (Fiscal Period)
 	fiscalPeriodRepo := fiscalperiod.NewRepository(db)
-	fiscalPeriodService := fiscalperiod.NewService(fiscalPeriodRepo)
+	fiscalPeriodService := fiscalperiod.NewService(
+		fiscalPeriodRepo,
+		fiscalperiod.WithTransactionManager(txManager),
+		fiscalperiod.WithAuditWriter(auditWriter),
+		fiscalperiod.WithClosingGuard(periodClosingGuard),
+		fiscalperiod.WithYearClosingExecutor(yearClosingAdapter),
+		fiscalperiod.WithLocation(bizLoc),
+	)
 	fiscalPeriodHandler := fiscalperiod.NewHandler(fiscalPeriodService)
 
 	// Jurnal Transaksi & Buku Besar (Journal Entries)
-	accountVerifier := journal.NewAccountServiceAdapter(accountService)
-	journalRepo := journal.NewRepository(db)
-	journalService := journal.NewService(journalRepo, accountVerifier, fiscalPeriodService)
+	journalService := journal.NewService(
+		journalRepo,
+		accountVerifier,
+		fiscalPeriodService,
+		journal.WithTransactionManager(txManager),
+		journal.WithAuditWriter(auditWriter),
+		journal.WithMakerChecker(cfg.AccountingEnforceMakerChecker),
+		journal.WithLocation(bizLoc),
+	)
 	journalHandler := journal.NewHandler(journalService)
 
 	// Buku Besar & Neraca Saldo (General Ledger & Trial Balance)
@@ -190,9 +219,12 @@ func main() {
 	ledgerService := ledger.NewService(ledgerRepo)
 	ledgerHandler := ledger.NewHandler(ledgerService)
 
+	// Laporan Keuangan (Financial Reporting Engine)
+	reportRepo := report.NewRepository(db)
+	reportService := report.NewService(reportRepo)
+	reportHandler := report.NewHandler(reportService)
+
 	// Skema Harga & Aturan Penyesuaian Tarif (Price Schema & Rules)
-	txManager := database.NewTransactionManager(db)
-	auditWriter := audit.NewWriter(db)
 	deptAdapter := priceschema.NewDepartmentServiceAdapter(departmentService)
 	unitAdapter := priceschema.NewServiceUnitServiceAdapter(serviceUnitService)
 	itemAdapter := priceschema.NewItemUseCaseAdapter(getItemUC)
@@ -290,6 +322,7 @@ func main() {
 			fiscalPeriodHandler.RegisterRoutes(protected)
 			journalHandler.RegisterRoutes(protected)
 			ledgerHandler.RegisterRoutes(protected)
+			reportHandler.RegisterRoutes(protected)
 			priceSchemaHandler.RegisterRoutes(protected)
 		}
 	}

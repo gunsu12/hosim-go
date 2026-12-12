@@ -4,6 +4,11 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
+
+	"hosim-go/internal/audit"
+	"hosim-go/internal/database"
+	"hosim-go/pkg/enums"
 
 	"gorm.io/gorm"
 )
@@ -21,12 +26,63 @@ type Service interface {
 	ListTreasury(ctx context.Context) ([]AccountResponse, error)
 }
 
-type service struct {
-	repo Repository
+// AccountServiceOption mengonfigurasi dependensi opsional untuk Account Service.
+type AccountServiceOption func(*service)
+
+// WithTransactionManager menyuntikkan TransactionManager untuk atomisitas mutasi & audit.
+func WithTransactionManager(txManager database.TransactionManager) AccountServiceOption {
+	return func(s *service) {
+		s.txManager = txManager
+	}
 }
 
-func NewService(repo Repository) Service {
-	return &service{repo: repo}
+// WithAuditWriter menyuntikkan AuditWriter untuk pencatatan jejak audit append-only.
+func WithAuditWriter(auditWriter audit.AuditWriter) AccountServiceOption {
+	return func(s *service) {
+		s.auditWriter = auditWriter
+	}
+}
+
+type service struct {
+	repo        Repository
+	txManager   database.TransactionManager
+	auditWriter audit.AuditWriter
+}
+
+func NewService(repo Repository, opts ...AccountServiceOption) Service {
+	s := &service{repo: repo}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
+}
+
+func (s *service) runInTx(ctx context.Context, fn func(txCtx context.Context) error) error {
+	if s.txManager != nil {
+		return s.txManager.WithTx(ctx, fn)
+	}
+	return fn(ctx)
+}
+
+func (s *service) writeAudit(ctx context.Context, operator, action, resourceID string, before, after any) error {
+	if s.auditWriter == nil {
+		return nil
+	}
+	actor := audit.ResolveActor(ctx, operator)
+	return s.auditWriter.Write(ctx, audit.AuditEntry{
+		ActorID:       actor.ActorID,
+		ActorUsername: actor.ActorUsername,
+		ActorRole:     actor.ActorRole,
+		Action:        action,
+		ResourceType:  "CHART_OF_ACCOUNT",
+		ResourceID:    resourceID,
+		Before:        before,
+		After:         after,
+		CorrelationID: actor.CorrelationID,
+		Timestamp:     time.Now().UTC(),
+	})
 }
 
 func (s *service) CreateAccount(ctx context.Context, req CreateAccountRequest, operator string) (*AccountResponse, error) {
@@ -72,6 +128,18 @@ func (s *service) CreateAccount(ctx context.Context, req CreateAccountRequest, o
 			return nil, ErrTypeMismatchWithParent
 		}
 
+		// Invariant: Induk tidak boleh berupa akun kas/bank treasury atau sudah pernah dijurnal
+		if parent.IsTreasuryAccount {
+			return nil, ErrCannotAddChildToTreasuryAccount
+		}
+		usedInJournal, err := s.repo.IsAccountUsedInJournal(ctx, parent.ID)
+		if err != nil {
+			return nil, err
+		}
+		if usedInJournal {
+			return nil, ErrCannotAddChildToPostedAccount
+		}
+
 		accountLevel = parent.AccountLevel + 1
 		pCode := parent.Code
 		parentCode = &pCode
@@ -89,7 +157,17 @@ func (s *service) CreateAccount(ctx context.Context, req CreateAccountRequest, o
 		position = *req.Position
 	}
 
-	// 4. Invariant Akun Perbendaharaan (Treasury)
+	// 4. Tentukan kategori laporan & aktivitas arus kas (eksplisit atau default standar)
+	reportCat := enums.DefaultReportCategory(req.Type, req.Code, position)
+	if req.ReportCategory != nil && *req.ReportCategory != "" {
+		reportCat = *req.ReportCategory
+	}
+	cfActivity := enums.DefaultCashFlowActivity(req.Type, reportCat)
+	if req.CashFlowActivity != nil && *req.CashFlowActivity != "" {
+		cfActivity = *req.CashFlowActivity
+	}
+
+	// 5. Invariant Akun Perbendaharaan (Treasury)
 	if req.IsTreasuryAccount {
 		if req.Type != AccountTypeAsset {
 			return nil, ErrTreasuryMustBeAsset
@@ -98,7 +176,7 @@ func (s *service) CreateAccount(ctx context.Context, req CreateAccountRequest, o
 
 	currency := "IDR"
 	if strings.TrimSpace(req.Currency) != "" {
-		currency = strings.TrimSpace(req.Currency)
+		currency = strings.ToUpper(strings.TrimSpace(req.Currency))
 	}
 
 	isActive := true
@@ -119,9 +197,12 @@ func (s *service) CreateAccount(ctx context.Context, req CreateAccountRequest, o
 		Description:       req.Description,
 		Type:              req.Type,
 		Position:          position,
+		ReportCategory:    reportCat,
+		CashFlowActivity:  cfActivity,
 		AccountLevel:      accountLevel,
 		IsPostable:        isPostable,
 		IsTreasuryAccount: req.IsTreasuryAccount,
+		IsControlAccount:  req.IsControlAccount,
 		BankName:          req.BankName,
 		BankAccountNumber: req.BankAccountNumber,
 		Currency:          currency,
@@ -134,15 +215,21 @@ func (s *service) CreateAccount(ctx context.Context, req CreateAccountRequest, o
 		return nil, err
 	}
 
-	// 5. Simpan dan perbarui status induk secara atomik bila ada induk
-	if parent != nil {
-		if err := s.repo.CreateWithParentUpdate(ctx, acc, parent.ID); err != nil {
-			return nil, err
+	// 6. Simpan, perbarui status induk bila ada induk, dan catat audit trail secara atomik
+	err = s.runInTx(ctx, func(txCtx context.Context) error {
+		if parent != nil {
+			if err := s.repo.CreateWithParentUpdate(txCtx, acc, parent.ID); err != nil {
+				return err
+			}
+		} else {
+			if err := s.repo.Create(txCtx, acc); err != nil {
+				return err
+			}
 		}
-	} else {
-		if err := s.repo.Create(ctx, acc); err != nil {
-			return nil, err
-		}
+		return s.writeAudit(txCtx, operator, "ACCOUNT_CREATE", acc.ID, nil, toAccountResponse(acc))
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return toAccountResponse(acc), nil
@@ -157,16 +244,53 @@ func (s *service) UpdateAccount(ctx context.Context, id string, req UpdateAccoun
 		return nil, err
 	}
 
+	beforeSnapshot := toAccountResponse(acc)
+
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" {
 		return nil, ErrAccountNameRequired
 	}
 
+	positionChanged := false
 	if req.Position != nil && *req.Position != "" {
 		if !IsValidPosition(*req.Position) {
 			return nil, ErrInvalidAccountPosition
 		}
-		acc.Position = *req.Position
+		if *req.Position != acc.Position {
+			positionChanged = true
+			acc.Position = *req.Position
+		}
+	}
+
+	currencyChanged := false
+	if strings.TrimSpace(req.Currency) != "" {
+		newCur := strings.ToUpper(strings.TrimSpace(req.Currency))
+		if newCur != acc.Currency {
+			currencyChanged = true
+		}
+		acc.Currency = newCur
+	}
+
+	if positionChanged || currencyChanged {
+		usedInJournal, err := s.repo.IsAccountUsedInJournal(ctx, acc.ID)
+		if err != nil {
+			return nil, err
+		}
+		if usedInJournal {
+			return nil, ErrCannotModifyPostedAccountAttributes
+		}
+	}
+
+	if req.ReportCategory != nil && *req.ReportCategory != "" {
+		acc.ReportCategory = *req.ReportCategory
+	} else if acc.ReportCategory == "" {
+		acc.ReportCategory = enums.DefaultReportCategory(acc.Type, acc.Code, acc.Position)
+	}
+
+	if req.CashFlowActivity != nil && *req.CashFlowActivity != "" {
+		acc.CashFlowActivity = *req.CashFlowActivity
+	} else if acc.CashFlowActivity == "" {
+		acc.CashFlowActivity = enums.DefaultCashFlowActivity(acc.Type, acc.ReportCategory)
 	}
 
 	// Invariant Akun Perbendaharaan
@@ -182,11 +306,11 @@ func (s *service) UpdateAccount(ctx context.Context, id string, req UpdateAccoun
 	acc.Name = req.Name
 	acc.Description = req.Description
 	acc.IsTreasuryAccount = req.IsTreasuryAccount
+	if req.IsControlAccount != nil {
+		acc.IsControlAccount = *req.IsControlAccount
+	}
 	acc.BankName = req.BankName
 	acc.BankAccountNumber = req.BankAccountNumber
-	if strings.TrimSpace(req.Currency) != "" {
-		acc.Currency = strings.TrimSpace(req.Currency)
-	}
 	if req.IsActive != nil {
 		acc.IsActive = *req.IsActive
 	}
@@ -196,7 +320,13 @@ func (s *service) UpdateAccount(ctx context.Context, id string, req UpdateAccoun
 		return nil, err
 	}
 
-	if err := s.repo.Update(ctx, acc); err != nil {
+	err = s.runInTx(ctx, func(txCtx context.Context) error {
+		if err := s.repo.Update(txCtx, acc); err != nil {
+			return err
+		}
+		return s.writeAudit(txCtx, operator, "ACCOUNT_UPDATE", acc.ID, beforeSnapshot, toAccountResponse(acc))
+	})
+	if err != nil {
 		return nil, err
 	}
 
@@ -226,7 +356,16 @@ func (s *service) DeleteAccount(ctx context.Context, id string, operator string)
 		return ErrCannotDeleteAccountWithChildren
 	}
 
-	// 2. Cek apakah akun digunakan dalam tarif tindakan atau buku tarif
+	// 2. Cek apakah akun sudah digunakan dalam transaksi jurnal
+	usedInJournal, err := s.repo.IsAccountUsedInJournal(ctx, id)
+	if err != nil {
+		return err
+	}
+	if usedInJournal {
+		return ErrCannotDeleteAccountInUse
+	}
+
+	// 3. Cek apakah akun digunakan dalam tarif tindakan atau buku tarif
 	inUse, err := s.repo.IsCodeUsedInTariff(ctx, acc.Code)
 	if err != nil {
 		return err
@@ -235,8 +374,15 @@ func (s *service) DeleteAccount(ctx context.Context, id string, operator string)
 		return ErrCannotDeleteAccountInUse
 	}
 
-	// 3. Lakukan soft delete dan periksa apakah induknya perlu dipulihkan jadi postable
-	return s.repo.DeleteWithParentCheck(ctx, id, acc.ParentID, operator)
+	beforeSnapshot := toAccountResponse(acc)
+
+	// 4. Lakukan soft delete, periksa pemulihan induk, dan tulis audit log secara atomik
+	return s.runInTx(ctx, func(txCtx context.Context) error {
+		if err := s.repo.DeleteWithParentCheck(txCtx, id, acc.ParentID, operator); err != nil {
+			return err
+		}
+		return s.writeAudit(txCtx, operator, "ACCOUNT_DELETE", acc.ID, beforeSnapshot, nil)
+	})
 }
 
 func (s *service) GetByID(ctx context.Context, id string) (*AccountResponse, error) {
@@ -359,9 +505,12 @@ func buildTree(accounts []ChartOfAccount) []AccountTreeNode {
 			Description:       a.Description,
 			Type:              a.Type,
 			Position:          a.Position,
+			ReportCategory:    a.ReportCategory,
+			CashFlowActivity:  a.CashFlowActivity,
 			AccountLevel:      a.AccountLevel,
 			IsPostable:        a.IsPostable,
 			IsTreasuryAccount: a.IsTreasuryAccount,
+			IsControlAccount:  a.IsControlAccount,
 			BankName:          a.BankName,
 			BankAccountNumber: a.BankAccountNumber,
 			Currency:          a.Currency,
@@ -387,9 +536,12 @@ func toAccountResponse(a *ChartOfAccount) *AccountResponse {
 		Description:       a.Description,
 		Type:              a.Type,
 		Position:          a.Position,
+		ReportCategory:    a.ReportCategory,
+		CashFlowActivity:  a.CashFlowActivity,
 		AccountLevel:      a.AccountLevel,
 		IsPostable:        a.IsPostable,
 		IsTreasuryAccount: a.IsTreasuryAccount,
+		IsControlAccount:  a.IsControlAccount,
 		BankName:          a.BankName,
 		BankAccountNumber: a.BankAccountNumber,
 		Currency:          a.Currency,

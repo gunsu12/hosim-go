@@ -30,6 +30,7 @@ func (s JournalStatus) IsValid() bool {
 type JournalType string
 
 const (
+	JournalTypeOpening         JournalType = "OPENING"
 	JournalTypeGeneral         JournalType = "GENERAL"
 	JournalTypeAdjustment      JournalType = "ADJUSTMENT"
 	JournalTypeClosing         JournalType = "CLOSING"
@@ -41,8 +42,18 @@ const (
 
 func (t JournalType) IsValid() bool {
 	switch t {
-	case JournalTypeGeneral, JournalTypeAdjustment, JournalTypeClosing, JournalTypeReversal,
+	case JournalTypeOpening, JournalTypeGeneral, JournalTypeAdjustment, JournalTypeClosing, JournalTypeReversal,
 		JournalTypeSystemBilling, JournalTypeSystemCashier, JournalTypeSystemInventory:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsManualAllowed menentukan apakah tipe jurnal boleh dibuat lewat endpoint manual.
+func (t JournalType) IsManualAllowed() bool {
+	switch t {
+	case JournalTypeOpening, JournalTypeGeneral, JournalTypeAdjustment, JournalTypeClosing:
 		return true
 	default:
 		return false
@@ -72,8 +83,16 @@ var (
 	ErrInvalidAmount                = errors.New("nominal baris jurnal harus lebih besar dari 0")
 	ErrReversalReasonRequired       = errors.New("alasan pembatalan (reversal reason) wajib diisi")
 	ErrAccountNotPostable           = errors.New("satu atau lebih akun yang dipilih tidak memenuhi syarat penjurnalan (harus aktif dan postable)")
-	ErrTrialBalanceCorrupted        = errors.New("transaksi dibatalkan: ketidakseimbangan terdeteksi pada neraca saldo sistem")
-	ErrBackdateReferenceRequired    = errors.New("nomor referensi dokumen (reference_number) wajib diisi untuk transaksi backdate")
+	ErrTrialBalanceCorrupted               = errors.New("transaksi dibatalkan: ketidakseimbangan terdeteksi pada neraca saldo sistem")
+	ErrBackdateReferenceRequired           = errors.New("nomor referensi dokumen (reference_number) wajib diisi untuk transaksi backdate")
+	ErrInvalidEntryType                    = errors.New("tipe jurnal tidak valid")
+	ErrManualEntryTypeNotAllowed           = errors.New("tipe jurnal sistem atau reversal tidak boleh dibuat secara manual")
+	ErrInvalidAmountPrecision              = errors.New("nominal baris jurnal maksimal memiliki 2 angka di belakang koma")
+	ErrCannotReverseReversalJournal        = errors.New("jurnal pembalik (REVERSAL) tidak dapat di-reverse kembali")
+	ErrInvalidReversalDate                 = errors.New("tanggal reversal tidak boleh lebih awal dari tanggal jurnal asal")
+	ErrFutureDateNotAllowed                = errors.New("tanggal transaksi tidak boleh melampaui tanggal hari ini")
+	ErrControlAccountManualPostingNotAllowed = errors.New("akun kontrol sub-ledger tidak dapat dijurnal secara manual")
+	ErrMakerCheckerViolation               = errors.New("pembuat jurnal tidak dapat mengesahkan jurnalnya sendiri (prinsip maker-checker)")
 )
 
 // JournalEntry merepresentasikan header lembar voucher transaksi jurnal.
@@ -87,6 +106,9 @@ type JournalEntry struct {
 	Status          JournalStatus       `gorm:"type:varchar(20);not null;default:'DRAFT';index" json:"status"`
 	Description     string              `gorm:"type:text;not null" json:"description"`
 	ReferenceNumber *string             `gorm:"type:varchar(100)" json:"reference_number,omitempty"`
+	IdempotencyKey  *string             `gorm:"type:varchar(120)" json:"idempotency_key,omitempty"`
+	SourceModule    *string             `gorm:"type:varchar(50)" json:"source_module,omitempty"`
+	SourceID        *string             `gorm:"type:varchar(100)" json:"source_id,omitempty"`
 	TotalDebit      decimal.Decimal     `gorm:"type:numeric(18,2);not null;default:0" json:"total_debit"`
 	TotalCredit     decimal.Decimal     `gorm:"type:numeric(18,2);not null;default:0" json:"total_credit"`
 	ReversedEntryID *string             `gorm:"type:varchar(36)" json:"reversed_entry_id,omitempty"`
@@ -170,6 +192,9 @@ func (e *JournalEntry) Validate() error {
 		if l.Amount.LessThanOrEqual(decimal.Zero) {
 			return ErrInvalidAmount
 		}
+		if !l.Amount.Equal(l.Amount.Round(2)) {
+			return ErrInvalidAmountPrecision
+		}
 		if l.EntryPosition == EntryPositionDebit {
 			hasDebit = true
 		}
@@ -214,7 +239,10 @@ func (e *JournalEntry) Post(actor string) error {
 }
 
 // CreateReversalEntry membuat voucher jurnal pembalik (Storno) yang menolkan jurnal ini.
-func (e *JournalEntry) CreateReversalEntry(reversalEntryNumber string, reason string, actor string) (*JournalEntry, error) {
+func (e *JournalEntry) CreateReversalEntry(reversalEntryNumber string, reversalDate time.Time, reason string, actor string) (*JournalEntry, error) {
+	if e.EntryType == JournalTypeReversal {
+		return nil, ErrCannotReverseReversalJournal
+	}
 	if e.Status == JournalStatusReversed {
 		return nil, ErrJournalAlreadyReversed
 	}
@@ -223,6 +251,11 @@ func (e *JournalEntry) CreateReversalEntry(reversalEntryNumber string, reason st
 	}
 	if reason == "" {
 		return nil, ErrReversalReasonRequired
+	}
+
+	revDateNorm := time.Date(reversalDate.Year(), reversalDate.Month(), reversalDate.Day(), 0, 0, 0, 0, time.UTC)
+	if revDateNorm.Format("2006-01-02") < e.EntryDate.Format("2006-01-02") {
+		return nil, ErrInvalidReversalDate
 	}
 
 	now := time.Now().UTC()
@@ -270,7 +303,7 @@ func (e *JournalEntry) CreateReversalEntry(reversalEntryNumber string, reason st
 	reversalEntry := &JournalEntry{
 		ID:              reversalID,
 		EntryNumber:     reversalEntryNumber,
-		EntryDate:       now, // Atau tanggal yang sama dengan entri awal
+		EntryDate:       revDateNorm,
 		FiscalPeriodID:  e.FiscalPeriodID,
 		FiscalPeriod:    e.FiscalPeriod,
 		EntryType:       JournalTypeReversal,

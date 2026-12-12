@@ -25,22 +25,23 @@ type LedgerEntryResponse struct {
 
 // LedgerAccountResponse adalah hasil query Buku Besar lengkap untuk satu akun.
 type LedgerAccountResponse struct {
-	AccountID      string                `json:"account_id"`
-	AccountCode    string                `json:"account_code"`
-	AccountName    string                `json:"account_name"`
-	AccountType    enums.AccountType     `json:"account_type"`
-	Position       enums.AccountPosition `json:"position"`
-	Currency       string                `json:"currency"`
-	IsTreasury     bool                  `json:"is_treasury"`
-	BankName       *string               `json:"bank_name,omitempty"`
-	StartDate      *string               `json:"start_date,omitempty"`
-	EndDate        *string               `json:"end_date,omitempty"`
-	OpeningBalance float64               `json:"opening_balance"`
-	TotalDebit     float64               `json:"total_debit"`
-	TotalCredit    float64               `json:"total_credit"`
-	EndingBalance  float64               `json:"ending_balance"`
-	EntriesCount   int                   `json:"entries_count"`
-	Entries        []LedgerEntryResponse `json:"entries"`
+	AccountID         string                `json:"account_id"`
+	AccountCode       string                `json:"account_code"`
+	AccountName       string                `json:"account_name"`
+	AccountType       enums.AccountType     `json:"account_type"`
+	Position          enums.AccountPosition `json:"position"`
+	Currency          string                `json:"currency"`
+	IsTreasury        bool                  `json:"is_treasury"`
+	BankName          *string               `json:"bank_name,omitempty"`
+	StartDate         *string               `json:"start_date,omitempty"`
+	EndDate           *string               `json:"end_date,omitempty"`
+	OpeningBalance    float64               `json:"opening_balance"`
+	TotalDebit        float64               `json:"total_debit"`
+	TotalCredit       float64               `json:"total_credit"`
+	EndingBalance     float64               `json:"ending_balance"`
+	EntriesCount      int                   `json:"entries_count"`
+	TotalEntriesCount int64                 `json:"total_entries_count,omitempty"`
+	Entries           []LedgerEntryResponse `json:"entries"`
 }
 
 // TrialBalanceItem adalah baris akun pada Neraca Saldo.
@@ -53,6 +54,8 @@ type TrialBalanceItem struct {
 	Position      enums.AccountPosition `json:"position"`
 	AccountLevel  int                   `json:"account_level"`
 	IsPostable    bool                  `json:"is_postable"`
+	OpeningDebit  float64               `json:"opening_debit"`
+	OpeningCredit float64               `json:"opening_credit"`
 	TotalDebit    float64               `json:"total_debit"`
 	TotalCredit   float64               `json:"total_credit"`
 	DebitBalance  float64               `json:"debit_balance"`
@@ -78,6 +81,7 @@ type LedgerFilterParams struct {
 	StartDate    *time.Time
 	EndDate      *time.Time
 	FiscalPeriod *string
+	DepartmentID *string
 	Limit        int
 	Offset       int
 }

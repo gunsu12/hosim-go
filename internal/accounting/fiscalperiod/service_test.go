@@ -2,8 +2,13 @@ package fiscalperiod
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
+
+	"hosim-go/internal/audit"
+
+	"github.com/shopspring/decimal"
 )
 
 type mockRepository struct {
@@ -22,6 +27,14 @@ func (m *mockRepository) CreateFiscalYearWithPeriods(ctx context.Context, year *
 	m.years[year.Year] = year
 	for _, p := range periods {
 		m.periods[p.PeriodKey] = p
+	}
+	return nil
+}
+
+func (m *mockRepository) CreatePeriod(ctx context.Context, period *FiscalPeriod) error {
+	m.periods[period.PeriodKey] = period
+	if fy, ok := m.years[period.StartDate.Year()]; ok {
+		fy.Periods = append(fy.Periods, period)
 	}
 	return nil
 }
@@ -74,6 +87,9 @@ func (m *mockRepository) FindPeriodByKey(ctx context.Context, key string) (*Fisc
 func (m *mockRepository) FindPeriodByDate(ctx context.Context, date time.Time) (*FiscalPeriod, error) {
 	dateOnly := date.Format("2006-01-02")
 	for _, p := range m.periods {
+		if p.IsAdjustmentPeriod {
+			continue
+		}
 		pStart := p.StartDate.Format("2006-01-02")
 		pEnd := p.EndDate.Format("2006-01-02")
 		if dateOnly >= pStart && dateOnly <= pEnd {
@@ -168,7 +184,14 @@ func TestService_ValidateDateForPosting_Guard(t *testing.T) {
 		t.Errorf("expected info status LOCKED")
 	}
 
-	// 3. Tutup periode Oktober (CLOSED) -> Harus mengembalikan ErrPeriodClosed
+	// 3. Tutup periode Januari s/d Oktober secara berurutan -> Oktober menjadi CLOSED, lalu cek ErrPeriodClosed
+	for m := 1; m <= 9; m++ {
+		pKey := time.Date(2026, time.Month(m), 1, 0, 0, 0, 0, time.UTC).Format("2006-01")
+		p, _ := repo.FindPeriodByKey(ctx, pKey)
+		if _, err := svc.CloseFiscalPeriod(ctx, p.ID, nil, "director"); err != nil {
+			t.Fatalf("close %s error: %v", pKey, err)
+		}
+	}
 	_, err = svc.CloseFiscalPeriod(ctx, octPeriod.ID, nil, "director")
 	if err != nil {
 		t.Fatalf("close error: %v", err)
@@ -184,5 +207,115 @@ func TestService_ValidateDateForPosting_Guard(t *testing.T) {
 	_, err = svc.ValidateDateForPosting(ctx, year2027Date)
 	if err != ErrPeriodNotFound {
 		t.Errorf("expected ErrPeriodNotFound, got %v", err)
+	}
+}
+
+type mockClosingGuard struct {
+	periodDrafts int64
+	yearDrafts   int64
+	discrepancy  decimal.Decimal
+}
+
+func (m *mockClosingGuard) CountDraftEntriesInPeriod(ctx context.Context, periodID string) (int64, error) {
+	return m.periodDrafts, nil
+}
+func (m *mockClosingGuard) CountDraftEntriesInYear(ctx context.Context, startDate, endDate time.Time) (int64, error) {
+	return m.yearDrafts, nil
+}
+func (m *mockClosingGuard) CheckPeriodTrialBalanceDiscrepancy(ctx context.Context, periodID string) (decimal.Decimal, error) {
+	return m.discrepancy, nil
+}
+
+type mockYearCloser struct {
+	called bool
+	req    YearEndClosingRequest
+}
+
+func (m *mockYearCloser) ExecuteYearEndClosing(ctx context.Context, req YearEndClosingRequest) (*YearEndClosingResult, error) {
+	m.called = true
+	m.req = req
+	jID := "closing-journal-2026"
+	return &YearEndClosingResult{
+		ClosingJournalID:          &jID,
+		RetainedEarningsAccountID: "acc-3200",
+		NetIncome:                 decimal.NewFromInt(5000000),
+	}, nil
+}
+
+type mockFPAuditWriter struct {
+	entries []audit.AuditEntry
+}
+
+func (m *mockFPAuditWriter) Write(ctx context.Context, entry audit.AuditEntry) error {
+	m.entries = append(m.entries, entry)
+	return nil
+}
+
+func TestService_ClosePeriodPrerequisitesAndYearEndClosing(t *testing.T) {
+	ctx := context.Background()
+	repo := newMockRepository()
+	guard := &mockClosingGuard{}
+	closer := &mockYearCloser{}
+	auditW := &mockFPAuditWriter{}
+
+	svc := NewService(
+		repo,
+		WithClosingGuard(guard),
+		WithYearClosingExecutor(closer),
+		WithAuditWriter(auditW),
+	)
+
+	fyResp, err := svc.CreateFiscalYear(ctx, CreateFiscalYearRequest{Year: 2026}, "admin")
+	if err != nil {
+		t.Fatalf("failed create year: %v", err)
+	}
+
+	// 1. Gagal tutup Februari jika Januari masih OPEN
+	feb, _ := repo.FindPeriodByKey(ctx, "2026-02")
+	if _, err := svc.CloseFiscalPeriod(ctx, feb.ID, nil, "director"); !errors.Is(err, ErrPreviousPeriodNotClosed) {
+		t.Fatalf("expected ErrPreviousPeriodNotClosed, got %v", err)
+	}
+
+	// 2. Gagal tutup Januari jika masih ada DRAFT jurnal
+	jan, _ := repo.FindPeriodByKey(ctx, "2026-01")
+	guard.periodDrafts = 2
+	if _, err := svc.CloseFiscalPeriod(ctx, jan.ID, nil, "director"); !errors.Is(err, ErrPeriodHasDraftJournals) {
+		t.Fatalf("expected ErrPeriodHasDraftJournals, got %v", err)
+	}
+	guard.periodDrafts = 0
+
+	// 3. Gagal tutup Januari jika neraca saldo periode tidak seimbang
+	guard.discrepancy = decimal.NewFromInt(100)
+	if _, err := svc.CloseFiscalPeriod(ctx, jan.ID, nil, "director"); !errors.Is(err, ErrPeriodUnbalanced) {
+		t.Fatalf("expected ErrPeriodUnbalanced, got %v", err)
+	}
+	guard.discrepancy = decimal.Zero
+
+	// 4. Tutup seluruh 12 periode secara berurutan
+	for m := 1; m <= 12; m++ {
+		pKey := fyResp.Periods[m-1].PeriodKey
+		p, _ := repo.FindPeriodByKey(ctx, pKey)
+		if _, err := svc.CloseFiscalPeriod(ctx, p.ID, nil, "director"); err != nil {
+			t.Fatalf("failed to close %s: %v", pKey, err)
+		}
+	}
+
+	// 5. Tutup tahun buku -> membuat & menutup Periode 13, mengeksekusi YearClosingExecutor, menyimpan ClosingJournalID
+	closedFY, err := svc.CloseFiscalYear(ctx, fyResp.ID, nil, "director")
+	if err != nil {
+		t.Fatalf("failed to close fiscal year: %v", err)
+	}
+	if !closer.called || closer.req.ClosingPeriodKey != "2026-13" {
+		t.Errorf("expected YearClosingExecutor called with period 2026-13, got called=%v key=%s", closer.called, closer.req.ClosingPeriodKey)
+	}
+	if !closedFY.IsClosed || closedFY.ClosingJournalID == nil || *closedFY.ClosingJournalID != "closing-journal-2026" {
+		t.Errorf("expected closed year with closing_journal_id, got %+v", closedFY)
+	}
+	p13, err := repo.FindPeriodByKey(ctx, "2026-13")
+	if err != nil || p13.Status != PeriodStatusClosed || !p13.IsAdjustmentPeriod {
+		t.Errorf("expected adjustment period 2026-13 CLOSED, got %+v err=%v", p13, err)
+	}
+	if len(auditW.entries) == 0 {
+		t.Errorf("expected audit entries recorded for fiscal year/period actions")
 	}
 }

@@ -10,11 +10,12 @@ import (
 
 // AccountSummary membawa data minimal akun yang sudah divalidasi.
 type AccountSummary struct {
-	ID         string
-	Code       string
-	Name       string
-	IsActive   bool
-	IsPostable bool
+	ID               string
+	Code             string
+	Name             string
+	IsActive         bool
+	IsPostable       bool
+	IsControlAccount bool
 }
 
 // AccountVerifier adalah outbound port untuk memvalidasi kelayakan akun COA.
@@ -44,6 +45,8 @@ type Repository interface {
 	DeleteDraft(ctx context.Context, id string, actor string) error
 	FindByID(ctx context.Context, id string) (*JournalEntry, error)
 	FindByEntryNumber(ctx context.Context, entryNumber string) (*JournalEntry, error)
+	FindByIdempotencyKey(ctx context.Context, key string) (*JournalEntry, error)
+	FindBySourceRef(ctx context.Context, module, sourceID string) (*JournalEntry, error)
 	List(ctx context.Context, params ListJournalParams) ([]*JournalEntry, int64, error)
 	PostEntry(ctx context.Context, entry *JournalEntry) error
 	CreatePostedEntry(ctx context.Context, entry *JournalEntry) error
@@ -56,7 +59,7 @@ type Repository interface {
 type SystemJournalLine struct {
 	AccountID     string
 	EntryPosition EntryPosition
-	Amount        float64
+	Amount        decimal.Decimal
 	Memo          *string
 	DepartmentID  *string
 }
@@ -67,6 +70,9 @@ type PostSystemJournalCommand struct {
 	EntryType       JournalType // misal SYSTEM_BILLING, SYSTEM_CASHIER
 	Description     string
 	ReferenceNumber *string
+	IdempotencyKey  *string
+	SourceModule    *string
+	SourceID        *string
 	Lines           []SystemJournalLine
 	Actor           string
 }

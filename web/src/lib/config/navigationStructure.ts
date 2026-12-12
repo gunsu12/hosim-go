@@ -136,7 +136,7 @@ export const navigationStructure: MenuItem[] = [
       {
         id: "accounting-reports",
         label: "Laporan Keuangan & Neraca",
-        badge: "Tahap 4",
+        badge: "Aktif",
         permission: "accounting:read",
       },
     ],
