@@ -57,7 +57,7 @@ erDiagram
         numeric quantity "Mutasi: (+) Masuk, (-) Keluar"
         numeric balance_before "Saldo fisik sebelum transaksi"
         numeric balance_after "Saldo fisik sesudah transaksi"
-        string reference_type "DISPENSING | PO_RECEIPT | TRANSFER | OPNAME"
+        string reference_type "DISPENSING | PO_RECEIPT | PO_RETURN | TRANSFER | OPNAME"
         string reference_id "ID Dokumen transaksi eksternal"
         text notes "Keterangan opsional"
         timestamp created_at
@@ -85,6 +85,7 @@ erDiagram
 - **Unique Constraint**: `UNIQUE (storage_id, item_id)` — Memastikan hanya ada 1 baris saldo per item di satu lokasi depo.
 - **Check Constraint Saldo Positif**: `CHECK (quantity >= 0)` — Mencegah stok fisik minus di level database.
 - **Check Constraint Booking Valid**: `CHECK (reserved_quantity >= 0 AND reserved_quantity <= quantity)` — Mencegah kuantitas booking minus atau melebihi stok fisik riil.
+- **Check Constraint Batas Min/Max**: `CHECK (max_stock = 0 OR max_stock >= min_stock)` (`chk_stock_balances_max_ge_min` pada migrasi `00022`) — Menjamin batas maksimum tidak lebih kecil dari minimum bila diaktifkan (`max_stock > 0`).
 
 ---
 
@@ -125,11 +126,27 @@ Tabel ini bersifat **Append-Only** (hanya `INSERT`, dilarang `UPDATE` atau `DELE
 | `quantity` | `NUMERIC(15,4)` | Not Null | Nilai pergerakan: Positif (+) atau Negatif (-) |
 | `balance_before` | `NUMERIC(15,4)` | Not Null | Saldo fisik sebelum mutasi |
 | `balance_after` | `NUMERIC(15,4)` | Not Null | Saldo fisik setelah mutasi |
-| `reference_type` | `VARCHAR(50)` | Not Null | Asal transaksi: `DISPENSING`, `PO_RECEIPT`, dll |
+| `reference_type` | `VARCHAR(50)` | Not Null | Asal transaksi: `DISPENSING`, `PO_RECEIPT`, `PO_RETURN`, `TRANSFER`, `OPNAME` |
 | `reference_id` | `VARCHAR(36)` | Not Null | UUID referensi transaksi asal |
 | `notes` | `TEXT` | Nullable | Catatan mutasi |
 | `created_at` | `TIMESTAMP` | Not Null | Waktu pencatatan mutasi |
 | `created_by` | `VARCHAR(50)` | Not Null | Identitas staf/user penanggung jawab |
+
+---
+
+### 3.4 Tabel `inventory_idempotency_keys` (Idempotency Transaksi Stok)
+
+Menjaga keamananan retry atas operasi stok (`RECEIVE_PURCHASE`, `RETURN_PURCHASE`, `DISPENSE`, `RESERVE`, `RELEASE`, `TRANSFER`):
+
+| Kolom | Tipe Data | Constraint | Penjelasan |
+|---|---|---|---|
+| `operation` | `VARCHAR(40)` | Composite Primary Key | Jenis operasi stok agar key identik tidak bertabrakan lintas operasi |
+| `idempotency_key` | `VARCHAR(120)` | Composite Primary Key | Key unik dari pemanggil (`00022`: composite PK `(operation, idempotency_key)`) |
+| `reference_id` | `VARCHAR(36)` | Not Null | ID dokumen/entitas target (divalidasi saat replay) |
+| `response_payload` | `JSONB` | Nullable | Snapshot hasil transaksi (`*string`, ditulis SQL `NULL` bila kosong) |
+| `created_at` | `TIMESTAMPTZ` | Not Null | Waktu pencatatan key |
+
+- Replay dengan `(operation, idempotency_key)` yang sama wajib mencocokkan `reference_id` (serta parameter `storage`, `item_id`, `quantity` pada `TransferStock`). Pelanggaran mengembalikan `ErrDuplicateIdempotencyKey` (422). Unique constraint violation (PostgreSQL `23505`) pada `SaveIdempotency` juga dipetakan ke `ErrDuplicateIdempotencyKey`.
 
 ---
 
@@ -144,19 +161,21 @@ $$\text{Available Quantity} = \text{quantity} - \text{reserved\_quantity}$$
 
 ---
 
-### 4.2 Tiga Alur Dasar Transaksi Stok
+### 4.2 Alur Dasar Transaksi Stok
 
 #### 1. Reservasi Stok (`Reserve`)
 - **Trigger**: Resep obat diterbitkan / disimpan oleh dokter.
 - **Operasi Database**:
+  - Validasi `SELECT ... FOR UPDATE` dengan urutan kunci `item_id` terurut secara deterministik untuk menghindari deadlock multi-baris.
   - Validasi bahwa `(quantity - reserved_quantity) >= request_qty`.
   - Naikkan kuantitas booking: `reserved_quantity = reserved_quantity + request_qty`.
+  - Catat jejak audit (`AuditWriter`) dalam transaksi DB yang sama.
   - *Stok fisik (`quantity`) TIDAK berubah. Tidak mencatat `stock_movements`.*
 
 #### 2. Penyerahan Obat (`Dispense`)
 - **Trigger**: Kasir farmasi menyelesaikan penyerahan obat fisik ke pasien.
 - **Operasi Database (Dalam 1 DB Transaction)**:
-  - Kurangi stok fisik: `quantity = quantity - request_qty`.
+  - Kunci baris secara terurut (`item_id`), kurangi stok fisik: `quantity = quantity - request_qty`.
   - Lepas kuantitas booking: `reserved_quantity = reserved_quantity - request_qty`.
   - Kurangi stok batch terkait (sesuai urutan FEFO).
   - Catat kartu stok di `stock_movements` (`quantity = -request_qty`, `movement_type = 'DISPENSE'`).
@@ -164,15 +183,26 @@ $$\text{Available Quantity} = \text{quantity} - \text{reserved\_quantity}$$
 #### 3. Pembatalan Resep (`Release / Cancel`)
 - **Trigger**: Resep dibatalkan oleh dokter atau pasien membatalkan pengambilan.
 - **Operasi Database**:
-  - Lepas kuantitas booking: `reserved_quantity = reserved_quantity - request_qty`.
+  - Mendukung `IdempotencyKey` opsional pada `ReleaseStockCommand`.
+  - Lepas kuantitas booking: `reserved_quantity = reserved_quantity - request_qty`, lalu tulis jejak audit dalam transaksi yang sama.
   - *Stok fisik (`quantity`) TIDAK berubah. Stok bebas otomatis pulih.*
 
 #### 4. Penerimaan Barang Pengadaan (`Purchase Receipt`)
-- **Trigger**: Gudang menerima pengiriman barang dari PBF/Vendor.
+- **Trigger**: Gudang menerima pengiriman barang dari PBF/Vendor melalui dokumen Goods Receipt (`POST /goods-receipts/:id/post`).
 - **Operasi Database**:
   - Tambah stok fisik: `quantity = quantity + received_qty`.
   - Tambah atau buat row baru di `stock_batches` dengan kuantitas, tanggal ED, `hna`, dan `purchase_price` (HPP).
-  - Catat kartu stok di `stock_movements` (`quantity = +received_qty`, `movement_type = 'PURCHASE_RECEIPT'`).
+  - Catat kartu stok di `stock_movements` (`quantity = +received_qty`, `movement_type = 'PURCHASE_RECEIPT'`, `reference_type = 'PO_RECEIPT'`).
+
+#### 5. Retur Pembelian ke PBF (`Purchase Return`)
+- **Trigger**: Gudang mengembalikan barang ke PBF/Vendor karena rusak, recall, atau mendekati ED melalui dokumen Purchase Return (`POST /returns/:id/post`).
+- **Operasi Database (Dalam 1 DB Transaction dengan `SELECT ... FOR UPDATE`)**:
+  - Kunci row `stock_balances` dan `stock_batches` terkait.
+  - Validasi batch target berstatus `is_active = TRUE`, sisa stok batch mencukupi (`batch.quantity >= return_qty`), serta stok bebas mencukupi (`(balance.quantity - balance.reserved_quantity) >= return_qty`) agar stok yang sudah dialokasikan untuk resep pasien tidak ikut terpotong.
+  - Kurangi stok fisik pada `stock_balances`: `quantity = quantity - return_qty`.
+  - Kurangi stok pada `stock_batches`: `quantity = quantity - return_qty`.
+  - Catat kartu stok di `stock_movements` (`quantity = -return_qty`, `movement_type = 'PURCHASE_RETURN'`, `reference_type = 'PO_RETURN'`).
+  - Kembalikan snapshot `purchase_price` batch pada result agar modul pengadaan/akuntansi dapat menjurnal nilai persediaan retur secara akurat.
 
 ---
 
@@ -195,31 +225,45 @@ Jika kuantitas yang dibutuhkan melebihi sisa 1 batch, sistem secara otomatis mem
 
 ## 6. Desain Endpoint API & Service Interface
 
-### 6.1 Read Path (Pengecekan Saldo & Kartu Stok)
-- `GET /api/v1/inventory/balances`: Daftar stok per depo dengan filter `storage_id`, `item_id`, `is_low_stock` (stok < min_stock), pagination.
-- `GET /api/v1/inventory/balances/:id`: Detail saldo tertentu beserta rincian batch aktifnya (`stock_batches`).
-- `GET /api/v1/inventory/balances/:id/movements`: Laporan kartu stok (buku besar riwayat mutasi).
+### 6.1 Endpoint REST API (`/api/v1/inventory`)
+- `GET /api/v1/inventory/balances` (`inventory:read`): Daftar stok per depo dengan filter `storage_id`, `item_id`, `is_low_stock` (stok tersedia `< min_stock`), pagination.
+- `GET /api/v1/inventory/balances/:id` (`inventory:read`): Detail saldo tertentu beserta rincian batch aktifnya (`stock_batches`).
+- `GET /api/v1/inventory/balances/:id/movements` (`inventory:read`): Laporan kartu stok (buku besar riwayat mutasi); memeriksa eksistensi balance via `ExistsBalanceByID` terlebih dahulu.
+- `PUT /api/v1/inventory/balances/:id/threshold` (`inventory:manage`): Pembaruan `min_stock` & `max_stock` dengan validasi `ErrInvalidThreshold` (`400 Bad Request`).
+- `POST /api/v1/inventory/transfers` (`inventory:manage`): Mutasi stok antar-gudang secara FEFO dalam transaksi atomik; mengembalikan payload `TransferStockResult` berformat `snake_case` (`from_storage_id`, `to_storage_id`, `item_id`, `quantity`, `from_balance_before`, `from_balance_after`, `to_balance_before`, `to_balance_after`).
+
+> Seluruh error tak terduga (HTTP 500) dan error validasi JSON disanitasi pada handler (`detail: nil`), sedangkan detail teknis dicatat di log server.
 
 ### 6.2 Service Contract (Jalur B Use Case)
 
-Modul lain (Farmasi, Rawat Inap, Pengadaan) berinteraksi dengan inventory melalui service interface:
+Modul lain (`pharmacy`, `inpatient`, `procurement`) berinteraksi dengan inventory melalui port sempit yang didefinisikan pada [`contracts.go`](file:///c:/laragon/www/hosim-go/internal/inventory/contracts.go). Seluruh implementasi mutasi wajib menghormati transaksi database dari context (`database.DBFromContextOr(ctx, db)`) agar dapat berpartisipasi dalam transaksi atomik milik use case pemanggil (`database.TransactionManager.WithTx`).
 
 ```go
+type PurchaseStockPort interface {
+	ReceivePurchase(ctx context.Context, cmd ReceivePurchaseCommand) (*ReceivePurchaseResult, error)
+	ReturnPurchase(ctx context.Context, cmd ReturnPurchaseCommand) (*ReturnPurchaseResult, error)
+}
+
+type PharmacyStockPort interface {
+	ReserveStock(ctx context.Context, cmd ReserveStockCommand) error
+	ReleaseStock(ctx context.Context, cmd ReleaseStockCommand) error
+	DispenseStock(ctx context.Context, cmd DispenseStockCommand) (*DispenseStockResult, error)
+}
+
+type StockTransferPort interface {
+	TransferStock(ctx context.Context, cmd TransferStockCommand) (*TransferStockResult, error)
+}
+
+type StockAvailabilityReader interface {
+	GetAvailability(ctx context.Context, storageID, itemID string) (*StockAvailability, error)
+	ListLowStock(ctx context.Context, query LowStockQuery) ([]StockAvailability, int64, error)
+}
+
 type StockService interface {
-    // Dipanggil modul Farmasi saat dokter simpan resep
-    ReserveStock(ctx context.Context, cmd ReserveStockCommand) error
-
-    // Dipanggil modul Farmasi saat resep dibatalkan
-    ReleaseStock(ctx context.Context, cmd ReleaseStockCommand) error
-
-    // Dipanggil modul Farmasi saat obat diserahkan ke pasien
-    DispenseStock(ctx context.Context, cmd DispenseStockCommand) error
-
-    // Dipanggil modul Pengadaan saat barang masuk dari PBF
-    ReceivePurchase(ctx context.Context, cmd ReceivePurchaseCommand) error
-
-    // Mutasi antar-depo (misal Gudang Utama -> Depo IGD)
-    TransferStock(ctx context.Context, cmd TransferStockCommand) error
+	PurchaseStockPort
+	PharmacyStockPort
+	StockTransferPort
+	StockAvailabilityReader
 }
 ```
 
@@ -238,11 +282,13 @@ Untuk menjaga kode tetap pragmatis, mudah dipelihara, dan mencegah masalah **Cir
 ```text
 internal/inventory/
 ├── PRD.md              <- Dokumen spesifikasi kebutuhan produk
+├── README.md           <- Panduan teknis, endpoint RBAC, & operasi inventory
 ├── doc.go              <- Dokumentasi package inventory
+├── contracts.go        <- Port sempit, command/result, enum, & sentinel error lintas-modul
 ├── entity.go           <- Struct domain: StockBalance, StockBatch, StockMovement (GORM tags, UUID v7)
 ├── dto.go              <- Request & Response DTO untuk HTTP transport
 ├── repository.go       <- Port & implementasi database (GORM queries, row-level locking)
-├── service.go          <- Logika bisnis Jalur B: Reserve, Dispense, Release, Purchase Receipt
+├── service.go          <- Logika bisnis Jalur B: Reserve, Dispense, Release, Purchase Receipt & Return
 ├── handler.go          <- Gin HTTP Handler & routing endpoint stok
 └── service_test.go     <- Unit testing validasi saldo, pencegahan race condition, & FEFO
 ```

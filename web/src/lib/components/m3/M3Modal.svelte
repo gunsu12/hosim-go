@@ -1,6 +1,7 @@
 <script lang="ts">
   import { X } from '@lucide/svelte';
   import type { Snippet, Component } from 'svelte';
+  import { confirmStore } from '$lib/stores/confirm.svelte';
 
   export type ModalSize = 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '3xl' | '4xl';
 
@@ -11,6 +12,7 @@
     size?: ModalSize;
     icon?: Component<any>;
     iconClass?: string;
+    zIndexClass?: string;
     closeOnEscape?: boolean;
     closeOnBackdrop?: boolean;
     onsubmit?: (e: SubmitEvent) => void;
@@ -28,6 +30,7 @@
     size = '2xl',
     icon,
     iconClass = 'bg-[#0b57d0]/10 text-[#0b57d0] dark:bg-[#a8c7fa]/15 dark:text-[#a8c7fa]',
+    zIndexClass = 'z-50',
     closeOnEscape = true,
     closeOnBackdrop = false,
     onsubmit,
@@ -48,7 +51,7 @@
   };
 
   function handleKeydown(e: KeyboardEvent) {
-    if (!isOpen) return;
+    if (!isOpen || confirmStore.isOpen) return;
     if (closeOnEscape && e.key === 'Escape') {
       e.preventDefault();
       onClose();
@@ -69,7 +72,7 @@
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
-    class="fixed inset-0 z-50 bg-black/40 dark:bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto animate-in fade-in duration-150"
+    class="fixed inset-0 {zIndexClass} bg-black/40 dark:bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto animate-in fade-in duration-150"
     role="dialog"
     aria-modal="true"
     tabindex="-1"

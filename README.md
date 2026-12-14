@@ -42,7 +42,10 @@ HOSIM-GO adalah sistem informasi manajemen rumah sakit (SIMRS) dan rekam medis e
 - **Alur Pelayanan & Care Settings**:
   - Gawat Darurat (IGD), Rawat Jalan (Poliklinik), dan Rawat Inap (Bangsal/Kamar).
 - **Master Data Rumah Sakit**:
-  - Pasien, Tenaga Medis (Dokter/Perawat), Departemen, Unit Layanan, Ruangan/Bed, Penjamin/Asuransi, Faskes Rujukan, dan Tarif.
+  - Pasien, Tenaga Medis (Dokter/Perawat), Departemen, Unit Layanan, Ruangan/Bed, Gudang/Depo ([Storage README](internal/organization/storage/README.md)), Penjamin/Asuransi, Faskes Rujukan, dan Tarif.
+- **Inventori & Pengadaan (Supply Chain & Procure-to-Pay)**:
+  - **Inventory FEFO** ([Inventory PRD](internal/inventory/PRD.md) | [README](internal/inventory/README.md)): Saldo per gudang/depo (base unit), reservasi stok, mutasi antar-depo FEFO, kartu stok append-only, dan batas min/max.
+  - **Procurement P2P** ([Procurement PRD](internal/procurement/PRD.md) | [README](internal/procurement/README.md)): Master Pemasok/PBF, Usulan Pengadaan (PR), Purchase Order / Surat Pesanan khusus Narkotika-Psikotropika-Prekursor, Penerimaan Barang (GRN + jurnal GR-IR), Retur Pembelian, dan Faktur PBF (3-Way Matching & Hutang Usaha).
 - **Keamanan & RBAC**:
   - Otentikasi berbasis JWT, role-based access control, dan audit log aktivitas.
 

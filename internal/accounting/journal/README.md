@@ -144,6 +144,7 @@ graph TB
         Cashier[Kasir / Kas Masuk]
         Pharmacy[Farmasi / Dispensing]
         Inventory[Logistik Medis]
+        Procurement[Pengadaan / Procurement]
     end
 
     subgraph Journal Module [internal/accounting/journal]
@@ -168,6 +169,7 @@ graph TB
     Cashier -->|PostSystemJournalCommand| JPP
     Pharmacy -->|PostSystemJournalCommand| JPP
     Inventory -->|PostSystemJournalCommand| JPP
+    Procurement -->|PostSystemJournal & ReverseJournal| JPP
 
     JPP --> Service
     Service --> Entity
@@ -312,7 +314,7 @@ Tabel skema didefinisikan pada migration file [`migrations/00018_create_journal_
 | `entry_date` | `DATE` | Not Null | Tanggal pengakuan akuntansi |
 | `fiscal_period_id` | `VARCHAR(36)` | Not Null, FK `fiscal_periods` | Relasi ke kalender fiskal (`RESTRICT`) |
 | `fiscal_period` | `VARCHAR(7)` | Not Null | Format `YYYY-MM` (denormalisasi untuk query cepat) |
-| `entry_type` | `VARCHAR(30)` | Not Null | `GENERAL`, `ADJUSTMENT`, `SYSTEM_BILLING`, dll |
+| `entry_type` | `VARCHAR(30)` | Not Null | `GENERAL`, `ADJUSTMENT`, `CLOSING`, `REVERSAL`, `SYSTEM_BILLING`, `SYSTEM_CASHIER`, `SYSTEM_INVENTORY`, `SYSTEM_PROCUREMENT` |
 | `status` | `VARCHAR(20)` | Not Null, Default 'DRAFT' | `DRAFT`, `POSTED`, atau `REVERSED` |
 | `description` | `TEXT` | Not Null | Deskripsi transaksi |
 | `reference_number` | `VARCHAR(100)` | Nullable | Nomor kuitansi / invoice eksternal |

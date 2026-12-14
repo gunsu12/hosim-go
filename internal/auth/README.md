@@ -196,7 +196,8 @@ Jika Anda membuat modul baru (misalnya Modul Farmasi):
    {Code: "pharmacy:read",     Name: "Lihat Stok Obat",        Module: "Farmasi"},
    ```
 3. Petakan kode permission tersebut ke role yang bersangkutan di `defaultRoles`.
-4. Jalankan aplikasi; seeder akan otomatis melakukan *upsert* ke database tanpa merusak data lama.
+4. Jalankan aplikasi; seeder akan otomatis melakukan *upsert* ke database tanpa merusak data lama. Untuk sinkronisasi izin role bawaan (`defaultRoles`), seeder menggunakan mode **aditif (`Append`)** dan bukan `Replace`, sehingga grant permission kustom yang ditambahkan admin tidak akan tertimpa saat restart atau re-seed.
+5. **Permission Inventory, Storage & Procurement**: Sudah tersedia grup permission `storage:read` (`DOCTOR`, `PARAMEDIC`, `ADMIN`), `inventory:read` / `inventory:manage`, serta seluruh permission granular `procurement:{supplier|requisition|po|receipt|return|invoice}:*`.
 
 ---
 

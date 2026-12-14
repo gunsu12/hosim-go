@@ -34,7 +34,7 @@ erDiagram
         date entry_date "Tanggal transaksi pembukuan"
         uuid fiscal_period_id FK "Merujuk ke fiscal_periods.id"
         string fiscal_period "Denormalisasi periode format YYYY-MM (misal: 2026-10)"
-        enum entry_type "GENERAL | ADJUSTMENT | CLOSING | REVERSAL | SYSTEM_BILLING | SYSTEM_CASHIER | SYSTEM_INVENTORY"
+        enum entry_type "GENERAL | ADJUSTMENT | CLOSING | REVERSAL | SYSTEM_BILLING | SYSTEM_CASHIER | SYSTEM_INVENTORY | SYSTEM_PROCUREMENT"
         enum status "DRAFT | POSTED | REVERSED"
         text description "Uraian umum maksud transaksi"
         string reference_number "No bukti fisik/eksternal (No Kwitansi, No Faktur PBF, Invoice)"
@@ -130,9 +130,9 @@ CREATE INDEX idx_journal_entries_entry_type ON journal_entries(entry_type);
 CREATE INDEX idx_journal_entry_lines_entry_id ON journal_entry_lines(journal_entry_id);
 CREATE INDEX idx_journal_entry_lines_account_id ON journal_entry_lines(account_id);
 
--- Check constraints integritas
+-- Check constraints integritas (diperbarui migrasi 00021 untuk SYSTEM_PROCUREMENT)
 ALTER TABLE journal_entries ADD CONSTRAINT chk_journal_entries_type 
-    CHECK (entry_type IN ('GENERAL', 'ADJUSTMENT', 'CLOSING', 'REVERSAL', 'SYSTEM_BILLING', 'SYSTEM_CASHIER', 'SYSTEM_INVENTORY'));
+    CHECK (entry_type IN ('GENERAL', 'ADJUSTMENT', 'CLOSING', 'REVERSAL', 'SYSTEM_BILLING', 'SYSTEM_CASHIER', 'SYSTEM_INVENTORY', 'SYSTEM_PROCUREMENT'));
 
 ALTER TABLE journal_entries ADD CONSTRAINT chk_journal_entries_status 
     CHECK (status IN ('DRAFT', 'POSTED', 'REVERSED'));

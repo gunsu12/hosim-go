@@ -1,0 +1,579 @@
+package receipt
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+	"uuid"
+
+	"hosim-go/internal/procurement"
+	"hosim-go/internal/procurement/purchaseorder"
+	"hosim-go/internal/procurement/supplier"
+	"hosim-go/pkg/enums"
+
+	"github.com/shopspring/decimal"
+)
+
+type fakeReceiptRepo struct {
+	grns     map[string]*GoodsReceipt
+	grnItems map[string]*GoodsReceiptItem
+	returns  map[string]*PurchaseReturn
+	retItems map[string]*PurchaseReturnItem
+	seq      int
+}
+
+func newFakeReceiptRepo() *fakeReceiptRepo {
+	return &fakeReceiptRepo{
+		grns:     make(map[string]*GoodsReceipt),
+		grnItems: make(map[string]*GoodsReceiptItem),
+		returns:  make(map[string]*PurchaseReturn),
+		retItems: make(map[string]*PurchaseReturnItem),
+	}
+}
+
+func (f *fakeReceiptRepo) NextGRNNumber(_ context.Context, date time.Time) (string, error) {
+	f.seq++
+	return fmt.Sprintf("GRN/%s/%05d", date.Format("200601"), f.seq), nil
+}
+
+func (f *fakeReceiptRepo) CreateGRN(_ context.Context, grn *GoodsReceipt) error {
+	if grn.ID == "" {
+		grn.ID = uuid.NewV7().String()
+	}
+	for i := range grn.Items {
+		if grn.Items[i].ID == "" {
+			grn.Items[i].ID = uuid.NewV7().String()
+		}
+		grn.Items[i].GoodsReceiptID = grn.ID
+		it := grn.Items[i]
+		f.grnItems[it.ID] = &it
+	}
+	cp := *grn
+	f.grns[grn.ID] = &cp
+	return nil
+}
+
+func (f *fakeReceiptRepo) FindGRNByID(_ context.Context, id string) (*GoodsReceipt, error) {
+	g, ok := f.grns[id]
+	if !ok {
+		return nil, ErrGRNNotFound
+	}
+	cp := *g
+	var items []GoodsReceiptItem
+	for _, it := range f.grnItems {
+		if it.GoodsReceiptID == id {
+			items = append(items, *it)
+		}
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
+	cp.Items = items
+	return &cp, nil
+}
+
+func (f *fakeReceiptRepo) FindGRNByIDForUpdate(ctx context.Context, id string) (*GoodsReceipt, error) {
+	return f.FindGRNByID(ctx, id)
+}
+
+func (f *fakeReceiptRepo) FindGRNByIdempotencyKey(ctx context.Context, key string) (*GoodsReceipt, error) {
+	for _, g := range f.grns {
+		if g.IdempotencyKey != nil && *g.IdempotencyKey == key {
+			return f.FindGRNByID(ctx, g.ID)
+		}
+	}
+	return nil, ErrGRNNotFound
+}
+
+func (f *fakeReceiptRepo) ListGRNs(_ context.Context, _ ListParams) ([]GoodsReceipt, int64, error) {
+	return nil, 0, nil
+}
+
+func (f *fakeReceiptRepo) UpdateGRNPosted(_ context.Context, grn *GoodsReceipt) error {
+	for i := range grn.Items {
+		it := grn.Items[i]
+		f.grnItems[it.ID] = &it
+	}
+	cp := *grn
+	f.grns[grn.ID] = &cp
+	return nil
+}
+
+func (f *fakeReceiptRepo) UpdateGRNStatus(_ context.Context, grn *GoodsReceipt) error {
+	cp := *grn
+	f.grns[grn.ID] = &cp
+	return nil
+}
+
+func (f *fakeReceiptRepo) FindGRNItemByID(_ context.Context, id string) (*GoodsReceiptItem, error) {
+	it, ok := f.grnItems[id]
+	if !ok {
+		return nil, ErrGRNItemNotFound
+	}
+	cp := *it
+	return &cp, nil
+}
+
+func (f *fakeReceiptRepo) FindGRNItemByIDForUpdate(ctx context.Context, id string) (*GoodsReceiptItem, error) {
+	return f.FindGRNItemByID(ctx, id)
+}
+
+func (f *fakeReceiptRepo) UpdateGRNItemInvoicedQty(_ context.Context, item *GoodsReceiptItem) error {
+	cp := *item
+	f.grnItems[item.ID] = &cp
+	return nil
+}
+
+func (f *fakeReceiptRepo) NextReturnNumber(_ context.Context, date time.Time) (string, error) {
+	f.seq++
+	return fmt.Sprintf("RET/%s/%05d", date.Format("200601"), f.seq), nil
+}
+
+func (f *fakeReceiptRepo) CreateReturn(_ context.Context, ret *PurchaseReturn) error {
+	if ret.ID == "" {
+		ret.ID = uuid.NewV7().String()
+	}
+	for i := range ret.Items {
+		if ret.Items[i].ID == "" {
+			ret.Items[i].ID = uuid.NewV7().String()
+		}
+		ret.Items[i].PurchaseReturnID = ret.ID
+		it := ret.Items[i]
+		f.retItems[it.ID] = &it
+	}
+	cp := *ret
+	f.returns[ret.ID] = &cp
+	return nil
+}
+
+func (f *fakeReceiptRepo) FindReturnByID(_ context.Context, id string) (*PurchaseReturn, error) {
+	r, ok := f.returns[id]
+	if !ok {
+		return nil, ErrReturnNotFound
+	}
+	cp := *r
+	var items []PurchaseReturnItem
+	for _, it := range f.retItems {
+		if it.PurchaseReturnID == id {
+			items = append(items, *it)
+		}
+	}
+	cp.Items = items
+	return &cp, nil
+}
+
+func (f *fakeReceiptRepo) FindReturnByIDForUpdate(ctx context.Context, id string) (*PurchaseReturn, error) {
+	return f.FindReturnByID(ctx, id)
+}
+
+func (f *fakeReceiptRepo) FindReturnByIdempotencyKey(ctx context.Context, key string) (*PurchaseReturn, error) {
+	for _, r := range f.returns {
+		if r.IdempotencyKey != nil && *r.IdempotencyKey == key {
+			return f.FindReturnByID(ctx, r.ID)
+		}
+	}
+	return nil, ErrReturnNotFound
+}
+
+func (f *fakeReceiptRepo) ListReturns(_ context.Context, _ ListParams) ([]PurchaseReturn, int64, error) {
+	return nil, 0, nil
+}
+
+func (f *fakeReceiptRepo) UpdateReturnPosted(_ context.Context, ret *PurchaseReturn) error {
+	for i := range ret.Items {
+		it := ret.Items[i]
+		f.retItems[it.ID] = &it
+	}
+	cp := *ret
+	f.returns[ret.ID] = &cp
+	return nil
+}
+
+func (f *fakeReceiptRepo) UpdateReturnStatus(_ context.Context, ret *PurchaseReturn) error {
+	cp := *ret
+	f.returns[ret.ID] = &cp
+	return nil
+}
+
+type fakePOPort struct {
+	order       *purchaseorder.OrderForReceipt
+	returnCalls []purchaseorder.ReturnLineAllocation
+}
+
+func (f *fakePOPort) GetOrderForReceipt(_ context.Context, _ string) (*purchaseorder.OrderForReceipt, error) {
+	return f.order, nil
+}
+
+func (f *fakePOPort) ApplyReceiptQuantities(_ context.Context, cmd purchaseorder.ApplyReceiptCommand) (*purchaseorder.OrderAfterReceipt, error) {
+	return &purchaseorder.OrderAfterReceipt{POID: cmd.POID, PONumber: f.order.PONumber, NewState: purchaseorder.POStatusReceived}, nil
+}
+
+func (f *fakePOPort) ApplyReturnQuantities(_ context.Context, lines []purchaseorder.ReturnLineAllocation, _ string) error {
+	f.returnCalls = append(f.returnCalls, lines...)
+	return nil
+}
+
+type fakeSupplierReader struct{}
+
+func (fakeSupplierReader) GetSupplierInfo(_ context.Context, id string) (*supplier.SupplierSummary, error) {
+	return &supplier.SupplierSummary{ID: id, IsActive: true, PayableCOACode: "2110"}, nil
+}
+
+type fakeCatalogReader struct {
+	items map[string]*procurement.CatalogItemInfo
+}
+
+func (f *fakeCatalogReader) GetPurchasableItem(_ context.Context, id string) (*procurement.CatalogItemInfo, error) {
+	return f.items[id], nil
+}
+
+type fakeStorageReader struct{}
+
+func (fakeStorageReader) GetStorageInfo(_ context.Context, id string) (*procurement.StorageInfo, error) {
+	return &procurement.StorageInfo{ID: id, Type: enums.StorageTypeCentral, IsActive: true}, nil
+}
+
+type fakeInvPort struct {
+	receivedCount int
+	returnedCount int
+}
+
+func (f *fakeInvPort) ReceivePurchase(_ context.Context, input procurement.StockReceiptInput) (*procurement.StockReceiptOutput, error) {
+	f.receivedCount++
+	lines := make([]procurement.StockReceiptLineOutput, len(input.Items))
+	for i, it := range input.Items {
+		lines[i] = procurement.StockReceiptLineOutput{
+			ItemID:          it.ItemID,
+			StockBalanceID:  "bal-1",
+			StockBatchID:    "batch-1",
+			StockMovementID: "mov-in-1",
+			QuantityAdded:   it.Quantity,
+			BalanceAfter:    it.Quantity,
+		}
+	}
+	return &procurement.StockReceiptOutput{StorageID: input.StorageID, ReferenceID: input.ReferenceID, Lines: lines}, nil
+}
+
+func (f *fakeInvPort) ReturnPurchase(_ context.Context, input procurement.StockReturnInput) (*procurement.StockReturnOutput, error) {
+	f.returnedCount++
+	lines := make([]procurement.StockReturnLineOutput, len(input.Items))
+	for i, it := range input.Items {
+		lines[i] = procurement.StockReturnLineOutput{
+			ItemID:            it.ItemID,
+			StockBalanceID:    "bal-1",
+			StockBatchID:      "batch-1",
+			StockMovementID:   "mov-out-1",
+			QuantityDeducted:  it.Quantity,
+			UnitPurchasePrice: decimal.RequireFromString("1000.00"),
+		}
+	}
+	return &procurement.StockReturnOutput{StorageID: input.StorageID, ReferenceID: input.ReferenceID, Lines: lines}, nil
+}
+
+func (f *fakeInvPort) ListLowStock(_ context.Context, _ procurement.LowStockFilter) ([]procurement.LowStockSnapshot, int64, error) {
+	return nil, 0, nil
+}
+
+type fakeJournalPort struct {
+	lastInput *procurement.ProcurementJournalInput
+}
+
+func (f *fakeJournalPort) PostProcurementJournal(_ context.Context, input procurement.ProcurementJournalInput) (*procurement.ProcurementJournalOutput, error) {
+	debitSum := decimal.Zero
+	creditSum := decimal.Zero
+	for _, l := range input.Lines {
+		if l.EntryPosition == procurement.JournalEntryPositionDebit {
+			debitSum = debitSum.Add(l.Amount)
+		} else {
+			creditSum = creditSum.Add(l.Amount)
+		}
+	}
+	if !debitSum.Equal(creditSum) {
+		return nil, fmt.Errorf("unbalanced journal: debit=%s credit=%s", debitSum, creditSum)
+	}
+	f.lastInput = &input
+	return &procurement.ProcurementJournalOutput{JournalEntryID: "jv-1", EntryNumber: "PRC/202612/00001"}, nil
+}
+
+func (f *fakeJournalPort) ReverseProcurementJournal(_ context.Context, journalEntryID, _ string, _ string) (*procurement.ProcurementJournalOutput, error) {
+	return &procurement.ProcurementJournalOutput{JournalEntryID: "rev-" + journalEntryID, EntryNumber: "REV/202612/00001"}, nil
+}
+
+type fakeAccountVerifier struct{}
+
+func (fakeAccountVerifier) ResolvePostableAccountByCode(_ context.Context, code string) (*procurement.COAAccountInfo, error) {
+	accType := enums.AccountTypeAsset
+	if strings.HasPrefix(code, "2") {
+		accType = enums.AccountTypeLiability
+	}
+	return &procurement.COAAccountInfo{ID: "acc-" + code, Code: code, Name: "Akun " + code, AccountType: accType, IsActive: true, IsPostable: true}, nil
+}
+
+func strPtr(s string) *string { return &s }
+
+func TestGRN_PostStockAndAssetWithBalancedJournal(t *testing.T) {
+	repo := newFakeReceiptRepo()
+	invPort := &fakeInvPort{}
+	journalPort := &fakeJournalPort{}
+
+	cat := &fakeCatalogReader{
+		items: map[string]*procurement.CatalogItemInfo{
+			"obat-1": {
+				ItemID:   "obat-1",
+				Code:     "OBT01",
+				ItemType: enums.ItemTypeMedication,
+				IsActive: true,
+				Units:    []procurement.CatalogUnitInfo{{UnitID: "u-box", UnitName: "Box", ConversionFactor: decimal.NewFromInt(10), IsPurchaseUnit: true}},
+				ProductLineCOA: &procurement.CatalogProductLineCOA{
+					InventoryCOACode:   strPtr("1141"),
+					PurchaseTaxCOACode: strPtr("1151"),
+				},
+			},
+			"asset-1": {
+				ItemID:   "asset-1",
+				Code:     "AST01",
+				ItemType: enums.ItemTypeAsset,
+				IsActive: true,
+				Units:    []procurement.CatalogUnitInfo{{UnitID: "u-unit", UnitName: "Unit", ConversionFactor: decimal.NewFromInt(1), IsBaseUnit: true}},
+				ProductLineCOA: &procurement.CatalogProductLineCOA{
+					AssetCOACode:       strPtr("1210"),
+					PurchaseTaxCOACode: strPtr("1151"),
+				},
+			},
+		},
+	}
+
+	poPort := &fakePOPort{
+		order: &purchaseorder.OrderForReceipt{
+			POID:             "po-1",
+			PONumber:         "PO/202612/00001",
+			SupplierID:       "sup-1",
+			TargetStorageID:  strPtr("gudang-1"),
+			IsTaxCapitalized: false,
+			Status:           purchaseorder.POStatusIssued,
+			Items: []purchaseorder.OrderItemForReceipt{
+				{
+					POItemID:         "poi-1",
+					ItemID:           "obat-1",
+					UnitID:           "u-box",
+					UnitName:         "Box",
+					ConversionFactor: decimal.NewFromInt(10),
+					OrderedQty:       decimal.NewFromInt(5),
+					RemainingQty:     decimal.NewFromInt(5),
+					UnitHNA:          decimal.NewFromInt(12000),
+					UnitPrice:        decimal.NewFromInt(10000),
+					TaxPercent:       decimal.NewFromInt(11),
+				},
+				{
+					POItemID:         "poi-2",
+					ItemID:           "asset-1",
+					UnitID:           "u-unit",
+					UnitName:         "Unit",
+					ConversionFactor: decimal.NewFromInt(1),
+					OrderedQty:       decimal.NewFromInt(1),
+					RemainingQty:     decimal.NewFromInt(1),
+					UnitPrice:        decimal.NewFromInt(500000),
+					TaxPercent:       decimal.NewFromInt(11),
+				},
+			},
+		},
+	}
+
+	svc := NewService(repo, poPort, fakeSupplierReader{}, cat, fakeStorageReader{}, invPort, journalPort, fakeAccountVerifier{})
+	ctx := context.Background()
+
+	grn, err := svc.CreateGRNDraft(ctx, CreateGRNRequest{
+		PurchaseOrderID:    "po-1",
+		DeliveryNoteNumber: "SJ-001",
+		ReceivedDate:       "2026-12-12",
+		Items: []GRNItemRequest{
+			{
+				POItemID:    "poi-1",
+				ReceivedQty: decimal.NewFromInt(5),
+				BatchNumber: strPtr("B2026"),
+				ExpiredDate: strPtr("2028-12-31"),
+			},
+			{
+				POItemID:     "poi-2",
+				ReceivedQty:  decimal.NewFromInt(1),
+				SerialNumber: strPtr("SN-USG-99"),
+			},
+		},
+	}, "gudang")
+	if err != nil {
+		t.Fatalf("CreateGRNDraft failed: %v", err)
+	}
+
+	posted, err := svc.PostGRN(ctx, grn.ID, "grn-idem-1", "gudang")
+	if err != nil {
+		t.Fatalf("PostGRN failed: %v", err)
+	}
+	if posted.Status != DocStatusPosted || posted.JournalEntryID == nil {
+		t.Fatalf("expected POSTED GRN with journal, got %+v", posted)
+	}
+	// Inventory hanya boleh dipanggil 1x dengan 1 baris stok (obat-1), BUKAN asset-1!
+	if invPort.receivedCount != 1 {
+		t.Fatalf("expected 1 inventory ReceivePurchase call, got %d", invPort.receivedCount)
+	}
+	byItem := make(map[string]GRNItemResponse, len(posted.Items))
+	for _, it := range posted.Items {
+		byItem[it.ItemID] = it
+	}
+	if byItem["obat-1"].StockBatchID == nil || byItem["asset-1"].StockBatchID != nil {
+		t.Fatalf("expected stock batch only on medication item, got %+v", posted.Items)
+	}
+
+	// Retry idempoten tidak boleh memanggil inventory ulang
+	retry, err := svc.PostGRN(ctx, grn.ID, "grn-idem-1", "gudang")
+	if err != nil || retry.Status != DocStatusPosted || invPort.receivedCount != 1 {
+		t.Fatalf("expected idempotent retry without duplicate stock call, got err=%v count=%d", err, invPort.receivedCount)
+	}
+
+	// Uji Purchase Return
+	ret, err := svc.CreateReturnDraft(ctx, CreateReturnRequest{
+		SupplierID:     "sup-1",
+		GoodsReceiptID: &grn.ID,
+		StorageID:      "gudang-1",
+		ReturnDate:     "2026-12-12",
+		Reason:         "Kemasan bocor",
+		Items: []ReturnItemRequest{
+			{
+				ItemID:      "obat-1",
+				ReturnQty:   decimal.NewFromInt(1),
+				BatchNumber: "B2026",
+				ExpiredDate: "2028-12-31",
+			},
+		},
+	}, "gudang")
+	if err != nil {
+		t.Fatalf("CreateReturnDraft failed: %v", err)
+	}
+	postedRet, err := svc.PostReturn(ctx, ret.ID, "ret-idem-1", "gudang")
+	if err != nil {
+		t.Fatalf("PostReturn failed: %v", err)
+	}
+	// 1 box = 10 base unit * HPP 1000.00 = 10000.00
+	if !postedRet.TotalAmount.Equal(decimal.RequireFromString("10000.00")) || invPort.returnedCount != 1 {
+		t.Fatalf("unexpected return total/count: total=%s count=%d", postedRet.TotalAmount, invPort.returnedCount)
+	}
+}
+
+func TestGRN_FlatDiscountProRataDupOverReceiveAndReturnGRNValidation(t *testing.T) {
+	repo := newFakeReceiptRepo()
+	invPort := &fakeInvPort{}
+	journalPort := &fakeJournalPort{}
+
+	cat := &fakeCatalogReader{
+		items: map[string]*procurement.CatalogItemInfo{
+			"obat-1": {
+				ItemID:   "obat-1",
+				Code:     "OBT01",
+				ItemType: enums.ItemTypeMedication,
+				IsActive: true,
+				Units:    []procurement.CatalogUnitInfo{{UnitID: "u-box", UnitName: "Box", ConversionFactor: decimal.NewFromInt(10), IsPurchaseUnit: true}},
+				ProductLineCOA: &procurement.CatalogProductLineCOA{
+					InventoryCOACode:   strPtr("1141"),
+					PurchaseTaxCOACode: strPtr("1151"),
+				},
+			},
+		},
+	}
+
+	poPort := &fakePOPort{
+		order: &purchaseorder.OrderForReceipt{
+			POID:       "po-2",
+			PONumber:   "PO/202612/00002",
+			SupplierID: "sup-1",
+			Status:     purchaseorder.POStatusIssued,
+			Items: []purchaseorder.OrderItemForReceipt{
+				{
+					POItemID:         "poi-1",
+					ItemID:           "obat-1",
+					UnitID:           "u-box",
+					UnitName:         "Box",
+					ConversionFactor: decimal.NewFromInt(10),
+					OrderedQty:       decimal.NewFromInt(10),
+					RemainingQty:     decimal.NewFromInt(10),
+					UnitPrice:        decimal.NewFromInt(1000),
+					DiscountAmount:   decimal.NewFromInt(500),
+				},
+			},
+		},
+	}
+
+	svc := NewService(repo, poPort, fakeSupplierReader{}, cat, fakeStorageReader{}, invPort, journalPort, fakeAccountVerifier{})
+	ctx := context.Background()
+
+	// 1. Duplikat po_item_id yang totalnya melebihi remaining_qty wajib ditolak
+	_, err := svc.CreateGRNDraft(ctx, CreateGRNRequest{
+		PurchaseOrderID:    "po-2",
+		StorageID:          strPtr("gudang-1"),
+		DeliveryNoteNumber: "SJ-DUP",
+		ReceivedDate:       "2026-12-12",
+		Items: []GRNItemRequest{
+			{POItemID: "poi-1", ReceivedQty: decimal.NewFromInt(6), BatchNumber: strPtr("B1"), ExpiredDate: strPtr("2028-12-31")},
+			{POItemID: "poi-1", ReceivedQty: decimal.NewFromInt(6), BatchNumber: strPtr("B2"), ExpiredDate: strPtr("2028-12-31")},
+		},
+	}, "gudang")
+	if !errors.Is(err, purchaseorder.ErrPOOverReceive) {
+		t.Fatalf("expected ErrPOOverReceive on summed duplicate lines, got %v", err)
+	}
+
+	// 2. Pro-rata flat PO discount: terima 4 dari 10 -> diskon 4/10 * 500 = 200
+	grn, err := svc.CreateGRNDraft(ctx, CreateGRNRequest{
+		PurchaseOrderID:    "po-2",
+		StorageID:          strPtr("gudang-1"),
+		DeliveryNoteNumber: "SJ-FLAT",
+		ReceivedDate:       "2026-12-12",
+		Items: []GRNItemRequest{
+			{POItemID: "poi-1", ReceivedQty: decimal.NewFromInt(4), BatchNumber: strPtr("B1"), ExpiredDate: strPtr("2028-12-31")},
+		},
+	}, "gudang")
+	if err != nil {
+		t.Fatalf("CreateGRNDraft flat discount failed: %v", err)
+	}
+	if !grn.DiscountAmount.Equal(decimal.RequireFromString("200.00")) {
+		t.Fatalf("expected pro-rata flat discount 200.00, got %s", grn.DiscountAmount)
+	}
+	if _, err := svc.PostGRN(ctx, grn.ID, "grn-flat-1", "gudang"); err != nil {
+		t.Fatalf("PostGRN failed: %v", err)
+	}
+
+	// 3. Return dengan supplier berbeda dari GRN referensi ditolak
+	_, err = svc.CreateReturnDraft(ctx, CreateReturnRequest{
+		SupplierID:     "sup-lain",
+		GoodsReceiptID: &grn.ID,
+		StorageID:      "gudang-1",
+		ReturnDate:     "2026-12-12",
+		Reason:         "Salah pemasok",
+		Items: []ReturnItemRequest{
+			{GRNItemID: &grn.Items[0].ID, ItemID: "obat-1", ReturnQty: decimal.NewFromInt(1), BatchNumber: "B1", ExpiredDate: "2028-12-31"},
+		},
+	}, "gudang")
+	if !errors.Is(err, ErrReturnGRNInvalid) {
+		t.Fatalf("expected ErrReturnGRNInvalid for supplier mismatch, got %v", err)
+	}
+
+	// 4. Return valid terhubung grn_item_id memanggil ApplyReturnQuantities saat PostReturn
+	ret, err := svc.CreateReturnDraft(ctx, CreateReturnRequest{
+		SupplierID:     "sup-1",
+		GoodsReceiptID: &grn.ID,
+		StorageID:      "gudang-1",
+		ReturnDate:     "2026-12-12",
+		Reason:         "Rusak",
+		Items: []ReturnItemRequest{
+			{GRNItemID: &grn.Items[0].ID, ItemID: "obat-1", ReturnQty: decimal.NewFromInt(2), BatchNumber: "B1", ExpiredDate: "2028-12-31"},
+		},
+	}, "gudang")
+	if err != nil {
+		t.Fatalf("CreateReturnDraft valid failed: %v", err)
+	}
+	if _, err := svc.PostReturn(ctx, ret.ID, "ret-flat-1", "gudang"); err != nil {
+		t.Fatalf("PostReturn failed: %v", err)
+	}
+	if len(poPort.returnCalls) != 1 || !poPort.returnCalls[0].ReturnedQty.Equal(decimal.NewFromInt(2)) {
+		t.Fatalf("expected PO ApplyReturnQuantities call with qty 2, got %+v", poPort.returnCalls)
+	}
+}

@@ -93,7 +93,33 @@ sequenceDiagram
 
 ---
 
-## 6. 📂 Peta File Sumber Daya (Code Tour)
+## 6. 🌐 Endpoint REST API (`/api/v1/storages`)
+
+- **`GET /api/v1/storages`**:
+  - **Otorisasi RBAC**: Menggunakan `middleware.RequireAnyPermission("storage:read", "inventory:read", "procurement:requisition:read", "procurement:po:read", "procurement:receipt:read", "procurement:return:read")` agar seluruh divisi klinis, inventory, dan pengadaan dapat memilih lokasi gudang/depo.
+  - **Query Parameters**:
+    - `exclude_virtual` (`true`/`false`): Menyaring lokasi virtual transit agar tidak dipilih saat penerimaaan barang/PR/PO.
+    - `storage_type` (`central`, `depo`, `cabinet`, `virtual`) & `search` (`ILIKE` nama/lokasi).
+    - `page` & `limit` (paginasi server-side; default `200`, batas maksimum `500`).
+  - **Sanitasi Error**: Kegagalan query internal mencatat error ke log server dan mengembalikan HTTP 500 standar tanpa detail SQL mentah (`detail: nil`).
+
+---
+
+## 7. 🌱 Default Seeder Topologi Gudang & Unit Layanan
+
+Seeder pada [`seeder.go`](file:///c:/laragon/www/hosim-go/internal/organization/storage/seeder.go) secara idempoten membentuk hierarki storage awal rumah sakit:
+1. **Gudang Utama (Central)**: `Gudang Utama Medis` dan `Gudang Utama Non-Medis`.
+2. **Depo Farmasi (Depo)**: `Depo Farmasi Rawat Jalan` dan `Depo Farmasi Rawat Inap` (di bawah `Gudang Utama Medis`).
+3. **Storage per Unit Layanan (`ServiceUnit`)**: Membentuk atau memperbarui lokasi penyimpanan untuk setiap `ServiceUnit` aktif (`Gudang Utama Non-Medis` untuk unit non-medis; `Depo Farmasi Rawat Inap` / `Depo Farmasi Rawat Jalan` / `Gudang Utama Medis` untuk unit medis sesuai `DepartmentType`).
+4. **Keamanan Concurrency & Penamaan**: Menggunakan `pg_advisory_xact_lock(78014201)` pada PostgreSQL, timestamp UTC, serta deteksi tabrakan nama terhadap `usedStorageIDs` sebelum mutasi storage (otomatis disambiguasi dengan kode/ID unit).
+
+---
+
+## 8. 📂 Peta File Sumber Daya (Code Tour)
 
 - [`entity.go`](file:///c:/laragon/www/hosim-go/internal/organization/storage/entity.go): Definisi struct `Storage`, relasi self-join parent, relasi `Department`, dan hook auto-UUID.
+- [`repository.go`](file:///c:/laragon/www/hosim-go/internal/organization/storage/repository.go): Query daftar storage terpaginasi berbasis context.
+- [`handler.go`](file:///c:/laragon/www/hosim-go/internal/organization/storage/handler.go): HTTP handler `GET /storages`, RBAC `RequireAnyPermission`, & sanitasi error.
+- [`seeder.go`](file:///c:/laragon/www/hosim-go/internal/organization/storage/seeder.go): Seeder idempoten gudang utama, depo farmasi, dan storage unit layanan.
+- [`seeder_test.go`](file:///c:/laragon/www/hosim-go/internal/organization/storage/seeder_test.go): Unit test resolusi parent storage, penamaan, dan guard disambiguasi.
 - [`doc.go`](file:///c:/laragon/www/hosim-go/internal/organization/storage/doc.go): Dokumentasi ringkas package storage.

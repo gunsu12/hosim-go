@@ -140,7 +140,11 @@
                 ? "Akuntansi & Keuangan RS"
                 : activeModule === "finance"
                   ? "Tarif & Keuangan RS"
-                  : activeModule.toUpperCase()}
+                  : activeModule === "inventory"
+                    ? "Logistik & Kartu Stok"
+                    : activeModule === "procurement"
+                      ? "Pengadaan & Pembelian"
+                      : activeModule.toUpperCase()}
       </span>
     {/if}
   </div>

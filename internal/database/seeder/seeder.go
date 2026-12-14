@@ -8,12 +8,13 @@ import (
 	"hosim-go/internal/auth"
 	"hosim-go/internal/catalog/item"
 	"hosim-go/internal/finance/customer"
+	"hosim-go/internal/organization/storage"
 	"hosim-go/internal/practitioner"
 
 	"gorm.io/gorm"
 )
 
-// RunAll menjalankan seluruh seeder esensial (RBAC, Referensi SatuSehat, Tenaga Medis Default, Master Katalog, Master Customer, COA)
+// RunAll menjalankan seluruh seeder esensial (RBAC, Referensi SatuSehat, Tenaga Medis Default, Master Katalog, Master Customer, COA, Storage/Gudang)
 func RunAll(db *gorm.DB) error {
 	log.Println("[SEEDER] Memulai proses seeding database...")
 
@@ -39,6 +40,10 @@ func RunAll(db *gorm.DB) error {
 
 	if err := RunAccountingCOA(db); err != nil {
 		return fmt.Errorf("seeder accounting COA gagal: %w", err)
+	}
+
+	if err := RunStorages(db); err != nil {
+		return fmt.Errorf("seeder storage/gudang gagal: %w", err)
 	}
 
 	log.Println("[SEEDER] Seluruh data seeder berhasil diinisialisasi.")
@@ -91,4 +96,10 @@ func RunAccountingHeadAccounts(db *gorm.DB) error {
 func RunFamilyCOA(db *gorm.DB) error {
 	log.Println("[SEEDER] Menjalankan seeder Bagan Akun Keuangan Keluarga...")
 	return account.SeedFamilyChartOfAccounts(db)
+}
+
+// RunStorages menginisialisasi gudang utama, depo farmasi, dan storage unit layanan aktif
+func RunStorages(db *gorm.DB) error {
+	log.Println("[SEEDER] Menjalankan seeder Gudang Utama, Depo & Storage Unit Layanan...")
+	return storage.SeedStorages(db)
 }

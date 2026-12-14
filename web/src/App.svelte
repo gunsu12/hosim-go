@@ -55,6 +55,20 @@
   // Domain Auth & User Management Pages
   import { AuthManagementPage } from '$lib/pages/auth';
 
+  // Domain Inventory & Procurement Pages
+  import {
+    InventoryBalancesPage,
+    InventoryTransfersPage
+  } from '$lib/pages/inventory';
+  import {
+    SuppliersPage,
+    RequisitionsPage,
+    PurchaseOrdersPage,
+    GoodsReceiptsPage,
+    PurchaseReturnsPage,
+    PurchaseInvoicesPage
+  } from '$lib/pages/procurement';
+
   // Inisialisasi langsung dari window.location.hash browser agar persisten saat di-refresh (F5)
   let activeNav = $state<string>(getNavFromCurrentHash());
   let isSidebarExpanded = $state<boolean>(false);
@@ -323,19 +337,24 @@
             onBackToLauncher={handleNavigateToDesktop}
           />
 
-        {:else if activeNav === 'inventory-workspace'}
-          <ModulePlaceholder
-            title="Inventori & Logistik RS (Inventory)"
-            description="Modul katalog barang/obat (Item CTI), manajemen depo ruangan dan gudang farmasi, mutasi stok, serta penyesuaian opname."
-            domainPackage="inventory"
-            backendStatus="Tabel master items, storages, dan migrasi Goose 00008-00009 aktif di PostgreSQL"
-            plannedEndpoints={[
-              "GET /api/v1/items (Katalog Obat & BHP)",
-              "POST /api/v1/inventory/movements (Mutasi Stok Antar-Gudang/Depo)",
-              "GET /api/v1/inventory/stock-balance (Monitoring Sisa Stok Realtime)"
-            ]}
-            onBackToLauncher={handleNavigateToDesktop}
-          />
+        {:else if activeNav === 'inventory-balances' || activeNav === 'inventory-workspace'}
+          <InventoryBalancesPage onNavigate={(navId) => { activeNav = navId; }} />
+        {:else if activeNav === 'inventory-transfers'}
+          <InventoryTransfersPage />
+
+        <!-- 4.5 PROCUREMENT (P2P) DOMAIN MODULES -->
+        {:else if activeNav === 'procurement-suppliers'}
+          <SuppliersPage />
+        {:else if activeNav === 'procurement-requisitions'}
+          <RequisitionsPage />
+        {:else if activeNav === 'procurement-purchase-orders'}
+          <PurchaseOrdersPage />
+        {:else if activeNav === 'procurement-goods-receipts'}
+          <GoodsReceiptsPage />
+        {:else if activeNav === 'procurement-returns'}
+          <PurchaseReturnsPage />
+        {:else if activeNav === 'procurement-invoices'}
+          <PurchaseInvoicesPage />
 
         {:else if activeNav === 'billing-workspace'}
           <ModulePlaceholder

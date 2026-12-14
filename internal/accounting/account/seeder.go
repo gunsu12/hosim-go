@@ -339,6 +339,19 @@ var DefaultDetailAccounts = []SeedCOAItem{
 		Description: new("Hutang tagihan pembelian obat ke Pedagang Besar Farmasi"),
 	},
 	{
+		Code:             "2119",
+		ParentCode:       "2100",
+		Name:             "Hutang Penerimaan Barang Belum Difakturkan (GR-IR)",
+		Type:             enums.AccountTypeLiability,
+		Position:         enums.AccountPositionCredit,
+		ReportCategory:   enums.ReportCategoryShortTermLiability,
+		CashFlowActivity: enums.CashFlowActivityOperating,
+		IsPostable:       true,
+		IsControlAccount: true,
+		Currency:         "IDR",
+		Description:      new("Akun penampung sementara penerimaan barang pengadaan sebelum faktur PBF diposting"),
+	},
+	{
 		Code:        "2120",
 		ParentCode:  "2100",
 		Name:        "Hutang Jasa Medis Dokter",
@@ -569,8 +582,21 @@ func seedAccountsList(db *gorm.DB, items []SeedCOAItem) error {
 
 	for _, item := range items {
 		if existing, found := accountMap[item.Code]; found {
-			if existing.IsPostable != item.IsPostable && !item.IsPostable {
-				_ = db.Model(&ChartOfAccount{}).Where("id = ?", existing.ID).Update("is_postable", item.IsPostable)
+			updates := make(map[string]any)
+			if existing.IsPostable && !item.IsPostable {
+				updates["is_postable"] = false
+			} else if !existing.IsPostable && item.IsPostable {
+				var childCount int64
+				if err := db.Model(&ChartOfAccount{}).Where("parent_id = ?", existing.ID).Count(&childCount).Error; err == nil && childCount == 0 {
+					updates["is_postable"] = true
+				}
+			}
+			if item.IsControlAccount && !existing.IsControlAccount {
+				updates["is_control_account"] = true
+			}
+			if len(updates) > 0 {
+				updates["updated_at"] = now
+				_ = db.Model(&ChartOfAccount{}).Where("id = ?", existing.ID).Updates(updates)
 			}
 			continue
 		}

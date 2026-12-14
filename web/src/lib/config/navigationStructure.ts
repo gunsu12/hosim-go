@@ -9,6 +9,10 @@ import {
   Building2,
   Sliders,
   Layers,
+  Boxes,
+  ClipboardList,
+  ShoppingCart,
+  FileSpreadsheet,
 } from "@lucide/svelte";
 
 export interface SubMenuItem {
@@ -284,6 +288,86 @@ export const navigationStructure: MenuItem[] = [
         label: "Jadwal Kontrol Poliklinik",
         badge: null,
         permission: "appointment:view",
+      },
+    ],
+  },
+  {
+    id: "inventory-stock",
+    label: "Logistik & Stok",
+    shortLabel: "Inventori",
+    icon: Boxes,
+    children: [
+      {
+        id: "inventory-balances",
+        label: "Saldo Stok & Batch FEFO",
+        badge: "Aktif",
+        permission: "inventory:read",
+      },
+      {
+        id: "inventory-transfers",
+        label: "Mutasi Antar-Depo",
+        badge: "Transfer",
+        permission: "inventory:manage",
+      },
+    ],
+  },
+  {
+    id: "procurement-planning",
+    label: "Master & Usulan",
+    shortLabel: "Master & PR",
+    icon: ClipboardList,
+    children: [
+      {
+        id: "procurement-suppliers",
+        label: "Master Pemasok / PBF",
+        badge: null,
+        permission: "procurement:supplier:read",
+      },
+      {
+        id: "procurement-requisitions",
+        label: "Usulan Pengadaan (PR)",
+        badge: "PR",
+        permission: "procurement:requisition:read",
+      },
+    ],
+  },
+  {
+    id: "procurement-order",
+    label: "Pemesanan & Gudang",
+    shortLabel: "PO & GRN",
+    icon: ShoppingCart,
+    children: [
+      {
+        id: "procurement-purchase-orders",
+        label: "Purchase Order / SP",
+        badge: "PO",
+        permission: "procurement:po:read",
+      },
+      {
+        id: "procurement-goods-receipts",
+        label: "Penerimaan Barang (GRN)",
+        badge: "GRN",
+        permission: "procurement:receipt:read",
+      },
+      {
+        id: "procurement-returns",
+        label: "Retur Pembelian ke PBF",
+        badge: null,
+        permission: "procurement:return:read",
+      },
+    ],
+  },
+  {
+    id: "procurement-billing",
+    label: "Faktur & Hutang PBF",
+    shortLabel: "Faktur AP",
+    icon: FileSpreadsheet,
+    children: [
+      {
+        id: "procurement-invoices",
+        label: "Faktur & 3-Way Match",
+        badge: "AP",
+        permission: "procurement:invoice:read",
       },
     ],
   },

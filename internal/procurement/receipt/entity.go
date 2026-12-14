@@ -1,0 +1,219 @@
+package receipt
+
+import (
+	"errors"
+	"time"
+	"uuid"
+
+	"hosim-go/pkg/enums"
+
+	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
+)
+
+// DocStatus merepresentasikan status dokumen Goods Receipt dan Purchase Return.
+type DocStatus string
+
+const (
+	DocStatusDraft     DocStatus = "DRAFT"
+	DocStatusPosted    DocStatus = "POSTED"
+	DocStatusCancelled DocStatus = "CANCELLED"
+)
+
+// IsValid memeriksa apakah status dokumen valid.
+func (s DocStatus) IsValid() bool {
+	switch s {
+	case DocStatusDraft, DocStatusPosted, DocStatusCancelled:
+		return true
+	default:
+		return false
+	}
+}
+
+var (
+	ErrGRNNotFound             = errors.New("goods receipt tidak ditemukan")
+	ErrGRNItemNotFound         = errors.New("baris item goods receipt tidak ditemukan")
+	ErrGRNInvalidTransition    = errors.New("transisi status goods receipt tidak diizinkan")
+	ErrGRNEmptyItems           = errors.New("goods receipt minimal harus memiliki 1 baris item")
+	ErrGRNStorageRequired      = errors.New("storage_id gudang penerima wajib diisi untuk item stok")
+	ErrReturnNotFound          = errors.New("purchase return tidak ditemukan")
+	ErrReturnInvalidTransition = errors.New("transisi status purchase return tidak diizinkan")
+	ErrReturnEmptyItems        = errors.New("purchase return minimal harus memiliki 1 baris item")
+	ErrReturnReasonRequired    = errors.New("alasan retur pembelian (reason) wajib diisi")
+	ErrReturnAssetUnsupported  = errors.New("purchase return stok hanya mendukung item bertipe MEDICATION atau GENERAL")
+	ErrProductLineCOAMissing   = errors.New("pemetaan akun COA pada product line item belum lengkap")
+	ErrIdempotencyRequired     = errors.New("idempotency_key wajib diisi saat memposting dokumen")
+	ErrOverInvoiceGRN          = errors.New("kuantitas faktur melebihi sisa kuantitas GRN yang belum difakturkan")
+	ErrGRNNotPostedForInvoice  = errors.New("hanya GRN berstatus POSTED yang dapat difakturkan")
+	ErrReturnGRNInvalid        = errors.New("referensi GRN pada retur pembelian tidak valid atau tidak sesuai pemasok/item")
+	ErrInvalidQuantity         = errors.New("kuantitas item harus lebih besar dari nol")
+	ErrInvalidDateFormat       = errors.New("format tanggal tidak valid (harus YYYY-MM-DD)")
+)
+
+// GoodsReceipt adalah header dokumen penerimaan barang / BAST (GRN).
+type GoodsReceipt struct {
+	ID                 string          `gorm:"primaryKey;size:36"`
+	GRNNumber          string          `gorm:"column:grn_number;size:50;not null;uniqueIndex:idx_goods_receipts_number,where:deleted_at IS NULL"`
+	PurchaseOrderID    string          `gorm:"size:36;not null"`
+	SupplierID         string          `gorm:"size:36;not null"`
+	StorageID          *string         `gorm:"size:36"`
+	DeliveryNoteNumber string          `gorm:"size:100;not null"`
+	ReceivedDate       time.Time       `gorm:"type:date;not null"`
+	IsTaxCapitalized   bool            `gorm:"not null;default:false"`
+	GRIRCOACode        string          `gorm:"column:gr_ir_coa_code;size:50;not null"`
+	Subtotal           decimal.Decimal `gorm:"type:numeric(18,2);not null;default:0"`
+	DiscountAmount     decimal.Decimal `gorm:"type:numeric(18,2);not null;default:0"`
+	TaxAmount          decimal.Decimal `gorm:"type:numeric(18,2);not null;default:0"`
+	TotalAmount        decimal.Decimal `gorm:"type:numeric(18,2);not null;default:0"`
+	Status             DocStatus       `gorm:"size:20;not null;default:'DRAFT'"`
+	IdempotencyKey     *string         `gorm:"size:120"`
+	JournalEntryID     *string         `gorm:"size:36"`
+	PostedAt           *time.Time      `gorm:"type:timestamptz"`
+	PostedBy           *string         `gorm:"size:50"`
+	CancelledAt        *time.Time      `gorm:"type:timestamptz"`
+	CancelledBy        *string         `gorm:"size:50"`
+	CancelReason       *string         `gorm:"type:text"`
+	Notes              *string         `gorm:"type:text"`
+	CreatedAt          time.Time       `gorm:"not null;default:CURRENT_TIMESTAMP"`
+	CreatedBy          string          `gorm:"size:50;not null;default:'SYSTEM'"`
+	UpdatedAt          time.Time       `gorm:"not null;default:CURRENT_TIMESTAMP"`
+	UpdatedBy          string          `gorm:"size:50;not null;default:'SYSTEM'"`
+	DeletedAt          gorm.DeletedAt  `gorm:"index"`
+	DeletedBy          *string         `gorm:"size:50"`
+
+	Items []GoodsReceiptItem `gorm:"foreignKey:GoodsReceiptID;references:ID"`
+}
+
+// TableName mengembalikan nama tabel goods_receipts.
+func (GoodsReceipt) TableName() string {
+	return "goods_receipts"
+}
+
+// BeforeCreate mengisi UUID v7 jika belum diset.
+func (g *GoodsReceipt) BeforeCreate(_ *gorm.DB) error {
+	if g.ID == "" {
+		g.ID = uuid.NewV7().String()
+	}
+	return nil
+}
+
+// GoodsReceiptItem adalah baris rincian barang pada dokumen GRN.
+type GoodsReceiptItem struct {
+	ID               string          `gorm:"primaryKey;size:36"`
+	GoodsReceiptID   string          `gorm:"size:36;not null"`
+	POItemID         string          `gorm:"column:po_item_id;size:36;not null"`
+	ItemID           string          `gorm:"size:36;not null"`
+	ItemType         enums.ItemType  `gorm:"size:20;not null"`
+	UnitID           string          `gorm:"size:36;not null"`
+	UnitName         string          `gorm:"size:50;not null"`
+	ConversionFactor decimal.Decimal `gorm:"type:numeric(15,4);not null"`
+	ReceivedQty      decimal.Decimal `gorm:"type:numeric(15,4);not null"`
+	InvoicedQty      decimal.Decimal `gorm:"type:numeric(15,4);not null;default:0"`
+	BaseQty          decimal.Decimal `gorm:"type:numeric(15,4);not null"`
+	BatchNumber      *string         `gorm:"size:50"`
+	ExpiredDate      *time.Time      `gorm:"type:date"`
+	UnitHNA          decimal.Decimal `gorm:"column:unit_hna;type:numeric(18,2);not null;default:0"`
+	UnitPrice        decimal.Decimal `gorm:"type:numeric(18,2);not null;default:0"`
+	DiscountAmount   decimal.Decimal `gorm:"type:numeric(18,2);not null;default:0"`
+	TaxAmount        decimal.Decimal `gorm:"type:numeric(18,2);not null;default:0"`
+	LineTotal        decimal.Decimal `gorm:"type:numeric(18,2);not null;default:0"`
+	BaseHPP          decimal.Decimal `gorm:"column:base_hpp;type:numeric(18,4);not null;default:0"`
+	StockBatchID     *string         `gorm:"size:36"`
+	StockMovementID  *string         `gorm:"size:36"`
+	SerialNumber     *string         `gorm:"size:100"`
+}
+
+// TableName mengembalikan nama tabel goods_receipt_items.
+func (GoodsReceiptItem) TableName() string {
+	return "goods_receipt_items"
+}
+
+// BeforeCreate mengisi UUID v7 jika belum diset.
+func (i *GoodsReceiptItem) BeforeCreate(_ *gorm.DB) error {
+	if i.ID == "" {
+		i.ID = uuid.NewV7().String()
+	}
+	return nil
+}
+
+// InventoryValue mengembalikan nilai persediaan/aset sebelum atau sesudah kapitalisasi PPN.
+func (i *GoodsReceiptItem) InventoryValue(isTaxCapitalized bool) decimal.Decimal {
+	if isTaxCapitalized {
+		return i.LineTotal
+	}
+	return i.LineTotal.Sub(i.TaxAmount)
+}
+
+// PurchaseReturn adalah header dokumen retur pembelian barang ke pemasok/PBF.
+type PurchaseReturn struct {
+	ID             string          `gorm:"primaryKey;size:36"`
+	ReturnNumber   string          `gorm:"size:50;not null;uniqueIndex:idx_purchase_returns_number,where:deleted_at IS NULL"`
+	SupplierID     string          `gorm:"size:36;not null"`
+	GoodsReceiptID *string         `gorm:"size:36"`
+	StorageID      string          `gorm:"size:36;not null"`
+	ReturnDate     time.Time       `gorm:"type:date;not null"`
+	Reason         string          `gorm:"type:text;not null"`
+	CreditCOACode  string          `gorm:"column:credit_coa_code;size:50;not null"`
+	TotalAmount    decimal.Decimal `gorm:"type:numeric(18,2);not null;default:0"`
+	Status         DocStatus       `gorm:"size:20;not null;default:'DRAFT'"`
+	IdempotencyKey *string         `gorm:"size:120"`
+	JournalEntryID *string         `gorm:"size:36"`
+	PostedAt       *time.Time      `gorm:"type:timestamptz"`
+	PostedBy       *string         `gorm:"size:50"`
+	CancelledAt    *time.Time      `gorm:"type:timestamptz"`
+	CancelledBy    *string         `gorm:"size:50"`
+	CancelReason   *string         `gorm:"type:text"`
+	CreatedAt      time.Time       `gorm:"not null;default:CURRENT_TIMESTAMP"`
+	CreatedBy      string          `gorm:"size:50;not null;default:'SYSTEM'"`
+	UpdatedAt      time.Time       `gorm:"not null;default:CURRENT_TIMESTAMP"`
+	UpdatedBy      string          `gorm:"size:50;not null;default:'SYSTEM'"`
+	DeletedAt      gorm.DeletedAt  `gorm:"index"`
+	DeletedBy      *string         `gorm:"size:50"`
+
+	Items []PurchaseReturnItem `gorm:"foreignKey:PurchaseReturnID;references:ID"`
+}
+
+// TableName mengembalikan nama tabel purchase_returns.
+func (PurchaseReturn) TableName() string {
+	return "purchase_returns"
+}
+
+// BeforeCreate mengisi UUID v7 jika belum diset.
+func (r *PurchaseReturn) BeforeCreate(_ *gorm.DB) error {
+	if r.ID == "" {
+		r.ID = uuid.NewV7().String()
+	}
+	return nil
+}
+
+// PurchaseReturnItem adalah baris barang yang diretur ke PBF per nomor batch.
+type PurchaseReturnItem struct {
+	ID               string          `gorm:"primaryKey;size:36"`
+	PurchaseReturnID string          `gorm:"size:36;not null"`
+	GRNItemID        *string         `gorm:"column:grn_item_id;size:36"`
+	ItemID           string          `gorm:"size:36;not null"`
+	UnitID           string          `gorm:"size:36;not null"`
+	UnitName         string          `gorm:"size:50;not null"`
+	ConversionFactor decimal.Decimal `gorm:"type:numeric(15,4);not null"`
+	ReturnQty        decimal.Decimal `gorm:"type:numeric(15,4);not null"`
+	BaseQty          decimal.Decimal `gorm:"type:numeric(15,4);not null"`
+	BatchNumber      string          `gorm:"size:50;not null"`
+	ExpiredDate      time.Time       `gorm:"type:date;not null"`
+	UnitHPPSnapshot  decimal.Decimal `gorm:"column:unit_hpp_snapshot;type:numeric(18,4);not null;default:0"`
+	LineTotal        decimal.Decimal `gorm:"type:numeric(18,2);not null;default:0"`
+	StockBatchID     *string         `gorm:"size:36"`
+	StockMovementID  *string         `gorm:"size:36"`
+}
+
+// TableName mengembalikan nama tabel purchase_return_items.
+func (PurchaseReturnItem) TableName() string {
+	return "purchase_return_items"
+}
+
+// BeforeCreate mengisi UUID v7 jika belum diset.
+func (i *PurchaseReturnItem) BeforeCreate(_ *gorm.DB) error {
+	if i.ID == "" {
+		i.ID = uuid.NewV7().String()
+	}
+	return nil
+}

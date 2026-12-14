@@ -27,6 +27,14 @@ export const ROUTE_MAP: Record<string, string> = {
   'inpatient-workspace': '/inpatient/workspace',
   'pharmacy-workspace': '/pharmacy/workspace',
   'inventory-workspace': '/inventory/workspace',
+  'inventory-balances': '/inventory/balances',
+  'inventory-transfers': '/inventory/transfers',
+  'procurement-suppliers': '/procurement/suppliers',
+  'procurement-requisitions': '/procurement/requisitions',
+  'procurement-purchase-orders': '/procurement/purchase-orders',
+  'procurement-goods-receipts': '/procurement/goods-receipts',
+  'procurement-returns': '/procurement/returns',
+  'procurement-invoices': '/procurement/invoices',
   'billing-workspace': '/billing/workspace',
   'audit-workspace': '/audit/workspace',
 
@@ -128,6 +136,7 @@ export function getModuleFromNav(navId: string): string | null {
   if (navId.startsWith('inpatient')) return 'inpatient';
   if (navId.startsWith('pharmacy')) return 'pharmacy';
   if (navId.startsWith('inventory')) return 'inventory';
+  if (navId.startsWith('procurement')) return 'procurement';
   if (navId.startsWith('billing')) return 'billing';
   if (navId.startsWith('audit')) return 'audit';
   if (navId.startsWith('accounting')) return 'accounting';

@@ -1,0 +1,1017 @@
+package inventory
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+	"uuid"
+
+	"hosim-go/internal/audit"
+	"hosim-go/internal/database"
+
+	"github.com/shopspring/decimal"
+)
+
+// Service adalah kontrak lengkap domain inventory untuk HTTP transport dan modul eksternal.
+type Service interface {
+	StockService
+	GetBalanceByID(ctx context.Context, id string) (*BalanceDetailResponse, error)
+	ListBalances(ctx context.Context, params ListBalanceParams) ([]BalanceResponse, int64, error)
+	ListMovements(ctx context.Context, balanceID string, params ListMovementParams) ([]MovementResponse, int64, error)
+	UpdateThreshold(ctx context.Context, balanceID string, req UpdateThresholdRequest, actor string) (*BalanceResponse, error)
+}
+
+// ServiceOption mengonfigurasi dependensi opsional untuk Inventory Service.
+type ServiceOption func(*service)
+
+// WithTransactionManager menyuntikkan TransactionManager untuk atomisitas mutasi stok & audit.
+func WithTransactionManager(txManager database.TransactionManager) ServiceOption {
+	return func(s *service) {
+		s.txManager = txManager
+	}
+}
+
+// WithAuditWriter menyuntikkan AuditWriter untuk pencatatan jejak audit operasional stok.
+func WithAuditWriter(auditWriter audit.AuditWriter) ServiceOption {
+	return func(s *service) {
+		s.auditWriter = auditWriter
+	}
+}
+
+type service struct {
+	repo        Repository
+	txManager   database.TransactionManager
+	auditWriter audit.AuditWriter
+}
+
+// NewService membuat instance Service inventory.
+func NewService(repo Repository, opts ...ServiceOption) Service {
+	s := &service{repo: repo}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
+}
+
+func (s *service) runInTx(ctx context.Context, fn func(txCtx context.Context) error) error {
+	if s.txManager != nil {
+		return s.txManager.WithTx(ctx, fn)
+	}
+	return fn(ctx)
+}
+
+func (s *service) writeAudit(ctx context.Context, operator, action, resourceType, resourceID string, before, after any) error {
+	if s.auditWriter == nil {
+		return nil
+	}
+	actor := audit.ResolveActor(ctx, operator)
+	return s.auditWriter.Write(ctx, audit.AuditEntry{
+		ActorID:       actor.ActorID,
+		ActorUsername: actor.ActorUsername,
+		ActorRole:     actor.ActorRole,
+		Action:        action,
+		ResourceType:  resourceType,
+		ResourceID:    resourceID,
+		Before:        before,
+		After:         after,
+		CorrelationID: actor.CorrelationID,
+		Timestamp:     time.Now().UTC(),
+	})
+}
+
+func normalizeActor(actor string) string {
+	a := strings.TrimSpace(actor)
+	if a == "" {
+		return "SYSTEM"
+	}
+	return a
+}
+
+// ReserveStock mem-booking stok bebas untuk alokasi resep tanpa mengurangi stok fisik.
+func (s *service) ReserveStock(ctx context.Context, cmd ReserveStockCommand) error {
+	if !cmd.Quantity.IsPositive() {
+		return ErrInvalidQuantity
+	}
+	if strings.TrimSpace(cmd.StorageID) == "" || strings.TrimSpace(cmd.ItemID) == "" || strings.TrimSpace(cmd.ReferenceID) == "" {
+		return ErrInvalidReference
+	}
+
+	actor := normalizeActor(cmd.Actor)
+	return s.runInTx(ctx, func(txCtx context.Context) error {
+		if key := strings.TrimSpace(cmd.IdempotencyKey); key != "" {
+			if existing, err := s.repo.FindIdempotency(txCtx, "RESERVE", key); err != nil {
+				return err
+			} else if existing != nil {
+				if existing.ReferenceID != cmd.ReferenceID {
+					return ErrDuplicateIdempotencyKey
+				}
+				return nil
+			}
+		}
+
+		bal, err := s.repo.FindBalanceForUpdate(txCtx, cmd.StorageID, cmd.ItemID)
+		if err != nil {
+			return err
+		}
+		if bal.AvailableQuantity().LessThan(cmd.Quantity) {
+			return ErrReservationExceedsStock
+		}
+
+		before := bal.ReservedQuantity
+		bal.ReservedQuantity = bal.ReservedQuantity.Add(cmd.Quantity)
+		bal.UpdatedAt = time.Now().UTC()
+		bal.UpdatedBy = actor
+
+		if err := s.repo.UpdateBalance(txCtx, bal); err != nil {
+			return err
+		}
+
+		if key := strings.TrimSpace(cmd.IdempotencyKey); key != "" {
+			if err := s.saveIdempotency(txCtx, key, "RESERVE", cmd.ReferenceID, nil); err != nil {
+				return err
+			}
+		}
+		return s.writeAudit(txCtx, actor, "STOCK_RESERVE", "STOCK_BALANCE", bal.ID,
+			map[string]any{"reserved_quantity": before, "reference_id": cmd.ReferenceID},
+			map[string]any{"reserved_quantity": bal.ReservedQuantity, "reference_id": cmd.ReferenceID},
+		)
+	})
+}
+
+// ReleaseStock melepaskan booking stok yang sebelumnya direservasi.
+func (s *service) ReleaseStock(ctx context.Context, cmd ReleaseStockCommand) error {
+	if !cmd.Quantity.IsPositive() {
+		return ErrInvalidQuantity
+	}
+	if strings.TrimSpace(cmd.StorageID) == "" || strings.TrimSpace(cmd.ItemID) == "" || strings.TrimSpace(cmd.ReferenceID) == "" {
+		return ErrInvalidReference
+	}
+
+	actor := normalizeActor(cmd.Actor)
+	return s.runInTx(ctx, func(txCtx context.Context) error {
+		if key := strings.TrimSpace(cmd.IdempotencyKey); key != "" {
+			if existing, err := s.repo.FindIdempotency(txCtx, "RELEASE", key); err != nil {
+				return err
+			} else if existing != nil {
+				if existing.ReferenceID != cmd.ReferenceID {
+					return ErrDuplicateIdempotencyKey
+				}
+				return nil
+			}
+		}
+
+		bal, err := s.repo.FindBalanceForUpdate(txCtx, cmd.StorageID, cmd.ItemID)
+		if err != nil {
+			return err
+		}
+		if bal.ReservedQuantity.LessThan(cmd.Quantity) {
+			return ErrReservationExceedsStock
+		}
+
+		before := bal.ReservedQuantity
+		bal.ReservedQuantity = bal.ReservedQuantity.Sub(cmd.Quantity)
+		bal.UpdatedAt = time.Now().UTC()
+		bal.UpdatedBy = actor
+
+		if err := s.repo.UpdateBalance(txCtx, bal); err != nil {
+			return err
+		}
+		if key := strings.TrimSpace(cmd.IdempotencyKey); key != "" {
+			if err := s.saveIdempotency(txCtx, key, "RELEASE", cmd.ReferenceID, nil); err != nil {
+				return err
+			}
+		}
+		return s.writeAudit(txCtx, actor, "STOCK_RELEASE", "STOCK_BALANCE", bal.ID,
+			map[string]any{"reserved_quantity": before, "reference_id": cmd.ReferenceID, "reason": cmd.Reason},
+			map[string]any{"reserved_quantity": bal.ReservedQuantity, "reference_id": cmd.ReferenceID},
+		)
+	})
+}
+
+// DispenseStock mengurangi stok fisik dan reserved_quantity secara FEFO serta mencatat kartu stok dan COGS.
+func (s *service) DispenseStock(ctx context.Context, cmd DispenseStockCommand) (*DispenseStockResult, error) {
+	if !cmd.Quantity.IsPositive() {
+		return nil, ErrInvalidQuantity
+	}
+	if strings.TrimSpace(cmd.StorageID) == "" || strings.TrimSpace(cmd.ItemID) == "" || strings.TrimSpace(cmd.ReferenceID) == "" {
+		return nil, ErrInvalidReference
+	}
+	refType := cmd.ReferenceType
+	if !refType.IsValid() {
+		refType = ReferenceTypeDispensing
+	}
+
+	actor := normalizeActor(cmd.Actor)
+	var result *DispenseStockResult
+
+	err := s.runInTx(ctx, func(txCtx context.Context) error {
+		if key := strings.TrimSpace(cmd.IdempotencyKey); key != "" {
+			if existing, err := s.repo.FindIdempotency(txCtx, "DISPENSE", key); err != nil {
+				return err
+			} else if existing != nil {
+				if existing.ReferenceID == cmd.ReferenceID && existing.ResponsePayload != nil && *existing.ResponsePayload != "" {
+					var cached DispenseStockResult
+					if err := json.Unmarshal([]byte(*existing.ResponsePayload), &cached); err == nil {
+						result = &cached
+						return nil
+					}
+				}
+				return ErrDuplicateIdempotencyKey
+			}
+		}
+
+		bal, err := s.repo.FindBalanceForUpdate(txCtx, cmd.StorageID, cmd.ItemID)
+		if err != nil {
+			return err
+		}
+		if bal.ReservedQuantity.LessThan(cmd.Quantity) || bal.Quantity.LessThan(cmd.Quantity) {
+			return ErrInsufficientStock
+		}
+
+		batches, err := s.repo.ListActiveBatchesFEFOForUpdate(txCtx, bal.ID)
+		if err != nil {
+			return err
+		}
+
+		remaining := cmd.Quantity
+		runningBal := bal.Quantity
+		totalCOGS := decimal.Zero
+		allocations := make([]DispenseBatchAllocation, 0, len(batches))
+		now := time.Now().UTC()
+
+		for i := range batches {
+			if !remaining.IsPositive() {
+				break
+			}
+			batch := &batches[i]
+			if !batch.Quantity.IsPositive() {
+				continue
+			}
+
+			take := remaining
+			if batch.Quantity.LessThan(take) {
+				take = batch.Quantity
+			}
+
+			batch.Quantity = batch.Quantity.Sub(take)
+			batch.UpdatedAt = now
+			batch.UpdatedBy = actor
+			if err := s.repo.UpdateBatch(txCtx, batch); err != nil {
+				return err
+			}
+
+			balBefore := runningBal
+			runningBal = runningBal.Sub(take)
+			batchID := batch.ID
+			mov := &StockMovement{
+				ID:                uuid.NewV7().String(),
+				StockBalanceID:    bal.ID,
+				StockBatchID:      &batchID,
+				MovementType:      MovementTypeDispense,
+				Quantity:          take.Neg(),
+				BalanceBefore:     balBefore,
+				BalanceAfter:      runningBal,
+				UnitPurchasePrice: batch.PurchasePrice,
+				ReferenceType:     refType,
+				ReferenceID:       cmd.ReferenceID,
+				CreatedAt:         now,
+				CreatedBy:         actor,
+			}
+			if err := s.repo.AppendMovement(txCtx, mov); err != nil {
+				return err
+			}
+
+			totalCOGS = totalCOGS.Add(take.Mul(batch.PurchasePrice))
+			allocations = append(allocations, DispenseBatchAllocation{
+				StockBatchID:      batch.ID,
+				BatchNumber:       batch.BatchNumber,
+				ExpiredDate:       batch.ExpiredDate,
+				Quantity:          take,
+				UnitPurchasePrice: batch.PurchasePrice,
+				StockMovementID:   mov.ID,
+			})
+			remaining = remaining.Sub(take)
+		}
+
+		if remaining.IsPositive() {
+			return ErrInsufficientBatchStock
+		}
+
+		balBefore := bal.Quantity
+		bal.Quantity = runningBal
+		bal.ReservedQuantity = bal.ReservedQuantity.Sub(cmd.Quantity)
+		bal.UpdatedAt = now
+		bal.UpdatedBy = actor
+		if err := s.repo.UpdateBalance(txCtx, bal); err != nil {
+			return err
+		}
+
+		result = &DispenseStockResult{
+			StockBalanceID: bal.ID,
+			StorageID:      bal.StorageID,
+			ItemID:         bal.ItemID,
+			TotalQuantity:  cmd.Quantity,
+			TotalCOGS:      totalCOGS.Round(2),
+			BalanceBefore:  balBefore,
+			BalanceAfter:   bal.Quantity,
+			Allocations:    allocations,
+		}
+
+		if key := strings.TrimSpace(cmd.IdempotencyKey); key != "" {
+			if err := s.saveIdempotency(txCtx, key, "DISPENSE", cmd.ReferenceID, result); err != nil {
+				return err
+			}
+		}
+
+		return s.writeAudit(txCtx, actor, "STOCK_DISPENSE", "STOCK_BALANCE", bal.ID, nil, result)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// ReceivePurchase mencatat penerimaan barang pengadaan ke saldo fisik, batch FEFO, dan kartu stok.
+func (s *service) ReceivePurchase(ctx context.Context, cmd ReceivePurchaseCommand) (*ReceivePurchaseResult, error) {
+	if strings.TrimSpace(cmd.StorageID) == "" || strings.TrimSpace(cmd.ReferenceID) == "" || len(cmd.Items) == 0 {
+		return nil, ErrInvalidReference
+	}
+	for _, item := range cmd.Items {
+		if strings.TrimSpace(item.ItemID) == "" {
+			return nil, ErrInvalidReference
+		}
+		if !item.Quantity.IsPositive() {
+			return nil, ErrInvalidQuantity
+		}
+		if item.HNA.IsNegative() || item.PurchasePrice.IsNegative() {
+			return nil, ErrInvalidPrice
+		}
+		if strings.TrimSpace(item.BatchNumber) == "" || item.ExpiredDate.IsZero() {
+			return nil, ErrBatchAndExpiryRequired
+		}
+	}
+
+	actor := normalizeActor(cmd.Actor)
+	var result *ReceivePurchaseResult
+
+	err := s.runInTx(ctx, func(txCtx context.Context) error {
+		if key := strings.TrimSpace(cmd.IdempotencyKey); key != "" {
+			if existing, err := s.repo.FindIdempotency(txCtx, "RECEIVE_PURCHASE", key); err != nil {
+				return err
+			} else if existing != nil {
+				if existing.ReferenceID == cmd.ReferenceID && existing.ResponsePayload != nil && *existing.ResponsePayload != "" {
+					var cached ReceivePurchaseResult
+					if err := json.Unmarshal([]byte(*existing.ResponsePayload), &cached); err == nil {
+						result = &cached
+						return nil
+					}
+				}
+				return ErrDuplicateIdempotencyKey
+			}
+		}
+
+		now := time.Now().UTC()
+		type indexedReceive struct {
+			origIdx int
+			item    ReceivePurchaseItem
+		}
+		sorted := make([]indexedReceive, len(cmd.Items))
+		for i, item := range cmd.Items {
+			sorted[i] = indexedReceive{origIdx: i, item: item}
+		}
+		sort.Slice(sorted, func(i, j int) bool {
+			if sorted[i].item.ItemID != sorted[j].item.ItemID {
+				return sorted[i].item.ItemID < sorted[j].item.ItemID
+			}
+			bi, bj := strings.TrimSpace(sorted[i].item.BatchNumber), strings.TrimSpace(sorted[j].item.BatchNumber)
+			if bi != bj {
+				return bi < bj
+			}
+			return sorted[i].item.ExpiredDate.Before(sorted[j].item.ExpiredDate)
+		})
+
+		lines := make([]ReceivePurchaseLineResult, len(cmd.Items))
+
+		for _, entry := range sorted {
+			item := entry.item
+			bal, err := s.repo.FindOrCreateBalanceForUpdate(txCtx, cmd.StorageID, item.ItemID, actor)
+			if err != nil {
+				return err
+			}
+
+			batch, isNew, err := s.repo.FindOrCreateBatchForUpdate(
+				txCtx,
+				bal.ID,
+				strings.TrimSpace(item.BatchNumber),
+				item.ExpiredDate,
+				item.HNA.Round(2),
+				item.PurchasePrice.Round(4),
+				actor,
+			)
+			if err != nil {
+				return err
+			}
+
+			if isNew || !batch.Quantity.IsPositive() {
+				batch.PurchasePrice = item.PurchasePrice.Round(4)
+				batch.HNA = item.HNA.Round(2)
+			} else {
+				// Weighted average HPP jika batch yang sama diterima lagi dengan sisa qty > 0.
+				prevVal := batch.Quantity.Mul(batch.PurchasePrice)
+				newVal := item.Quantity.Mul(item.PurchasePrice)
+				totalQty := batch.Quantity.Add(item.Quantity)
+				batch.PurchasePrice = prevVal.Add(newVal).Div(totalQty).Round(4)
+				if item.HNA.IsPositive() {
+					batch.HNA = item.HNA.Round(2)
+				}
+			}
+
+			batch.Quantity = batch.Quantity.Add(item.Quantity)
+			batch.IsActive = true
+			batch.UpdatedAt = now
+			batch.UpdatedBy = actor
+			if err := s.repo.UpdateBatch(txCtx, batch); err != nil {
+				return err
+			}
+
+			balBefore := bal.Quantity
+			bal.Quantity = bal.Quantity.Add(item.Quantity)
+			bal.UpdatedAt = now
+			bal.UpdatedBy = actor
+			if err := s.repo.UpdateBalance(txCtx, bal); err != nil {
+				return err
+			}
+
+			var notesPtr *string
+			if trimmed := strings.TrimSpace(item.Notes); trimmed != "" {
+				notesPtr = &trimmed
+			} else if ref := strings.TrimSpace(cmd.ReferenceNumber); ref != "" {
+				n := fmt.Sprintf("Penerimaan %s", ref)
+				notesPtr = &n
+			}
+
+			mov := &StockMovement{
+				ID:                uuid.NewV7().String(),
+				StockBalanceID:    bal.ID,
+				StockBatchID:      &batch.ID,
+				MovementType:      MovementTypePurchaseReceipt,
+				Quantity:          item.Quantity,
+				BalanceBefore:     balBefore,
+				BalanceAfter:      bal.Quantity,
+				UnitPurchasePrice: item.PurchasePrice.Round(4),
+				ReferenceType:     ReferenceTypePOReceipt,
+				ReferenceID:       cmd.ReferenceID,
+				Notes:             notesPtr,
+				CreatedAt:         now,
+				CreatedBy:         actor,
+			}
+			if err := s.repo.AppendMovement(txCtx, mov); err != nil {
+				return err
+			}
+
+			lines[entry.origIdx] = ReceivePurchaseLineResult{
+				ItemID:          item.ItemID,
+				StockBalanceID:  bal.ID,
+				StockBatchID:    batch.ID,
+				StockMovementID: mov.ID,
+				QuantityAdded:   item.Quantity,
+				BalanceBefore:   balBefore,
+				BalanceAfter:    bal.Quantity,
+			}
+		}
+
+		result = &ReceivePurchaseResult{
+			StorageID:   cmd.StorageID,
+			ReferenceID: cmd.ReferenceID,
+			Lines:       lines,
+		}
+
+		if key := strings.TrimSpace(cmd.IdempotencyKey); key != "" {
+			if err := s.saveIdempotency(txCtx, key, "RECEIVE_PURCHASE", cmd.ReferenceID, result); err != nil {
+				return err
+			}
+		}
+
+		return s.writeAudit(txCtx, actor, "STOCK_RECEIVE_PURCHASE", "GOODS_RECEIPT", cmd.ReferenceID, nil, result)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// ReturnPurchase memotong stok fisik dan batch terkait akibat retur pembelian ke PBF tanpa mengganggu reserved_quantity.
+func (s *service) ReturnPurchase(ctx context.Context, cmd ReturnPurchaseCommand) (*ReturnPurchaseResult, error) {
+	if strings.TrimSpace(cmd.StorageID) == "" || strings.TrimSpace(cmd.ReferenceID) == "" || len(cmd.Items) == 0 {
+		return nil, ErrInvalidReference
+	}
+	for _, item := range cmd.Items {
+		if strings.TrimSpace(item.ItemID) == "" {
+			return nil, ErrInvalidReference
+		}
+		if !item.Quantity.IsPositive() {
+			return nil, ErrInvalidQuantity
+		}
+		if strings.TrimSpace(item.BatchNumber) == "" || item.ExpiredDate.IsZero() {
+			return nil, ErrBatchAndExpiryRequired
+		}
+	}
+
+	actor := normalizeActor(cmd.Actor)
+	var result *ReturnPurchaseResult
+
+	err := s.runInTx(ctx, func(txCtx context.Context) error {
+		if key := strings.TrimSpace(cmd.IdempotencyKey); key != "" {
+			if existing, err := s.repo.FindIdempotency(txCtx, "RETURN_PURCHASE", key); err != nil {
+				return err
+			} else if existing != nil {
+				if existing.ReferenceID == cmd.ReferenceID && existing.ResponsePayload != nil && *existing.ResponsePayload != "" {
+					var cached ReturnPurchaseResult
+					if err := json.Unmarshal([]byte(*existing.ResponsePayload), &cached); err == nil {
+						result = &cached
+						return nil
+					}
+				}
+				return ErrDuplicateIdempotencyKey
+			}
+		}
+
+		now := time.Now().UTC()
+		type indexedReturn struct {
+			origIdx int
+			item    ReturnPurchaseItem
+		}
+		sorted := make([]indexedReturn, len(cmd.Items))
+		for i, item := range cmd.Items {
+			sorted[i] = indexedReturn{origIdx: i, item: item}
+		}
+		sort.Slice(sorted, func(i, j int) bool {
+			if sorted[i].item.ItemID != sorted[j].item.ItemID {
+				return sorted[i].item.ItemID < sorted[j].item.ItemID
+			}
+			bi, bj := strings.TrimSpace(sorted[i].item.BatchNumber), strings.TrimSpace(sorted[j].item.BatchNumber)
+			if bi != bj {
+				return bi < bj
+			}
+			return sorted[i].item.ExpiredDate.Before(sorted[j].item.ExpiredDate)
+		})
+
+		lines := make([]ReturnPurchaseLineResult, len(cmd.Items))
+
+		for _, entry := range sorted {
+			item := entry.item
+			bal, err := s.repo.FindBalanceForUpdate(txCtx, cmd.StorageID, item.ItemID)
+			if err != nil {
+				return err
+			}
+			if bal.AvailableQuantity().LessThan(item.Quantity) {
+				return ErrInsufficientStock
+			}
+
+			batch, err := s.repo.FindBatchForUpdate(txCtx, bal.ID, strings.TrimSpace(item.BatchNumber), item.ExpiredDate)
+			if err != nil {
+				return err
+			}
+			if !batch.IsActive {
+				return ErrBatchInactive
+			}
+			if batch.Quantity.LessThan(item.Quantity) {
+				return ErrInsufficientBatchStock
+			}
+
+			batch.Quantity = batch.Quantity.Sub(item.Quantity)
+			batch.UpdatedAt = now
+			batch.UpdatedBy = actor
+			if err := s.repo.UpdateBatch(txCtx, batch); err != nil {
+				return err
+			}
+
+			balBefore := bal.Quantity
+			bal.Quantity = bal.Quantity.Sub(item.Quantity)
+			bal.UpdatedAt = now
+			bal.UpdatedBy = actor
+			if err := s.repo.UpdateBalance(txCtx, bal); err != nil {
+				return err
+			}
+
+			noteText := strings.TrimSpace(item.Notes)
+			if noteText == "" {
+				noteText = strings.TrimSpace(cmd.Reason)
+			}
+			var notesPtr *string
+			if noteText != "" {
+				notesPtr = &noteText
+			}
+
+			mov := &StockMovement{
+				ID:                uuid.NewV7().String(),
+				StockBalanceID:    bal.ID,
+				StockBatchID:      &batch.ID,
+				MovementType:      MovementTypePurchaseReturn,
+				Quantity:          item.Quantity.Neg(),
+				BalanceBefore:     balBefore,
+				BalanceAfter:      bal.Quantity,
+				UnitPurchasePrice: batch.PurchasePrice,
+				ReferenceType:     ReferenceTypePOReturn,
+				ReferenceID:       cmd.ReferenceID,
+				Notes:             notesPtr,
+				CreatedAt:         now,
+				CreatedBy:         actor,
+			}
+			if err := s.repo.AppendMovement(txCtx, mov); err != nil {
+				return err
+			}
+
+			lines[entry.origIdx] = ReturnPurchaseLineResult{
+				ItemID:            item.ItemID,
+				StockBalanceID:    bal.ID,
+				StockBatchID:      batch.ID,
+				StockMovementID:   mov.ID,
+				QuantityDeducted:  item.Quantity,
+				UnitPurchasePrice: batch.PurchasePrice,
+				BalanceBefore:     balBefore,
+				BalanceAfter:      bal.Quantity,
+			}
+		}
+
+		result = &ReturnPurchaseResult{
+			StorageID:   cmd.StorageID,
+			ReferenceID: cmd.ReferenceID,
+			Lines:       lines,
+		}
+
+		if key := strings.TrimSpace(cmd.IdempotencyKey); key != "" {
+			if err := s.saveIdempotency(txCtx, key, "RETURN_PURCHASE", cmd.ReferenceID, result); err != nil {
+				return err
+			}
+		}
+
+		return s.writeAudit(txCtx, actor, "STOCK_RETURN_PURCHASE", "PURCHASE_RETURN", cmd.ReferenceID, nil, result)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// TransferStock memindahkan stok antar gudang/depo secara FEFO dalam satu transaksi atomik.
+func (s *service) TransferStock(ctx context.Context, cmd TransferStockCommand) (*TransferStockResult, error) {
+	if !cmd.Quantity.IsPositive() {
+		return nil, ErrInvalidQuantity
+	}
+	if strings.TrimSpace(cmd.FromStorageID) == "" || strings.TrimSpace(cmd.ToStorageID) == "" ||
+		strings.TrimSpace(cmd.ItemID) == "" || cmd.FromStorageID == cmd.ToStorageID {
+		return nil, ErrInvalidReference
+	}
+
+	refID := strings.TrimSpace(cmd.ReferenceID)
+	if refID == "" {
+		refID = uuid.NewV7().String()
+	}
+
+	actor := normalizeActor(cmd.Actor)
+	var result *TransferStockResult
+
+	err := s.runInTx(ctx, func(txCtx context.Context) error {
+		if key := strings.TrimSpace(cmd.IdempotencyKey); key != "" {
+			if existing, err := s.repo.FindIdempotency(txCtx, "TRANSFER", key); err != nil {
+				return err
+			} else if existing != nil {
+				if existing.ResponsePayload != nil && *existing.ResponsePayload != "" &&
+					(strings.TrimSpace(cmd.ReferenceID) == "" || existing.ReferenceID == refID) {
+					var cached TransferStockResult
+					if err := json.Unmarshal([]byte(*existing.ResponsePayload), &cached); err == nil {
+						if cached.FromStorageID == cmd.FromStorageID &&
+							cached.ToStorageID == cmd.ToStorageID &&
+							cached.ItemID == cmd.ItemID &&
+							cached.Quantity.Equal(cmd.Quantity) {
+							result = &cached
+							return nil
+						}
+					}
+				}
+				return ErrDuplicateIdempotencyKey
+			}
+		}
+
+		// Kunci saldo asal dan tujuan dalam urutan deterministik berdasarkan storageID untuk menghindari deadlock.
+		var fromBal, toBal *StockBalance
+		var err error
+		if cmd.FromStorageID < cmd.ToStorageID {
+			fromBal, err = s.repo.FindBalanceForUpdate(txCtx, cmd.FromStorageID, cmd.ItemID)
+			if err != nil {
+				return err
+			}
+			toBal, err = s.repo.FindOrCreateBalanceForUpdate(txCtx, cmd.ToStorageID, cmd.ItemID, actor)
+			if err != nil {
+				return err
+			}
+		} else {
+			toBal, err = s.repo.FindOrCreateBalanceForUpdate(txCtx, cmd.ToStorageID, cmd.ItemID, actor)
+			if err != nil {
+				return err
+			}
+			fromBal, err = s.repo.FindBalanceForUpdate(txCtx, cmd.FromStorageID, cmd.ItemID)
+			if err != nil {
+				return err
+			}
+		}
+
+		if fromBal.AvailableQuantity().LessThan(cmd.Quantity) {
+			return ErrInsufficientStock
+		}
+
+		batches, err := s.repo.ListActiveBatchesFEFOForUpdate(txCtx, fromBal.ID)
+		if err != nil {
+			return err
+		}
+
+		remaining := cmd.Quantity
+		fromRunning := fromBal.Quantity
+		toRunning := toBal.Quantity
+		now := time.Now().UTC()
+		var notesPtr *string
+		if trimmed := strings.TrimSpace(cmd.Notes); trimmed != "" {
+			notesPtr = &trimmed
+		}
+
+		for i := range batches {
+			if !remaining.IsPositive() {
+				break
+			}
+			srcBatch := &batches[i]
+			if !srcBatch.Quantity.IsPositive() {
+				continue
+			}
+
+			moveQty := remaining
+			if srcBatch.Quantity.LessThan(moveQty) {
+				moveQty = srcBatch.Quantity
+			}
+
+			srcBatch.Quantity = srcBatch.Quantity.Sub(moveQty)
+			srcBatch.UpdatedAt = now
+			srcBatch.UpdatedBy = actor
+			if err := s.repo.UpdateBatch(txCtx, srcBatch); err != nil {
+				return err
+			}
+
+			dstBatch, isNew, err := s.repo.FindOrCreateBatchForUpdate(
+				txCtx,
+				toBal.ID,
+				srcBatch.BatchNumber,
+				srcBatch.ExpiredDate,
+				srcBatch.HNA,
+				srcBatch.PurchasePrice,
+				actor,
+			)
+			if err != nil {
+				return err
+			}
+			if isNew || !dstBatch.Quantity.IsPositive() {
+				dstBatch.PurchasePrice = srcBatch.PurchasePrice
+				dstBatch.HNA = srcBatch.HNA
+			} else {
+				prevVal := dstBatch.Quantity.Mul(dstBatch.PurchasePrice)
+				addVal := moveQty.Mul(srcBatch.PurchasePrice)
+				dstBatch.PurchasePrice = prevVal.Add(addVal).Div(dstBatch.Quantity.Add(moveQty)).Round(4)
+			}
+			dstBatch.Quantity = dstBatch.Quantity.Add(moveQty)
+			dstBatch.IsActive = true
+			dstBatch.UpdatedAt = now
+			dstBatch.UpdatedBy = actor
+			if err := s.repo.UpdateBatch(txCtx, dstBatch); err != nil {
+				return err
+			}
+
+			fromBefore := fromRunning
+			fromRunning = fromRunning.Sub(moveQty)
+			if err := s.repo.AppendMovement(txCtx, &StockMovement{
+				ID:                uuid.NewV7().String(),
+				StockBalanceID:    fromBal.ID,
+				StockBatchID:      &srcBatch.ID,
+				MovementType:      MovementTypeTransferOut,
+				Quantity:          moveQty.Neg(),
+				BalanceBefore:     fromBefore,
+				BalanceAfter:      fromRunning,
+				UnitPurchasePrice: srcBatch.PurchasePrice,
+				ReferenceType:     ReferenceTypeTransfer,
+				ReferenceID:       refID,
+				Notes:             notesPtr,
+				CreatedAt:         now,
+				CreatedBy:         actor,
+			}); err != nil {
+				return err
+			}
+
+			toBefore := toRunning
+			toRunning = toRunning.Add(moveQty)
+			if err := s.repo.AppendMovement(txCtx, &StockMovement{
+				ID:                uuid.NewV7().String(),
+				StockBalanceID:    toBal.ID,
+				StockBatchID:      &dstBatch.ID,
+				MovementType:      MovementTypeTransferIn,
+				Quantity:          moveQty,
+				BalanceBefore:     toBefore,
+				BalanceAfter:      toRunning,
+				UnitPurchasePrice: srcBatch.PurchasePrice,
+				ReferenceType:     ReferenceTypeTransfer,
+				ReferenceID:       refID,
+				Notes:             notesPtr,
+				CreatedAt:         now,
+				CreatedBy:         actor,
+			}); err != nil {
+				return err
+			}
+
+			remaining = remaining.Sub(moveQty)
+		}
+
+		if remaining.IsPositive() {
+			return ErrInsufficientBatchStock
+		}
+
+		fromOrig := fromBal.Quantity
+		toOrig := toBal.Quantity
+
+		fromBal.Quantity = fromRunning
+		fromBal.UpdatedAt = now
+		fromBal.UpdatedBy = actor
+		if err := s.repo.UpdateBalance(txCtx, fromBal); err != nil {
+			return err
+		}
+
+		toBal.Quantity = toRunning
+		toBal.UpdatedAt = now
+		toBal.UpdatedBy = actor
+		if err := s.repo.UpdateBalance(txCtx, toBal); err != nil {
+			return err
+		}
+
+		result = &TransferStockResult{
+			FromStorageID:     cmd.FromStorageID,
+			ToStorageID:       cmd.ToStorageID,
+			ItemID:            cmd.ItemID,
+			Quantity:          cmd.Quantity,
+			FromBalanceBefore: fromOrig,
+			FromBalanceAfter:  fromBal.Quantity,
+			ToBalanceBefore:   toOrig,
+			ToBalanceAfter:    toBal.Quantity,
+		}
+
+		if key := strings.TrimSpace(cmd.IdempotencyKey); key != "" {
+			if err := s.saveIdempotency(txCtx, key, "TRANSFER", refID, result); err != nil {
+				return err
+			}
+		}
+
+		return s.writeAudit(txCtx, actor, "STOCK_TRANSFER", "STOCK_BALANCE", fromBal.ID, nil, result)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// GetAvailability mengembalikan ringkasan ketersediaan stok untuk storage dan item tertentu.
+func (s *service) GetAvailability(ctx context.Context, storageID, itemID string) (*StockAvailability, error) {
+	bal, err := s.repo.FindBalanceByStorageItem(ctx, storageID, itemID)
+	if err != nil {
+		return nil, err
+	}
+	return &StockAvailability{
+		StockBalanceID:    bal.ID,
+		StorageID:         bal.StorageID,
+		ItemID:            bal.ItemID,
+		PhysicalQuantity:  bal.Quantity,
+		ReservedQuantity:  bal.ReservedQuantity,
+		AvailableQuantity: bal.AvailableQuantity(),
+		MinStock:          bal.MinStock,
+		MaxStock:          bal.MaxStock,
+	}, nil
+}
+
+// ListLowStock mengembalikan daftar saldo stok di bawah batas minimum untuk usulan pengadaan ulang.
+func (s *service) ListLowStock(ctx context.Context, query LowStockQuery) ([]StockAvailability, int64, error) {
+	rows, total, err := s.repo.ListLowStock(ctx, query)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	out := make([]StockAvailability, len(rows))
+	for i := range rows {
+		b := &rows[i]
+		out[i] = StockAvailability{
+			StockBalanceID:    b.ID,
+			StorageID:         b.StorageID,
+			ItemID:            b.ItemID,
+			PhysicalQuantity:  b.Quantity,
+			ReservedQuantity:  b.ReservedQuantity,
+			AvailableQuantity: b.AvailableQuantity(),
+			MinStock:          b.MinStock,
+			MaxStock:          b.MaxStock,
+		}
+	}
+	return out, total, nil
+}
+
+// GetBalanceByID mengembalikan detail saldo stok beserta rincian batch aktifnya.
+func (s *service) GetBalanceByID(ctx context.Context, id string) (*BalanceDetailResponse, error) {
+	bal, err := s.repo.FindBalanceByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	res := ToBalanceDetailResponse(bal)
+	return &res, nil
+}
+
+// ListBalances mengembalikan daftar saldo stok terpaginasi.
+func (s *service) ListBalances(ctx context.Context, params ListBalanceParams) ([]BalanceResponse, int64, error) {
+	rows, total, err := s.repo.ListBalances(ctx, params)
+	if err != nil {
+		return nil, 0, err
+	}
+	res := make([]BalanceResponse, len(rows))
+	for i := range rows {
+		res[i] = ToBalanceResponse(&rows[i])
+	}
+	return res, total, nil
+}
+
+// ListMovements mengembalikan riwayat kartu stok untuk suatu saldo depo.
+func (s *service) ListMovements(ctx context.Context, balanceID string, params ListMovementParams) ([]MovementResponse, int64, error) {
+	exists, err := s.repo.ExistsBalanceByID(ctx, balanceID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !exists {
+		return nil, 0, ErrBalanceNotFound
+	}
+	rows, total, err := s.repo.ListMovements(ctx, balanceID, params)
+	if err != nil {
+		return nil, 0, err
+	}
+	res := make([]MovementResponse, len(rows))
+	for i := range rows {
+		res[i] = ToMovementResponse(&rows[i])
+	}
+	return res, total, nil
+}
+
+// UpdateThreshold memperbarui nilai min_stock dan max_stock suatu saldo depo.
+func (s *service) UpdateThreshold(ctx context.Context, balanceID string, req UpdateThresholdRequest, actor string) (*BalanceResponse, error) {
+	if req.MinStock.IsNegative() || req.MaxStock.IsNegative() {
+		return nil, ErrInvalidQuantity
+	}
+	if req.MaxStock.IsPositive() && req.MaxStock.LessThan(req.MinStock) {
+		return nil, ErrInvalidThreshold
+	}
+
+	op := normalizeActor(actor)
+	var res *BalanceResponse
+	err := s.runInTx(ctx, func(txCtx context.Context) error {
+		bal, err := s.repo.FindBalanceByIDForUpdate(txCtx, balanceID)
+		if err != nil {
+			return err
+		}
+		before := ToBalanceResponse(bal)
+		bal.MinStock = req.MinStock
+		bal.MaxStock = req.MaxStock
+		bal.UpdatedAt = time.Now().UTC()
+		bal.UpdatedBy = op
+		if err := s.repo.UpdateBalance(txCtx, bal); err != nil {
+			return err
+		}
+		after := ToBalanceResponse(bal)
+		res = &after
+		return s.writeAudit(txCtx, op, "STOCK_THRESHOLD_UPDATE", "STOCK_BALANCE", bal.ID, before, after)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func (s *service) saveIdempotency(ctx context.Context, key, op, refID string, payload any) error {
+	var rawPtr *string
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		raw := string(b)
+		rawPtr = &raw
+	}
+	return s.repo.SaveIdempotency(ctx, &InventoryIdempotencyKey{
+		IdempotencyKey:  key,
+		Operation:       op,
+		ReferenceID:     refID,
+		ResponsePayload: rawPtr,
+		CreatedAt:       time.Now().UTC(),
+	})
+}

@@ -30,20 +30,21 @@ func (s JournalStatus) IsValid() bool {
 type JournalType string
 
 const (
-	JournalTypeOpening         JournalType = "OPENING"
-	JournalTypeGeneral         JournalType = "GENERAL"
-	JournalTypeAdjustment      JournalType = "ADJUSTMENT"
-	JournalTypeClosing         JournalType = "CLOSING"
-	JournalTypeReversal        JournalType = "REVERSAL"
-	JournalTypeSystemBilling   JournalType = "SYSTEM_BILLING"
-	JournalTypeSystemCashier   JournalType = "SYSTEM_CASHIER"
-	JournalTypeSystemInventory JournalType = "SYSTEM_INVENTORY"
+	JournalTypeOpening           JournalType = "OPENING"
+	JournalTypeGeneral           JournalType = "GENERAL"
+	JournalTypeAdjustment        JournalType = "ADJUSTMENT"
+	JournalTypeClosing           JournalType = "CLOSING"
+	JournalTypeReversal          JournalType = "REVERSAL"
+	JournalTypeSystemBilling     JournalType = "SYSTEM_BILLING"
+	JournalTypeSystemCashier     JournalType = "SYSTEM_CASHIER"
+	JournalTypeSystemInventory   JournalType = "SYSTEM_INVENTORY"
+	JournalTypeSystemProcurement JournalType = "SYSTEM_PROCUREMENT"
 )
 
 func (t JournalType) IsValid() bool {
 	switch t {
 	case JournalTypeOpening, JournalTypeGeneral, JournalTypeAdjustment, JournalTypeClosing, JournalTypeReversal,
-		JournalTypeSystemBilling, JournalTypeSystemCashier, JournalTypeSystemInventory:
+		JournalTypeSystemBilling, JournalTypeSystemCashier, JournalTypeSystemInventory, JournalTypeSystemProcurement:
 		return true
 	default:
 		return false
@@ -72,27 +73,27 @@ func (p EntryPosition) IsValid() bool {
 }
 
 var (
-	ErrJournalNotFound              = errors.New("jurnal transaksi tidak ditemukan")
-	ErrJournalUnbalanced            = errors.New("total debit dan kredit jurnal harus sama persis (seimbang)")
-	ErrJournalMinimumLines          = errors.New("jurnal minimal harus memiliki 2 baris (1 Debit dan 1 Kredit)")
-	ErrJournalNotDraft              = errors.New("operasi ini hanya diizinkan pada jurnal berstatus DRAFT")
-	ErrJournalAlreadyPosted         = errors.New("jurnal sudah disahkan (POSTED)")
-	ErrJournalAlreadyReversed       = errors.New("jurnal sudah dibatalkan sebelumnya (REVERSED)")
-	ErrCannotReverseUnpostedJournal = errors.New("hanya jurnal yang sudah berstatus POSTED yang dapat di-reverse")
-	ErrInvalidEntryPosition         = errors.New("posisi baris jurnal harus DEBIT atau CREDIT")
-	ErrInvalidAmount                = errors.New("nominal baris jurnal harus lebih besar dari 0")
-	ErrReversalReasonRequired       = errors.New("alasan pembatalan (reversal reason) wajib diisi")
-	ErrAccountNotPostable           = errors.New("satu atau lebih akun yang dipilih tidak memenuhi syarat penjurnalan (harus aktif dan postable)")
-	ErrTrialBalanceCorrupted               = errors.New("transaksi dibatalkan: ketidakseimbangan terdeteksi pada neraca saldo sistem")
-	ErrBackdateReferenceRequired           = errors.New("nomor referensi dokumen (reference_number) wajib diisi untuk transaksi backdate")
-	ErrInvalidEntryType                    = errors.New("tipe jurnal tidak valid")
-	ErrManualEntryTypeNotAllowed           = errors.New("tipe jurnal sistem atau reversal tidak boleh dibuat secara manual")
-	ErrInvalidAmountPrecision              = errors.New("nominal baris jurnal maksimal memiliki 2 angka di belakang koma")
-	ErrCannotReverseReversalJournal        = errors.New("jurnal pembalik (REVERSAL) tidak dapat di-reverse kembali")
-	ErrInvalidReversalDate                 = errors.New("tanggal reversal tidak boleh lebih awal dari tanggal jurnal asal")
-	ErrFutureDateNotAllowed                = errors.New("tanggal transaksi tidak boleh melampaui tanggal hari ini")
+	ErrJournalNotFound                       = errors.New("jurnal transaksi tidak ditemukan")
+	ErrJournalUnbalanced                     = errors.New("total debit dan kredit jurnal harus sama persis (seimbang)")
+	ErrJournalMinimumLines                   = errors.New("jurnal minimal harus memiliki 2 baris (1 Debit dan 1 Kredit)")
+	ErrJournalNotDraft                       = errors.New("operasi ini hanya diizinkan pada jurnal berstatus DRAFT")
+	ErrJournalAlreadyPosted                  = errors.New("jurnal sudah disahkan (POSTED)")
+	ErrJournalAlreadyReversed                = errors.New("jurnal sudah dibatalkan sebelumnya (REVERSED)")
+	ErrCannotReverseUnpostedJournal          = errors.New("hanya jurnal yang sudah berstatus POSTED yang dapat di-reverse")
+	ErrInvalidEntryPosition                  = errors.New("posisi baris jurnal harus DEBIT atau CREDIT")
+	ErrInvalidAmount                         = errors.New("nominal baris jurnal harus lebih besar dari 0")
+	ErrReversalReasonRequired                = errors.New("alasan pembatalan (reversal reason) wajib diisi")
+	ErrAccountNotPostable                    = errors.New("satu atau lebih akun yang dipilih tidak memenuhi syarat penjurnalan (harus aktif dan postable)")
+	ErrTrialBalanceCorrupted                 = errors.New("transaksi dibatalkan: ketidakseimbangan terdeteksi pada neraca saldo sistem")
+	ErrBackdateReferenceRequired             = errors.New("nomor referensi dokumen (reference_number) wajib diisi untuk transaksi backdate")
+	ErrInvalidEntryType                      = errors.New("tipe jurnal tidak valid")
+	ErrManualEntryTypeNotAllowed             = errors.New("tipe jurnal sistem atau reversal tidak boleh dibuat secara manual")
+	ErrInvalidAmountPrecision                = errors.New("nominal baris jurnal maksimal memiliki 2 angka di belakang koma")
+	ErrCannotReverseReversalJournal          = errors.New("jurnal pembalik (REVERSAL) tidak dapat di-reverse kembali")
+	ErrInvalidReversalDate                   = errors.New("tanggal reversal tidak boleh lebih awal dari tanggal jurnal asal")
+	ErrFutureDateNotAllowed                  = errors.New("tanggal transaksi tidak boleh melampaui tanggal hari ini")
 	ErrControlAccountManualPostingNotAllowed = errors.New("akun kontrol sub-ledger tidak dapat dijurnal secara manual")
-	ErrMakerCheckerViolation               = errors.New("pembuat jurnal tidak dapat mengesahkan jurnalnya sendiri (prinsip maker-checker)")
+	ErrMakerCheckerViolation                 = errors.New("pembuat jurnal tidak dapat mengesahkan jurnalnya sendiri (prinsip maker-checker)")
 )
 
 // JournalEntry merepresentasikan header lembar voucher transaksi jurnal.

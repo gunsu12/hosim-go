@@ -113,6 +113,54 @@ var DefaultPermissions = []Permission{
 	{Code: "role:create", Name: "Tambah Peran", Module: "Manajemen Pengguna"},
 	{Code: "role:update", Name: "Ubah Peran", Module: "Manajemen Pengguna"},
 	{Code: "role:delete", Name: "Hapus Peran", Module: "Manajemen Pengguna"},
+
+	// Inventory / Logistik Stok
+	{Code: "storage:read", Name: "Lihat Daftar Gudang & Depo", Module: "Inventory"},
+	{Code: "inventory:read", Name: "Lihat Saldo & Kartu Stok", Module: "Inventory"},
+	{Code: "inventory:manage", Name: "Kelola Threshold & Mutasi Stok", Module: "Inventory"},
+
+	// Procurement - Supplier / PBF
+	{Code: "procurement:supplier:read", Name: "Lihat Master Pemasok/PBF", Module: "Pengadaan"},
+	{Code: "procurement:supplier:create", Name: "Tambah Pemasok/PBF", Module: "Pengadaan"},
+	{Code: "procurement:supplier:update", Name: "Ubah Pemasok/PBF", Module: "Pengadaan"},
+	{Code: "procurement:supplier:delete", Name: "Hapus Pemasok/PBF", Module: "Pengadaan"},
+
+	// Procurement - Purchase Requisition (PR)
+	{Code: "procurement:requisition:read", Name: "Lihat Usulan Pengadaan (PR)", Module: "Pengadaan"},
+	{Code: "procurement:requisition:create", Name: "Buat Usulan Pengadaan (PR)", Module: "Pengadaan"},
+	{Code: "procurement:requisition:update", Name: "Ubah Draf PR", Module: "Pengadaan"},
+	{Code: "procurement:requisition:submit", Name: "Ajukan Usulan Pengadaan (PR)", Module: "Pengadaan"},
+	{Code: "procurement:requisition:approve", Name: "Setujui/Tolak Usulan Pengadaan (PR)", Module: "Pengadaan"},
+	{Code: "procurement:requisition:cancel", Name: "Batalkan Usulan Pengadaan (PR)", Module: "Pengadaan"},
+
+	// Procurement - Purchase Order (PO / Surat Pesanan)
+	{Code: "procurement:po:read", Name: "Lihat Purchase Order (PO)", Module: "Pengadaan"},
+	{Code: "procurement:po:create", Name: "Buat Purchase Order (PO)", Module: "Pengadaan"},
+	{Code: "procurement:po:update", Name: "Ubah Draf Purchase Order (PO)", Module: "Pengadaan"},
+	{Code: "procurement:po:submit", Name: "Ajukan Purchase Order (PO)", Module: "Pengadaan"},
+	{Code: "procurement:po:approve", Name: "Setujui Purchase Order (PO)", Module: "Pengadaan"},
+	{Code: "procurement:po:issue", Name: "Terbitkan PO ke Pemasok", Module: "Pengadaan"},
+	{Code: "procurement:po:close", Name: "Tutup Sisa Purchase Order (PO)", Module: "Pengadaan"},
+	{Code: "procurement:po:cancel", Name: "Batalkan Purchase Order (PO)", Module: "Pengadaan"},
+
+	// Procurement - Goods Receipt Note (GRN)
+	{Code: "procurement:receipt:read", Name: "Lihat Penerimaan Barang (GRN)", Module: "Pengadaan"},
+	{Code: "procurement:receipt:create", Name: "Buat Draf Penerimaan Barang (GRN)", Module: "Pengadaan"},
+	{Code: "procurement:receipt:post", Name: "Sahkan Penerimaan Barang (GRN)", Module: "Pengadaan"},
+	{Code: "procurement:receipt:cancel", Name: "Batalkan Draf Penerimaan Barang (GRN)", Module: "Pengadaan"},
+
+	// Procurement - Purchase Return
+	{Code: "procurement:return:read", Name: "Lihat Retur Pembelian", Module: "Pengadaan"},
+	{Code: "procurement:return:create", Name: "Buat Draf Retur Pembelian", Module: "Pengadaan"},
+	{Code: "procurement:return:post", Name: "Sahkan Retur Pembelian", Module: "Pengadaan"},
+	{Code: "procurement:return:cancel", Name: "Batalkan Draf Retur Pembelian", Module: "Pengadaan"},
+
+	// Procurement - Purchase Invoice (3-Way Matching & AP)
+	{Code: "procurement:invoice:read", Name: "Lihat Faktur Pembelian", Module: "Pengadaan"},
+	{Code: "procurement:invoice:create", Name: "Buat Draf Faktur Pembelian", Module: "Pengadaan"},
+	{Code: "procurement:invoice:match", Name: "Verifikasi 3-Way Matching Faktur", Module: "Pengadaan"},
+	{Code: "procurement:invoice:post", Name: "Sahkan Faktur & Akui Hutang PBF", Module: "Pengadaan"},
+	{Code: "procurement:invoice:void", Name: "Batalkan Faktur Pembelian", Module: "Pengadaan"},
 }
 
 // SeedRBAC menginisialisasi tabel permissions, roles, mapping role_permissions, dan default admin
@@ -160,7 +208,7 @@ func SeedRBAC(db *gorm.DB) error {
 				Description: "Pelayanan medis, rekam medis, dan pendaftaran",
 			},
 			PermCodes: []string{
-				"department:read", "room:read", "service_unit:read", "customer:read", "referal:read", "tariff_class:read",
+				"department:read", "room:read", "service_unit:read", "storage:read", "customer:read", "referal:read", "tariff_class:read",
 				"practitioner:read", "patient:read", "patient:create", "patient:update",
 				"outpatient:view", "appointment:view",
 			},
@@ -172,7 +220,7 @@ func SeedRBAC(db *gorm.DB) error {
 				Description: "Petugas keperawatan dan pendaftaran rawat jalan",
 			},
 			PermCodes: []string{
-				"department:read", "room:read", "service_unit:read", "customer:read", "referal:read", "tariff_class:read",
+				"department:read", "room:read", "service_unit:read", "storage:read", "customer:read", "referal:read", "tariff_class:read",
 				"patient:read", "patient:create", "patient:update",
 				"outpatient:view", "outpatient:register", "appointment:view",
 			},
@@ -184,7 +232,7 @@ func SeedRBAC(db *gorm.DB) error {
 				Description: "Melihat data master umum",
 			},
 			PermCodes: []string{
-				"department:read", "room:read", "service_unit:read", "customer:read", "referal:read", "tariff_class:read",
+				"department:read", "room:read", "service_unit:read", "storage:read", "customer:read", "referal:read", "tariff_class:read",
 				"practitioner:read", "patient:read",
 			},
 		},
@@ -213,8 +261,8 @@ func SeedRBAC(db *gorm.DB) error {
 			}
 		}
 
-		// Asosiasikan permissions ke role
-		if err := db.Model(&existingRole).Association("Permissions").Replace(assignedPerms); err != nil {
+		// Tambahkan permission default secara aditif tanpa menimpa izin kustom yang telah diberikan admin.
+		if err := db.Model(&existingRole).Association("Permissions").Append(assignedPerms); err != nil {
 			return err
 		}
 	}

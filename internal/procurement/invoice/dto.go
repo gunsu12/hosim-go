@@ -1,0 +1,151 @@
+package invoice
+
+import (
+	"time"
+
+	"hosim-go/internal/procurement"
+
+	"github.com/shopspring/decimal"
+)
+
+// ListParams memuat kriteria filter dan paginasi Purchase Invoice.
+type ListParams struct {
+	Search        string
+	SupplierID    string
+	Status        *InvoiceStatus
+	PaymentStatus *procurement.PayablePaymentStatus
+	Page          int
+	Limit         int
+}
+
+// InvoiceItemRequest adalah input satu baris item faktur pembelian.
+type InvoiceItemRequest struct {
+	GRNItemID      string          `json:"grn_item_id" binding:"required"`
+	InvoicedQty    decimal.Decimal `json:"invoiced_qty" binding:"required"`
+	UnitPrice      decimal.Decimal `json:"unit_price" binding:"required"`
+	DiscountAmount decimal.Decimal `json:"discount_amount"`
+	TaxAmount      decimal.Decimal `json:"tax_amount"`
+}
+
+// CreateInvoiceRequest adalah payload HTTP untuk membuat draf faktur PBF.
+type CreateInvoiceRequest struct {
+	VendorInvoiceNumber string               `json:"vendor_invoice_number" binding:"required"`
+	TaxInvoiceNumber    *string              `json:"tax_invoice_number"`
+	SupplierID          string               `json:"supplier_id" binding:"required"`
+	InvoiceDate         string               `json:"invoice_date" binding:"required"`
+	DueDate             *string              `json:"due_date"`
+	GRIRCOACode         string               `json:"gr_ir_coa_code"`
+	Notes               *string              `json:"notes"`
+	Items               []InvoiceItemRequest `json:"items" binding:"required,min=1,max=200"`
+}
+
+// PostInvoiceRequest adalah payload HTTP untuk memposting faktur dan mengakui hutang PBF.
+type PostInvoiceRequest struct {
+	IdempotencyKey string `json:"idempotency_key" binding:"required"`
+}
+
+// VoidInvoiceRequest adalah payload HTTP untuk membatalkan faktur pembelian.
+type VoidInvoiceRequest struct {
+	Reason string `json:"reason" binding:"required"`
+}
+
+// InvoiceItemResponse adalah kontrak JSON satu baris item faktur pembelian.
+type InvoiceItemResponse struct {
+	ID               string          `json:"id"`
+	POItemID         string          `json:"po_item_id"`
+	GRNItemID        string          `json:"grn_item_id"`
+	ItemID           string          `json:"item_id"`
+	InvoicedQty      decimal.Decimal `json:"invoiced_qty"`
+	UnitPrice        decimal.Decimal `json:"unit_price"`
+	DiscountAmount   decimal.Decimal `json:"discount_amount"`
+	TaxAmount        decimal.Decimal `json:"tax_amount"`
+	LineTotal        decimal.Decimal `json:"line_total"`
+	GRNMatchedAmount decimal.Decimal `json:"grn_matched_amount"`
+	VarianceAmount   decimal.Decimal `json:"variance_amount"`
+}
+
+// InvoiceResponse adalah kontrak JSON dokumen faktur pembelian.
+type InvoiceResponse struct {
+	ID                  string                           `json:"id"`
+	InvoiceNumber       string                           `json:"invoice_number"`
+	VendorInvoiceNumber string                           `json:"vendor_invoice_number"`
+	TaxInvoiceNumber    *string                          `json:"tax_invoice_number,omitempty"`
+	SupplierID          string                           `json:"supplier_id"`
+	InvoiceDate         string                           `json:"invoice_date"`
+	DueDate             string                           `json:"due_date"`
+	PayableCOACode      string                           `json:"payable_coa_code"`
+	GRIRCOACode         string                           `json:"gr_ir_coa_code"`
+	Subtotal            decimal.Decimal                  `json:"subtotal"`
+	DiscountAmount      decimal.Decimal                  `json:"discount_amount"`
+	TaxAmount           decimal.Decimal                  `json:"tax_amount"`
+	TotalAmount         decimal.Decimal                  `json:"total_amount"`
+	PaidAmount          decimal.Decimal                  `json:"paid_amount"`
+	RemainingAmount     decimal.Decimal                  `json:"remaining_amount"`
+	Status              InvoiceStatus                    `json:"status"`
+	PaymentStatus       procurement.PayablePaymentStatus `json:"payment_status"`
+	JournalEntryID      *string                          `json:"journal_entry_id,omitempty"`
+	MatchedAt           *time.Time                       `json:"matched_at,omitempty"`
+	MatchedBy           *string                          `json:"matched_by,omitempty"`
+	PostedAt            *time.Time                       `json:"posted_at,omitempty"`
+	PostedBy            *string                          `json:"posted_by,omitempty"`
+	VoidedAt            *time.Time                       `json:"voided_at,omitempty"`
+	VoidedBy            *string                          `json:"voided_by,omitempty"`
+	VoidReason          *string                          `json:"void_reason,omitempty"`
+	Notes               *string                          `json:"notes,omitempty"`
+	Items               []InvoiceItemResponse            `json:"items,omitempty"`
+	CreatedAt           time.Time                        `json:"created_at"`
+	CreatedBy           string                           `json:"created_by"`
+}
+
+// ToInvoiceResponse memetakan PurchaseInvoice menjadi InvoiceResponse.
+func ToInvoiceResponse(p *PurchaseInvoice) InvoiceResponse {
+	items := make([]InvoiceItemResponse, len(p.Items))
+	for i := range p.Items {
+		it := &p.Items[i]
+		items[i] = InvoiceItemResponse{
+			ID:               it.ID,
+			POItemID:         it.POItemID,
+			GRNItemID:        it.GRNItemID,
+			ItemID:           it.ItemID,
+			InvoicedQty:      it.InvoicedQty,
+			UnitPrice:        it.UnitPrice,
+			DiscountAmount:   it.DiscountAmount,
+			TaxAmount:        it.TaxAmount,
+			LineTotal:        it.LineTotal,
+			GRNMatchedAmount: it.GRNMatchedAmount,
+			VarianceAmount:   it.VarianceAmount,
+		}
+	}
+
+	return InvoiceResponse{
+		ID:                  p.ID,
+		InvoiceNumber:       p.InvoiceNumber,
+		VendorInvoiceNumber: p.VendorInvoiceNumber,
+		TaxInvoiceNumber:    p.TaxInvoiceNumber,
+		SupplierID:          p.SupplierID,
+		InvoiceDate:         p.InvoiceDate.Format("2006-01-02"),
+		DueDate:             p.DueDate.Format("2006-01-02"),
+		PayableCOACode:      p.PayableCOACode,
+		GRIRCOACode:         p.GRIRCOACode,
+		Subtotal:            p.Subtotal,
+		DiscountAmount:      p.DiscountAmount,
+		TaxAmount:           p.TaxAmount,
+		TotalAmount:         p.TotalAmount,
+		PaidAmount:          p.PaidAmount,
+		RemainingAmount:     p.RemainingAmount(),
+		Status:              p.Status,
+		PaymentStatus:       p.PaymentStatus,
+		JournalEntryID:      p.JournalEntryID,
+		MatchedAt:           p.MatchedAt,
+		MatchedBy:           p.MatchedBy,
+		PostedAt:            p.PostedAt,
+		PostedBy:            p.PostedBy,
+		VoidedAt:            p.VoidedAt,
+		VoidedBy:            p.VoidedBy,
+		VoidReason:          p.VoidReason,
+		Notes:               p.Notes,
+		Items:               items,
+		CreatedAt:           p.CreatedAt,
+		CreatedBy:           p.CreatedBy,
+	}
+}

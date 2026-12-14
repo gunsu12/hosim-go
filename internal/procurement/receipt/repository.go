@@ -1,0 +1,292 @@
+package receipt
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"hosim-go/internal/database"
+	"hosim-go/internal/procurement"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// Repository adalah port persistence untuk Goods Receipt dan Purchase Return.
+type Repository interface {
+	NextGRNNumber(ctx context.Context, date time.Time) (string, error)
+	CreateGRN(ctx context.Context, grn *GoodsReceipt) error
+	FindGRNByID(ctx context.Context, id string) (*GoodsReceipt, error)
+	FindGRNByIDForUpdate(ctx context.Context, id string) (*GoodsReceipt, error)
+	FindGRNByIdempotencyKey(ctx context.Context, key string) (*GoodsReceipt, error)
+	ListGRNs(ctx context.Context, params ListParams) ([]GoodsReceipt, int64, error)
+	UpdateGRNPosted(ctx context.Context, grn *GoodsReceipt) error
+	UpdateGRNStatus(ctx context.Context, grn *GoodsReceipt) error
+	FindGRNItemByID(ctx context.Context, id string) (*GoodsReceiptItem, error)
+	FindGRNItemByIDForUpdate(ctx context.Context, id string) (*GoodsReceiptItem, error)
+	UpdateGRNItemInvoicedQty(ctx context.Context, item *GoodsReceiptItem) error
+
+	NextReturnNumber(ctx context.Context, date time.Time) (string, error)
+	CreateReturn(ctx context.Context, ret *PurchaseReturn) error
+	FindReturnByID(ctx context.Context, id string) (*PurchaseReturn, error)
+	FindReturnByIDForUpdate(ctx context.Context, id string) (*PurchaseReturn, error)
+	FindReturnByIdempotencyKey(ctx context.Context, key string) (*PurchaseReturn, error)
+	ListReturns(ctx context.Context, params ListParams) ([]PurchaseReturn, int64, error)
+	UpdateReturnPosted(ctx context.Context, ret *PurchaseReturn) error
+	UpdateReturnStatus(ctx context.Context, ret *PurchaseReturn) error
+}
+
+type gormRepository struct {
+	db *gorm.DB
+}
+
+// NewRepository membuat instance Repository receipt berbasis GORM.
+func NewRepository(db *gorm.DB) Repository {
+	return &gormRepository{db: db}
+}
+
+func (r *gormRepository) conn(ctx context.Context) *gorm.DB {
+	return database.DBFromContextOr(ctx, r.db)
+}
+
+func (r *gormRepository) NextGRNNumber(ctx context.Context, date time.Time) (string, error) {
+	return procurement.NextDocumentNumber(ctx, r.db, "GRN", date)
+}
+
+func (r *gormRepository) CreateGRN(ctx context.Context, grn *GoodsReceipt) error {
+	return r.conn(ctx).Create(grn).Error
+}
+
+func (r *gormRepository) FindGRNByID(ctx context.Context, id string) (*GoodsReceipt, error) {
+	var grn GoodsReceipt
+	err := r.conn(ctx).Preload("Items").First(&grn, "id = ?", id).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrGRNNotFound
+		}
+		return nil, err
+	}
+	return &grn, nil
+}
+
+func (r *gormRepository) FindGRNByIDForUpdate(ctx context.Context, id string) (*GoodsReceipt, error) {
+	var grn GoodsReceipt
+	err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&grn, "id = ?", id).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrGRNNotFound
+		}
+		return nil, err
+	}
+	var items []GoodsReceiptItem
+	if err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("goods_receipt_id = ?", id).Find(&items).Error; err != nil {
+		return nil, err
+	}
+	grn.Items = items
+	return &grn, nil
+}
+
+func (r *gormRepository) FindGRNByIdempotencyKey(ctx context.Context, key string) (*GoodsReceipt, error) {
+	var grn GoodsReceipt
+	err := r.conn(ctx).Preload("Items").Where("idempotency_key = ?", key).First(&grn).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrGRNNotFound
+		}
+		return nil, err
+	}
+	return &grn, nil
+}
+
+func (r *gormRepository) ListGRNs(ctx context.Context, params ListParams) ([]GoodsReceipt, int64, error) {
+	page, limit := normPage(params.Page, params.Limit)
+	q := r.conn(ctx).Model(&GoodsReceipt{})
+	if s := strings.TrimSpace(params.Search); s != "" {
+		like := "%" + s + "%"
+		q = q.Where("grn_number ILIKE ? OR delivery_note_number ILIKE ?", like, like)
+	}
+	if params.SupplierID != "" {
+		q = q.Where("supplier_id = ?", params.SupplierID)
+	}
+	if params.Status != nil && params.Status.IsValid() {
+		q = q.Where("status = ?", *params.Status)
+	}
+
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var rows []GoodsReceipt
+	if err := q.Order("created_at DESC").Offset((page - 1) * limit).Limit(limit).Find(&rows).Error; err != nil {
+		return nil, 0, err
+	}
+	return rows, total, nil
+}
+
+func (r *gormRepository) UpdateGRNPosted(ctx context.Context, grn *GoodsReceipt) error {
+	tx := r.conn(ctx)
+	for i := range grn.Items {
+		it := &grn.Items[i]
+		if err := tx.Model(&GoodsReceiptItem{}).
+			Where("id = ?", it.ID).
+			Select("stock_batch_id", "stock_movement_id").
+			Updates(it).Error; err != nil {
+			return err
+		}
+	}
+	return tx.Model(&GoodsReceipt{}).
+		Where("id = ?", grn.ID).
+		Select("status", "idempotency_key", "journal_entry_id", "posted_at", "posted_by", "updated_at", "updated_by").
+		Updates(grn).Error
+}
+
+func (r *gormRepository) UpdateGRNStatus(ctx context.Context, grn *GoodsReceipt) error {
+	return r.conn(ctx).
+		Model(&GoodsReceipt{}).
+		Where("id = ?", grn.ID).
+		Select("status", "cancelled_at", "cancelled_by", "cancel_reason", "updated_at", "updated_by").
+		Updates(grn).Error
+}
+
+func (r *gormRepository) FindGRNItemByID(ctx context.Context, id string) (*GoodsReceiptItem, error) {
+	var item GoodsReceiptItem
+	err := r.conn(ctx).First(&item, "id = ?", id).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrGRNItemNotFound
+		}
+		return nil, err
+	}
+	return &item, nil
+}
+
+func (r *gormRepository) FindGRNItemByIDForUpdate(ctx context.Context, id string) (*GoodsReceiptItem, error) {
+	var item GoodsReceiptItem
+	err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&item, "id = ?", id).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrGRNItemNotFound
+		}
+		return nil, err
+	}
+	return &item, nil
+}
+
+func (r *gormRepository) UpdateGRNItemInvoicedQty(ctx context.Context, item *GoodsReceiptItem) error {
+	return r.conn(ctx).
+		Model(&GoodsReceiptItem{}).
+		Where("id = ?", item.ID).
+		Update("invoiced_qty", item.InvoicedQty).Error
+}
+
+func (r *gormRepository) NextReturnNumber(ctx context.Context, date time.Time) (string, error) {
+	return procurement.NextDocumentNumber(ctx, r.db, "RET", date)
+}
+
+func (r *gormRepository) CreateReturn(ctx context.Context, ret *PurchaseReturn) error {
+	return r.conn(ctx).Create(ret).Error
+}
+
+func (r *gormRepository) FindReturnByID(ctx context.Context, id string) (*PurchaseReturn, error) {
+	var ret PurchaseReturn
+	err := r.conn(ctx).Preload("Items").First(&ret, "id = ?", id).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrReturnNotFound
+		}
+		return nil, err
+	}
+	return &ret, nil
+}
+
+func (r *gormRepository) FindReturnByIDForUpdate(ctx context.Context, id string) (*PurchaseReturn, error) {
+	var ret PurchaseReturn
+	err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&ret, "id = ?", id).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrReturnNotFound
+		}
+		return nil, err
+	}
+	var items []PurchaseReturnItem
+	if err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("purchase_return_id = ?", id).Find(&items).Error; err != nil {
+		return nil, err
+	}
+	ret.Items = items
+	return &ret, nil
+}
+
+func (r *gormRepository) FindReturnByIdempotencyKey(ctx context.Context, key string) (*PurchaseReturn, error) {
+	var ret PurchaseReturn
+	err := r.conn(ctx).Preload("Items").Where("idempotency_key = ?", key).First(&ret).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrReturnNotFound
+		}
+		return nil, err
+	}
+	return &ret, nil
+}
+
+func (r *gormRepository) ListReturns(ctx context.Context, params ListParams) ([]PurchaseReturn, int64, error) {
+	page, limit := normPage(params.Page, params.Limit)
+	q := r.conn(ctx).Model(&PurchaseReturn{})
+	if s := strings.TrimSpace(params.Search); s != "" {
+		q = q.Where("return_number ILIKE ?", "%"+s+"%")
+	}
+	if params.SupplierID != "" {
+		q = q.Where("supplier_id = ?", params.SupplierID)
+	}
+	if params.Status != nil && params.Status.IsValid() {
+		q = q.Where("status = ?", *params.Status)
+	}
+
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var rows []PurchaseReturn
+	if err := q.Order("created_at DESC").Offset((page - 1) * limit).Limit(limit).Find(&rows).Error; err != nil {
+		return nil, 0, err
+	}
+	return rows, total, nil
+}
+
+func (r *gormRepository) UpdateReturnPosted(ctx context.Context, ret *PurchaseReturn) error {
+	tx := r.conn(ctx)
+	for i := range ret.Items {
+		it := &ret.Items[i]
+		if err := tx.Model(&PurchaseReturnItem{}).
+			Where("id = ?", it.ID).
+			Select("unit_hpp_snapshot", "line_total", "stock_batch_id", "stock_movement_id").
+			Updates(it).Error; err != nil {
+			return err
+		}
+	}
+	return tx.Model(&PurchaseReturn{}).
+		Where("id = ?", ret.ID).
+		Select("status", "total_amount", "idempotency_key", "journal_entry_id", "posted_at", "posted_by", "updated_at", "updated_by").
+		Updates(ret).Error
+}
+
+func (r *gormRepository) UpdateReturnStatus(ctx context.Context, ret *PurchaseReturn) error {
+	return r.conn(ctx).
+		Model(&PurchaseReturn{}).
+		Where("id = ?", ret.ID).
+		Select("status", "cancelled_at", "cancelled_by", "cancel_reason", "updated_at", "updated_by").
+		Updates(ret).Error
+}
+
+func normPage(page, limit int) (int, int) {
+	if page <= 0 {
+		page = 1
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	return page, limit
+}

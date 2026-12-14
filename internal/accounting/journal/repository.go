@@ -362,6 +362,8 @@ func (r *repository) GenerateNextEntryNumber(ctx context.Context, entryType Jour
 		prefix = "CSH"
 	case JournalTypeSystemInventory:
 		prefix = "INV"
+	case JournalTypeSystemProcurement:
+		prefix = "PRC"
 	default:
 		prefix = "JV"
 	}

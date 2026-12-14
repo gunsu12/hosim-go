@@ -26,13 +26,21 @@ import (
 	"hosim-go/internal/finance/priceschema"
 	"hosim-go/internal/finance/tariffclass"
 	"hosim-go/internal/finance/tariffcomponent"
+	"hosim-go/internal/inventory"
 	"hosim-go/internal/middleware"
 	"hosim-go/internal/organization/department"
 	"hosim-go/internal/organization/referal"
 	"hosim-go/internal/organization/room"
 	"hosim-go/internal/organization/serviceunit"
+	"hosim-go/internal/organization/storage"
 	"hosim-go/internal/patient"
 	"hosim-go/internal/practitioner"
+	"hosim-go/internal/procurement"
+	"hosim-go/internal/procurement/invoice"
+	"hosim-go/internal/procurement/purchaseorder"
+	"hosim-go/internal/procurement/receipt"
+	"hosim-go/internal/procurement/requisition"
+	"hosim-go/internal/procurement/supplier"
 	"hosim-go/migrations"
 	"hosim-go/pkg/response"
 	"hosim-go/web"
@@ -106,6 +114,8 @@ func main() {
 	serviceUnitRepo := serviceunit.NewRepository(db)
 	serviceUnitService := serviceunit.NewService(serviceUnitRepo)
 	serviceUnitHandler := serviceunit.NewHandler(serviceUnitService)
+
+	storageHandler := storage.NewHandler(db)
 
 	// Master Ruangan / Room
 	roomRepo := room.NewRepository(db)
@@ -256,6 +266,88 @@ func main() {
 		simulateTariffUC,
 	)
 
+	// Logistik & Kartu Stok (Inventory)
+	inventoryRepo := inventory.NewRepository(db)
+	inventoryService := inventory.NewService(
+		inventoryRepo,
+		inventory.WithTransactionManager(txManager),
+		inventory.WithAuditWriter(auditWriter),
+	)
+	inventoryHandler := inventory.NewHandler(inventoryService)
+
+	// Pengadaan Rumah Sakit (Procurement: Supplier, PR, PO, GRN & Return, Invoice)
+	procInventoryAdapter := procurement.NewInventoryAdapter(inventoryService, inventoryService)
+	procCatalogAdapter := procurement.NewCatalogItemAdapter(getItemUC, itemProductLineService)
+	procStorageAdapter := procurement.NewStorageGormAdapter(db)
+	procDepartmentAdapter := procurement.NewDepartmentAdapter(departmentService)
+	procAccountVerifier := procurement.NewAccountVerifierAdapter(accountService)
+	procJournalAdapter := procurement.NewAccountingJournalAdapter(journalService)
+
+	poRepo := purchaseorder.NewRepository(db)
+
+	supplierRepo := supplier.NewRepository(db)
+	supplierService := supplier.NewService(
+		supplierRepo,
+		procAccountVerifier,
+		supplier.WithTransactionManager(txManager),
+		supplier.WithAuditWriter(auditWriter),
+		supplier.WithActivePOChecker(poRepo),
+	)
+	supplierHandler := supplier.NewHandler(supplierService)
+
+	requisitionRepo := requisition.NewRepository(db)
+	requisitionService := requisition.NewService(
+		requisitionRepo,
+		procCatalogAdapter,
+		procStorageAdapter,
+		procDepartmentAdapter,
+		procInventoryAdapter,
+		requisition.WithTransactionManager(txManager),
+		requisition.WithAuditWriter(auditWriter),
+		requisition.WithMakerChecker(cfg.AccountingEnforceMakerChecker),
+	)
+	requisitionHandler := requisition.NewHandler(requisitionService)
+
+	poService := purchaseorder.NewService(
+		poRepo,
+		supplierService,
+		requisitionService,
+		procCatalogAdapter,
+		procStorageAdapter,
+		purchaseorder.WithTransactionManager(txManager),
+		purchaseorder.WithAuditWriter(auditWriter),
+		purchaseorder.WithMakerChecker(cfg.AccountingEnforceMakerChecker),
+	)
+	poHandler := purchaseorder.NewHandler(poService)
+
+	receiptRepo := receipt.NewRepository(db)
+	receiptService := receipt.NewService(
+		receiptRepo,
+		poService,
+		supplierService,
+		procCatalogAdapter,
+		procStorageAdapter,
+		procInventoryAdapter,
+		procJournalAdapter,
+		procAccountVerifier,
+		receipt.WithTransactionManager(txManager),
+		receipt.WithAuditWriter(auditWriter),
+	)
+	receiptHandler := receipt.NewHandler(receiptService)
+
+	invoiceRepo := invoice.NewRepository(db)
+	invoiceService := invoice.NewService(
+		invoiceRepo,
+		supplierService,
+		receiptService,
+		procCatalogAdapter,
+		procJournalAdapter,
+		procAccountVerifier,
+		invoice.WithTransactionManager(txManager),
+		invoice.WithAuditWriter(auditWriter),
+	)
+	invoiceHandler := invoice.NewHandler(invoiceService)
+
 	// 5. Inisialisasi Router Gin
 	r := gin.New()
 	r.Use(gin.Logger())
@@ -309,6 +401,7 @@ func main() {
 			customerHandler.RegisterRoutes(protected)
 			referalHandler.RegisterRoutes(protected)
 			serviceUnitHandler.RegisterRoutes(protected)
+			storageHandler.RegisterRoutes(protected)
 			roomHandler.RegisterRoutes(protected)
 			tariffClassHandler.RegisterRoutes(protected)
 			tariffComponentHandler.RegisterRoutes(protected)
@@ -324,6 +417,12 @@ func main() {
 			ledgerHandler.RegisterRoutes(protected)
 			reportHandler.RegisterRoutes(protected)
 			priceSchemaHandler.RegisterRoutes(protected)
+			inventoryHandler.RegisterRoutes(protected)
+			supplierHandler.RegisterRoutes(protected)
+			requisitionHandler.RegisterRoutes(protected)
+			poHandler.RegisterRoutes(protected)
+			receiptHandler.RegisterRoutes(protected)
+			invoiceHandler.RegisterRoutes(protected)
 		}
 	}
 

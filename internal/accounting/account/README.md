@@ -76,7 +76,7 @@ Secara bawaan (*default*), sistem memetakan posisi saldo normal berdasarkan tipe
 
 ## 3. Struktur Pohon Standar Bawaan (*Standard Seeder*)
 
-Sistem menyertakan data awal (*seeder*) bagan akun rumah sakit lengkap pada [seeder.go](seeder.go):
+Sistem menyertakan data awal (*seeder*) bagan akun rumah sakit lengkap pada [seeder.go](seeder.go). Saat dijalankan ulang, seeder bersifat idempoten dan turut memperbaiki flag `is_control_account` serta `is_postable` (bila akun belum memiliki anak aktif, misal akun `2119` GR-IR) pada akun bawaan yang sudah ada.
 
 ```text
 ├── 1000 - ASET (Level 1, Non-Postable)
@@ -94,6 +94,7 @@ Sistem menyertakan data awal (*seeder*) bagan akun rumah sakit lengkap pada [see
 ├── 2000 - KEWAJIBAN (Level 1, Non-Postable)
 │   ├── 2100 - Kewajiban Jangka Pendek (Level 2, Non-Postable)
 │   │   ├── 2110 - Hutang Usaha Farmasi/PBF (Level 3, Postable)
+│   │   ├── 2119 - Hutang Penerimaan Barang Belum Difaktur / GR-IR (Level 3, Postable)
 │   │   └── 2120 - Hutang Jasa Medis & Honor Dokter (Level 3, Postable)
 ├── 3000 - EKUITAS (Level 1, Non-Postable)
 ├── 4000 - PENDAPATAN (Level 1, Non-Postable)

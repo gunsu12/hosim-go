@@ -25,9 +25,13 @@ func NewTransactionManager(db *gorm.DB) TransactionManager {
 }
 
 // WithTx mengeksekusi fungsi fn dalam transaksi database atomik.
+// Jika context sudah memiliki transaksi aktif, transaksi tersebut dipakai ulang (nested tx propagation).
 // Jika fn mengembalikan error, transaksi di-rollback secara otomatis.
 // Jika fn selesai tanpa error, transaksi di-commit.
 func (tm *gormTransactionManager) WithTx(ctx context.Context, fn func(ctx context.Context) error) error {
+	if existingTx := GetTxFromContext(ctx); existingTx != nil {
+		return fn(ctx)
+	}
 	return tm.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		txCtx := context.WithValue(ctx, transactionContextKey, tx)
 		return fn(txCtx)

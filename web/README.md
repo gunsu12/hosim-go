@@ -41,9 +41,13 @@ web/src/
 ├── lib/
 │   ├── api/                        # Modular HTTP Composables & API Clients
 │   │   ├── client.ts               # Base fetcher, Token storage, Mutex Refresh Token, Health check
-│   │   ├── accounting/             # API client akuntansi (coa.ts)
+│   │   ├── accounting/             # API client akuntansi (coa.ts, journal.ts, ledger.ts, report.ts)
 │   │   ├── auth/                   # API client autentikasi (session, users, roles, permissions)
+│   │   ├── catalog/                # API client katalog item & satuan
+│   │   ├── finance/                # API client keuangan & tarif
+│   │   ├── inventory/              # API client saldo stok, batch FEFO, threshold, & mutasi antar-depo (index.ts)
 │   │   ├── organization/           # API client organisasi (departments, service_units)
+│   │   ├── procurement/            # API client P2P: supplier, PR, PO, GRN, retur, faktur (index.ts)
 │   │   └── index.ts                # Central API barrel export
 │   │
 │   ├── components/                 # Komponen antarmuka (Reusable UI & App Shell)
@@ -51,7 +55,9 @@ web/src/
 │   │   │   ├── M3Button.svelte     # Tombol M3 (filled, tonal, outlined, drive-new) dengan Snippet
 │   │   │   ├── M3Card.svelte       # Kartu kontainer M3
 │   │   │   ├── M3Chip.svelte       # Chip status & filter
+│   │   │   ├── M3Modal.svelte      # Dialog M3 (menghormati confirmStore.isOpen agar Esc tidak ikut menutup modal induk)
 │   │   │   └── M3SegmentedButton.svelte # Toggle segmen view interaktif
+│   │   ├── procurement/            # Komponen lokal P2P: POFormModal, PODetailModal, PRLookupModal, SupplierLookupModal, StorageLookupModal, poHelpers.ts, utils.ts
 │   │   ├── BodyDiagram.svelte      # Diagram anatomi tubuh interaktif (Anterior & Posterior)
 │   │   ├── LoginPage.svelte        # Halaman autentikasi Material You
 │   │   ├── NavigationRail.svelte   # Contextual side rail navigasi + dual sub-menu
@@ -83,6 +89,9 @@ web/src/
 │   │   │   ├── coa/                # Bagan Akun Standar / Chart of Accounts (IndexPage.svelte)
 │   │   │   └── index.ts            # Barrel export modul accounting
 │   │   │
+│   │   ├── inventory/              # Modul Inventori & Gudang FEFO (InventoryBalancesPage, InventoryTransfersPage)
+│   │   ├── procurement/            # Modul Pengadaan P2P (Suppliers, Requisitions, PurchaseOrders, GoodsReceipts, PurchaseReturns, PurchaseInvoices)
+│   │   │
 │   │   └── auth/                   # Modul Manajemen Akses & Keamanan
 │   │       ├── IndexPage.svelte    # Tab pengelolaan Pengguna, Peran (Roles), & Izin (Permissions)
 │   │       └── index.ts            # Barrel export modul auth
@@ -95,7 +104,9 @@ web/src/
 │   │   ├── auth.ts                 # UserProfile, AuthSession, LoginPayload, Role, Permission
 │   │   ├── clinical.ts             # BodyFinding, ClinicalNotes, FindingCategory
 │   │   ├── accounting/             # Account types (coa, klasifikasi akun)
+│   │   ├── inventory.ts            # StockBalance, StockBatch, StockMovement, TransferStockDTO/Result (snake_case)
 │   │   ├── master/                 # Domain Master Types (patient, room, customer, referal, dll.)
+│   │   ├── procurement.ts          # Supplier, PR, PO, GRN, PurchaseReturn, PurchaseInvoice types
 │   │   └── index.ts                # Root types barrel export
 │   │
 │   └── router.ts                   # Hash-based SPA Router & Module Context Resolver
@@ -136,6 +147,11 @@ Aplikasi ini dibangun menggunakan arsitektur resmi **Svelte 5 Runes**:
 6. **Path Aliasing `$lib`**:
    - Seluruh impor komponen, type, dan modul internal menggunakan alias `$lib` (contoh: `import { auth } from '$lib/stores/auth.svelte'`).
 
+7. **Keandalan Transaksi & Lookup UI (Inventory & Procurement)**:
+   - **Idempotency Persisten**: Aksi posting (`TransferStock`, `PostGRN`, `PostReturn`, `PostInvoice`) mempertahankan `idempotency_key` yang sama saat retry gagal dan hanya direset saat berhasil.
+   - **Action Lock & Error Inline Modal**: Tombol workflow memakai kunci `isProcessing` untuk mencegah klik ganda, serta error validasi/API ditampilkan di dalam modal (`M3Modal`) dengan proteksi `confirmStore.isOpen` pada tombol `Escape`.
+   - **Pencarian & Paginasi Aman**: Modal lookup (`PRLookupModal`, `SupplierLookupModal`, `StorageLookupModal`) dan tabel stok memakai *stale-request sequence guard* dan pembersihan timer debounce; seluruh halaman daftar pengadaan memakai paginasi server-side (`page`/`limit`).
+
 ---
 
 ## 🧭 Sistem Routing SPA (Hash-Based Persistence)
@@ -168,7 +184,14 @@ Routing dikelola oleh modul [`router.ts`](file:///c:/laragon/www/hosim-go/web/sr
 | `emergency-workspace` | `#/emergency/workspace` | Pelayanan: Triase & IGD Cito *(Preview Roadmap)* |
 | `inpatient-workspace` | `#/inpatient/workspace` | Pelayanan: Rawat Inap & Admisi Bangsal *(Preview Roadmap)* |
 | `pharmacy-workspace` | `#/pharmacy/workspace` | Penunjang: E-Resep & Farmasi Cito *(Preview Roadmap)* |
-| `inventory-workspace` | `#/inventory/workspace` | Logistik: Gudang Farmasi & Depo Logistik *(Preview Roadmap)* |
+| `inventory-balances` | `#/inventory/balances` | Logistik: Saldo Stok, Batch FEFO, Kartu Stok, & Threshold |
+| `inventory-transfers` | `#/inventory/transfers` | Logistik: Mutasi Stok Antar-Depo (FEFO) |
+| `procurement-suppliers` | `#/procurement/suppliers` | Pengadaan: Master Pemasok & PBF |
+| `procurement-requisitions` | `#/procurement/requisitions` | Pengadaan: Usulan Pengadaan (PR) & Saran Stok Menipis |
+| `procurement-purchase-orders` | `#/procurement/purchase-orders` | Pengadaan: Purchase Order & Surat Pesanan |
+| `procurement-goods-receipts` | `#/procurement/goods-receipts` | Pengadaan: Penerimaan Barang (GRN) |
+| `procurement-returns` | `#/procurement/returns` | Pengadaan: Retur Pembelian ke PBF |
+| `procurement-invoices` | `#/procurement/invoices` | Pengadaan: Faktur Pembelian & 3-Way Matching |
 | `billing-workspace` | `#/billing/workspace` | Keuangan: Kasir & Billing Pasien *(Preview Roadmap)* |
 | `audit-workspace` | `#/audit/workspace` | Tata Kelola: Append-Only Audit Trail *(Preview Roadmap)* |
 | `history` | `#/activity/history` | Riwayat Kunjungan RME Pasien |
