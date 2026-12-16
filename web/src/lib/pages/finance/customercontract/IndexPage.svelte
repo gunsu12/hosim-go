@@ -389,7 +389,7 @@
   }
 </script>
 
-<div class="flex flex-col gap-4 max-w-7xl mx-auto w-full pb-8">
+<div class="flex flex-col gap-4 w-full pb-8">
   <!-- Toast Feedback -->
   {#if toastMessage}
     <div

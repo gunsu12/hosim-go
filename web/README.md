@@ -57,7 +57,7 @@ web/src/
 │   │   │   ├── M3Chip.svelte       # Chip status & filter
 │   │   │   ├── M3Modal.svelte      # Dialog M3 (menghormati confirmStore.isOpen agar Esc tidak ikut menutup modal induk)
 │   │   │   └── M3SegmentedButton.svelte # Toggle segmen view interaktif
-│   │   ├── procurement/            # Komponen lokal P2P: POFormModal, PODetailModal, PRLookupModal, SupplierLookupModal, StorageLookupModal, poHelpers.ts, utils.ts
+│   │   ├── procurement/            # Komponen lokal P2P: POFormModal, PODetailModal, POPrintModal, CloseAndNewPOModal, QuickPicksItemModal, PRLookupModal, SupplierLookupModal, StorageLookupModal, poHelpers.ts, utils.ts
 │   │   ├── BodyDiagram.svelte      # Diagram anatomi tubuh interaktif (Anterior & Posterior)
 │   │   ├── LoginPage.svelte        # Halaman autentikasi Material You
 │   │   ├── NavigationRail.svelte   # Contextual side rail navigasi + dual sub-menu
@@ -90,7 +90,7 @@ web/src/
 │   │   │   └── index.ts            # Barrel export modul accounting
 │   │   │
 │   │   ├── inventory/              # Modul Inventori & Gudang FEFO (InventoryBalancesPage, InventoryTransfersPage)
-│   │   ├── procurement/            # Modul Pengadaan P2P (Suppliers, Requisitions, PurchaseOrders, GoodsReceipts, PurchaseReturns, PurchaseInvoices)
+│   │   ├── procurement/            # Modul Pengadaan P2P (Suppliers, SupplierItems, ReorderSuggestions, Requisitions, PRApprovalQueue, PRToPOWorkbench, PurchaseOrders, GoodsReceipts, DirectCashPurchase, DonationReceipts, PurchaseReturns, PurchaseInvoices)
 │   │   │
 │   │   └── auth/                   # Modul Manajemen Akses & Keamanan
 │   │       ├── IndexPage.svelte    # Tab pengelolaan Pengguna, Peran (Roles), & Izin (Permissions)

@@ -6,6 +6,8 @@
     FileCheck,
     AlertTriangle,
     Loader2,
+    Printer,
+    RefreshCw,
   } from '@lucide/svelte';
   import {
     getPurchaseOrderById,
@@ -16,21 +18,29 @@
     cancelPurchaseOrder,
     getSupplierById,
   } from '$lib/api/procurement';
-  import { getItemById } from '$lib/api/catalog';
+  import { getItemById, getItemProductLines } from '$lib/api/catalog';
   import { auth } from '$lib/stores/auth.svelte';
   import { confirmDialog } from '$lib/stores/confirm.svelte';
   import M3Button from '$lib/components/m3/M3Button.svelte';
   import M3Modal from '$lib/components/m3/M3Modal.svelte';
+  import POPrintModal from './POPrintModal.svelte';
+  import CloseAndNewPOModal from './CloseAndNewPOModal.svelte';
   import {
     PO_STATUS_BADGE,
     PO_CATEGORY_LABEL,
+    PURCHASE_TYPE_LABEL,
+    DELIVERY_TERM_LABEL,
     formatIDR,
     getBaseUnitName,
     extractPOPRNumbers,
   } from './poHelpers';
-  import type { PORecord, SupplierRecord } from '$lib/types/procurement';
+  import type { CloseAndNewPOResponse, PORecord, SupplierRecord } from '$lib/types/procurement';
   import type { StorageRecord } from '$lib/types/inventory';
-  import type { ItemSummaryRecord, ItemUnitRecord } from '$lib/types/master/item';
+  import type {
+    ItemProductLineRecord,
+    ItemSummaryRecord,
+    ItemUnitRecord,
+  } from '$lib/types/master/item';
 
   interface Props {
     isOpen: boolean;
@@ -54,27 +64,39 @@
 
   let selectedPO = $state<PORecord | null>(null);
   let detailSupplier = $state<SupplierRecord | null>(null);
+  let productLines = $state<ItemProductLineRecord[]>([]);
   let unitsByItem = $state<Record<string, ItemUnitRecord[]>>({});
   let isLoadingDetail = $state(false);
   let isProcessing = $state(false);
   let errorMsg = $state('');
+  let printModalOpen = $state(false);
+  let closeAndNewOpen = $state(false);
   let actionMode = $state<'close' | 'cancel' | null>(null);
   let actionReason = $state('');
 
   const supplierMap = $derived(new Map(suppliers.map((s) => [s.id, s])));
   const storageMap = $derived(new Map(storages.map((s) => [s.id, s])));
   const itemMap = $derived(new Map(catalogItems.map((i) => [i.id, i])));
+  const productLineMap = $derived(
+    new Map(productLines.map((pl) => [pl.id, pl])),
+  );
 
   async function ensureItemUnits(itemId: string): Promise<ItemUnitRecord[]> {
     if (!itemId) return [];
     if (unitsByItem[itemId]) return unitsByItem[itemId];
     try {
       const detail = await getItemById(itemId);
-      unitsByItem = { ...unitsByItem, [itemId]: detail.units || [] };
-      return detail.units || [];
+      const units = detail.units || [];
+      unitsByItem[itemId] = units;
+      return units;
     } catch {
       return [];
     }
+  }
+
+  async function ensureUnitsForItems(itemIds: string[]): Promise<void> {
+    const uniqueIds = [...new Set(itemIds.filter(Boolean))];
+    await Promise.all(uniqueIds.map((id) => ensureItemUnits(id)));
   }
 
   $effect(() => {
@@ -114,12 +136,22 @@
         if (cancelled) return;
         detailSupplier = sup;
 
-        for (const it of full.items || []) {
-          if (cancelled) return;
-          const cat = itemMap.get(it.item_id);
-          if (!cat?.base_unit?.unit_name && !cat?.base_unit_name) {
-            await ensureItemUnits(it.item_id);
-          }
+        const missingUnitItemIds = (full.items || [])
+          .filter((it) => {
+            const cat = itemMap.get(it.item_id);
+            return !cat?.base_unit?.unit_name && !cat?.base_unit_name;
+          })
+          .map((it) => it.item_id);
+
+        const [plRes] = await Promise.all([
+          full.product_line_id && productLines.length === 0
+            ? getItemProductLines({ limit: 100, is_active: true }).catch(() => null)
+            : Promise.resolve(null),
+          ensureUnitsForItems(missingUnitItemIds),
+        ]);
+        if (cancelled) return;
+        if (plRes?.data) {
+          productLines = plRes.data;
         }
       } catch (err) {
         if (!cancelled) {
@@ -188,7 +220,7 @@
   {isOpen}
   title={selectedPO ? `Detail PO ${selectedPO.po_number}` : 'Detail PO'}
   subtitle={selectedPO
-    ? `${detailSupplier?.name || supplierMap.get(selectedPO.supplier_id)?.name || selectedPO.supplier_id} • ${selectedPO.order_category} • ${selectedPO.status}`
+    ? `${detailSupplier?.name || supplierMap.get(selectedPO.supplier_id)?.name || selectedPO.supplier_id} • ${selectedPO.order_category} • ${selectedPO.status}${selectedPO.is_cito ? ' • CITO' : ''}`
     : ''}
   size="4xl"
   icon={ShoppingCart}
@@ -203,6 +235,9 @@
     {@const detSup = detailSupplier || supplierMap.get(selectedPO.supplier_id)}
     {@const detStore = selectedPO.target_storage_id
       ? storageMap.get(selectedPO.target_storage_id)
+      : undefined}
+    {@const selectedPL = selectedPO.product_line_id
+      ? productLineMap.get(selectedPO.product_line_id)
       : undefined}
     {@const detPRNumbers = extractPOPRNumbers(selectedPO)}
     {@const detPRCount = (selectedPO.items || []).filter((it) =>
@@ -225,22 +260,91 @@
         </div>
       {/if}
 
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-        <!-- 1. Kode PO -->
+      <div
+        class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 p-3.5 rounded-xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738]"
+      >
         <div>
-          <div class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">
-            Kode PO
+          <span class="text-[#747775]">Pemasok / PBF:</span>
+          <div class="font-semibold text-[#1f1f1f] dark:text-[#e3e3e3]">
+            {#if detSup}
+              <span class="font-mono text-[#0b57d0] dark:text-[#a8c7fa]">{detSup.code}</span> — {detSup.name}
+            {:else}
+              {selectedPO.supplier_id}
+            {/if}
           </div>
-          <div
-            class="min-h-9 px-3 py-2 rounded-xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] flex items-center justify-between gap-2"
-          >
-            <span
-              class="font-mono font-bold truncate text-[#0b57d0] dark:text-[#a8c7fa]"
-            >
-              {selectedPO.po_number}
+          {#if detSup}
+            <div class="text-[11px] text-[#747775] truncate">
+              {detSup.supplier_type}{detSup.pbf_license_number ? ` • Izin: ${detSup.pbf_license_number}` : ''}
+            </div>
+          {/if}
+        </div>
+        <div>
+          <span class="text-[#747775]">Gudang / Lokasi:</span>
+          <div class="font-semibold">
+            {detStore ? detStore.name : selectedPO.target_storage_id || '-'}
+          </div>
+          {#if detStore}
+            <div class="text-[11px] text-[#747775] truncate">
+              {detStore.storage_type}{detStore.location ? ` • ${detStore.location}` : ''}
+            </div>
+          {/if}
+        </div>
+        <div>
+          <span class="text-[#747775]">Product Line:</span>
+          <div class="font-semibold">
+            {selectedPL
+              ? `${selectedPL.code} — ${selectedPL.name}`
+              : selectedPO.product_line_id || '-'}
+          </div>
+        </div>
+        <div>
+          <span class="text-[#747775]">Kategori SP:</span>
+          <div class="font-semibold">
+            {PO_CATEGORY_LABEL[selectedPO.order_category] || selectedPO.order_category}
+          </div>
+        </div>
+        <div>
+          <span class="text-[#747775]">Tanggal Order:</span>
+          <div class="font-mono font-semibold">{selectedPO.order_date}</div>
+        </div>
+        <div>
+          <span class="text-[#747775]">Estimasi Tgl Kirim:</span>
+          <div class="font-mono font-semibold">
+            {selectedPO.expected_delivery_date || '-'}
+          </div>
+          {#if selectedPO.expired_date}
+            <div class="text-[11px] text-[#747775] font-mono">
+              Berlaku s/d: {selectedPO.expired_date}
+            </div>
+          {/if}
+        </div>
+        <div>
+          <span class="text-[#747775]">Termin &amp; Franco:</span>
+          <div class="font-semibold">
+            <span class="font-mono">{selectedPO.payment_term_days} hari</span>
+            {#if selectedPO.payment_term_days === 0}
+              <span class="text-[11px] font-normal text-[#747775]">(Tunai / COD)</span>
+            {/if}
+          </div>
+          <div class="text-[11px] text-[#747775] truncate">
+            {DELIVERY_TERM_LABEL[selectedPO.delivery_term || 'BUYER_WAREHOUSE']}
+          </div>
+        </div>
+        <div>
+          <span class="text-[#747775]">Jenis &amp; Status:</span>
+          <div class="flex items-center gap-1.5 flex-wrap mt-0.5">
+            <span class="font-semibold">
+              {PURCHASE_TYPE_LABEL[selectedPO.purchase_type || 'ROUTINE']}
             </span>
+            {#if selectedPO.is_cito}
+              <span
+                class="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
+              >
+                CITO
+              </span>
+            {/if}
             <span
-              class="px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 {PO_STATUS_BADGE[
+              class="px-2 py-0.5 rounded-full text-[10px] font-semibold {PO_STATUS_BADGE[
                 selectedPO.status
               ]}"
             >
@@ -248,163 +352,61 @@
             </span>
           </div>
         </div>
-
-        <!-- 2. Kode PR (Referensi) -->
         <div>
-          <div class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">
-            Kode PR (Referensi)
-          </div>
-          <div
-            class="min-h-9 px-3 py-2 rounded-xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] flex items-center justify-between gap-2"
-          >
+          <span class="text-[#747775]">Referensi PR:</span>
+          <div class="flex items-center gap-1.5 flex-wrap font-semibold">
             {#if detPRNumbers.length > 0}
-              <span
-                class="font-mono font-bold truncate text-[#0b57d0] dark:text-[#a8c7fa]"
-              >
+              <span class="font-mono text-[#0b57d0] dark:text-[#a8c7fa]">
                 {detPRNumbers.join(', ')}
               </span>
               <span
-                class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 shrink-0"
+                class="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
               >
                 Dari PR
               </span>
             {:else if detPRCount > 0}
-              <span class="font-semibold text-emerald-700 dark:text-emerald-300">
-                {detPRCount} baris terhubung PR
-              </span>
-              <span
-                class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 shrink-0"
-              >
-                Dari PR
+              <span class="text-emerald-700 dark:text-emerald-300">
+                {detPRCount} baris PR
               </span>
             {:else}
-              <span class="text-[#747775]">Tanpa referensi PR (Manual)</span>
+              <span class="font-normal text-[#747775]">Manual</span>
             {/if}
           </div>
         </div>
-
-        <!-- 3. Pemasok / PBF -->
         <div>
-          <div class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">
-            Pemasok / PBF
-          </div>
-          <div
-            class="min-h-9 px-3 py-2 rounded-xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] flex items-center"
-          >
-            <span class="font-semibold text-[#1f1f1f] dark:text-[#e3e3e3] truncate">
-              {#if detSup}
-                <span class="font-mono text-[#0b57d0] dark:text-[#a8c7fa]"
-                  >{detSup.code}</span
-                > — {detSup.name}
-              {:else}
-                {selectedPO.supplier_id}
-              {/if}
-            </span>
-          </div>
-          {#if detSup}
-            <p class="text-[11px] text-[#747775] mt-1 truncate">
-              Tipe: {detSup.supplier_type}{detSup.pbf_license_number
-                ? ` • Izin: ${detSup.pbf_license_number}`
-                : ''}
-            </p>
-          {/if}
-        </div>
-
-        <!-- 4. Gudang / Lokasi -->
-        <div>
-          <div class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">
-            Gudang / Lokasi
-          </div>
-          <div
-            class="min-h-9 px-3 py-2 rounded-xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] flex items-center"
-          >
-            <span
-              class="truncate {detStore || selectedPO.target_storage_id
-                ? 'font-semibold text-[#1f1f1f] dark:text-[#e3e3e3]'
-                : 'text-[#747775]'}"
-            >
-              {detStore
-                ? detStore.name
-                : selectedPO.target_storage_id || '- (Tanpa gudang)'}
-            </span>
-          </div>
-          {#if detStore}
-            <p class="text-[11px] text-[#747775] mt-1 truncate">
-              Tipe: {detStore.storage_type}{detStore.location
-                ? ` • ${detStore.location}`
-                : ''}
-            </p>
-          {/if}
-        </div>
-
-        <!-- 5. Tanggal Order -->
-        <div>
-          <div class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">
-            Tanggal Order
-          </div>
-          <div
-            class="min-h-9 px-3 py-2 rounded-xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] flex items-center font-mono font-semibold text-[#1f1f1f] dark:text-[#e3e3e3]"
-          >
-            {selectedPO.order_date}
-          </div>
-        </div>
-
-        <!-- 6. Termin (Hari) -->
-        <div>
-          <div class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">
-            Termin (Hari)
-          </div>
-          <div
-            class="min-h-9 px-3 py-2 rounded-xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] flex items-center justify-between gap-2"
-          >
-            <span class="font-mono font-semibold text-[#1f1f1f] dark:text-[#e3e3e3]">
-              {selectedPO.payment_term_days} hari
-            </span>
-            {#if selectedPO.payment_term_days === 0}
-              <span class="text-[11px] text-[#747775]">Tunai / COD</span>
-            {/if}
-          </div>
-        </div>
-
-        <!-- 7. Kategori Surat Pesanan -->
-        <div>
-          <div class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">
-            Kategori Surat Pesanan
-          </div>
-          <div
-            class="min-h-9 px-3 py-2 rounded-xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] flex items-center font-medium text-[#1f1f1f] dark:text-[#e3e3e3]"
-          >
-            {PO_CATEGORY_LABEL[selectedPO.order_category] || selectedPO.order_category}
-          </div>
-        </div>
-
-        <!-- 8. Estimasi Tgl Kirim -->
-        <div>
-          <div class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">
-            Estimasi Tgl Kirim
-          </div>
-          <div
-            class="min-h-9 px-3 py-2 rounded-xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] flex items-center font-mono {selectedPO.expected_delivery_date
-              ? 'font-semibold text-[#1f1f1f] dark:text-[#e3e3e3]'
-              : 'text-[#747775]'}"
-          >
-            {selectedPO.expected_delivery_date || '-'}
-          </div>
-        </div>
-
-        <!-- 9. Kapitalisasi PPN ke HPP -->
-        <div>
-          <div class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">
-            Kapitalisasi PPN ke HPP
-          </div>
-          <div
-            class="min-h-9 px-3 py-2 rounded-xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] flex items-center font-medium text-[#1f1f1f] dark:text-[#e3e3e3]"
-          >
+          <span class="text-[#747775]">Kapitalisasi PPN:</span>
+          <div class="font-semibold">
             {selectedPO.is_tax_capitalized
-              ? 'Ya — Dikapitalisasi ke HPP'
-              : 'Tidak — Dicatat terpisah'}
+              ? 'Ya — ke HPP'
+              : 'Tidak — terpisah'}
           </div>
         </div>
+        {#if selectedPO.reference_number || selectedPO.secondary_reference_number}
+          <div>
+            <span class="text-[#747775]">No. Referensi:</span>
+            <div class="font-mono font-semibold truncate">
+              {selectedPO.reference_number || '-'}
+              {#if selectedPO.secondary_reference_number}
+                / {selectedPO.secondary_reference_number}
+              {/if}
+            </div>
+          </div>
+        {/if}
+        {#if selectedPO.replaces_po_id || selectedPO.replaced_by_po_id}
+          <div>
+            <span class="text-[#747775]">Riwayat Pengganti:</span>
+            {#if selectedPO.replaces_po_id}
+              <div class="font-mono text-[11px] text-indigo-700 dark:text-indigo-300 truncate">
+                Menggantikan: {selectedPO.replaces_po_id}
+              </div>
+            {/if}
+            {#if selectedPO.replaced_by_po_id}
+              <div class="font-mono text-[11px] text-amber-700 dark:text-amber-300 truncate">
+                Digantikan oleh: {selectedPO.replaced_by_po_id}
+              </div>
+            {/if}
+          </div>
+        {/if}
       </div>
 
       {#if showPharmacistPanel}
@@ -413,7 +415,7 @@
         >
           <div>
             <div
-              class="block text-[11px] font-semibold text-amber-900 dark:text-amber-200 mb-1"
+              class="block text-[11px] font-semibold text-amber-900 dark:text-amber-200 mb-0.5"
             >
               Nama Apoteker Penanggung Jawab
             </div>
@@ -423,7 +425,7 @@
           </div>
           <div>
             <div
-              class="block text-[11px] font-semibold text-amber-900 dark:text-amber-200 mb-1"
+              class="block text-[11px] font-semibold text-amber-900 dark:text-amber-200 mb-0.5"
             >
               Nomor SIPA Apoteker
             </div>
@@ -434,290 +436,344 @@
         </div>
       {/if}
 
-      <div>
-        <div class="mb-3">
-          <div class="font-bold text-sm text-[#1f1f1f] dark:text-[#e3e3e3]">
-            Baris Item Pesanan ({(selectedPO.items || []).length} baris)
-          </div>
-          <p class="text-[11px] text-[#747775] mt-0.5">
-            Rincian item, satuan order, kuantitas, harga beli, HNA, diskon, PPN, serta progres penerimaan.
-          </p>
-        </div>
-
-        <div class="space-y-3">
-          {#each selectedPO.items || [] as it, idx (it.id)}
-            {@const cat = itemMap.get(it.item_id)}
-            {@const baseUnit = getBaseUnitName(it.item_id, itemMap, unitsByItem)}
-            {@const conv = Number(it.conversion_factor || 1)}
-            {@const ordQty = Number(it.ordered_qty || 0)}
-            {@const recQty = Number(it.received_qty || 0)}
-            {@const remQty = Number(it.remaining_qty || 0)}
-            {@const retQty = Number(it.returned_qty || 0)}
-            {@const discAmt = Number(it.discount_amount || 0)}
-            {@const taxAmt = Number(it.tax_amount || 0)}
-
-            <div
-              class="rounded-2xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] p-3.5 space-y-3"
-            >
-              <div
-                class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#e1e5ea] dark:border-[#353738]"
-              >
-                <div class="flex items-center gap-2">
-                  <span
-                    class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-[#e8f0fe] text-[#0b57d0] dark:bg-[#0b57d0]/20 dark:text-[#a8c7fa]"
-                  >
-                    Item #{idx + 1}
-                  </span>
-                  {#if it.pr_item_id}
-                    <span
-                      class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
-                    >
-                      {it.pr_number ? `PR: ${it.pr_number}` : 'Dari PR'}
-                    </span>
-                  {/if}
-                  {#if cat?.item_type}
-                    <span
-                      class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-200/80 text-slate-700 dark:bg-[#353738] dark:text-[#c4c7c5]"
-                    >
-                      {cat.item_type}
-                    </span>
-                  {/if}
-                </div>
-
-                <div class="text-right">
-                  <span class="text-[11px] text-[#747775]">
-                    Total Baris: <strong
-                      class="font-mono text-[#1f1f1f] dark:text-[#e3e3e3]"
-                    >
-                      {formatIDR(it.line_total)}
-                    </strong>
-                  </span>
-                  {#if discAmt > 0 || taxAmt > 0}
-                    <div class="text-[10px] text-[#747775] font-mono">
-                      {discAmt > 0 ? `Disc -${formatIDR(discAmt)}` : ''}{discAmt > 0 && taxAmt > 0 ? ' • ' : ''}{taxAmt > 0 ? `PPN +${formatIDR(taxAmt)}` : ''}
-                    </div>
-                  {/if}
-                </div>
-              </div>
-
-              <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                <div class="sm:col-span-7">
-                  <div
-                    class="block text-[11px] font-semibold text-[#444746] dark:text-[#c4c7c5] mb-1"
-                  >
-                    Item Katalog
-                  </div>
-                  <div
-                    class="min-h-9 px-3 py-2 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3] font-medium"
-                  >
-                    {#if cat}
-                      <span class="font-mono text-[#0b57d0] dark:text-[#a8c7fa]"
-                        >{cat.code}</span
-                      > — {cat.name}
-                    {:else}
-                      {it.item_id}
-                    {/if}
-                  </div>
-                </div>
-                <div class="sm:col-span-5">
-                  <div
-                    class="block text-[11px] font-semibold text-[#444746] dark:text-[#c4c7c5] mb-1"
-                  >
-                    Satuan Order
-                  </div>
-                  <div
-                    class="min-h-9 px-3 py-2 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]"
-                  >
-                    <span class="font-medium">{it.unit_name}</span>
-                    {#if conv > 1}
-                      <span class="text-[11px] text-[#747775]">
-                        (1 {it.unit_name} = {conv.toLocaleString('id-ID')} {baseUnit})
-                      </span>
-                    {/if}
-                  </div>
-                </div>
-              </div>
-
-              <div class="grid grid-cols-2 sm:grid-cols-12 gap-3">
-                <div class="sm:col-span-2">
-                  <div
-                    class="block text-[11px] font-semibold text-[#444746] dark:text-[#c4c7c5] mb-1"
-                  >
-                    Qty Order
-                  </div>
-                  <div
-                    class="min-h-9 px-3 py-2 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3] font-mono font-semibold"
-                  >
-                    {ordQty.toLocaleString('id-ID')}
-                    <span class="font-sans font-normal text-[#747775]">
-                      {it.unit_name}
-                    </span>
-                  </div>
-                  {#if conv > 1}
-                    <p class="text-[11px] text-[#747775] mt-1 font-mono">
-                      = {(ordQty * conv).toLocaleString('id-ID')} {baseUnit}
-                    </p>
-                  {/if}
-                </div>
-                <div class="sm:col-span-3">
-                  <div
-                    class="block text-[11px] font-semibold text-[#444746] dark:text-[#c4c7c5] mb-1"
-                  >
-                    Harga Beli Satuan (Rp)
-                  </div>
-                  <div
-                    class="min-h-9 px-3 py-2 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3] font-mono"
-                  >
-                    {formatIDR(it.unit_price)}
-                  </div>
-                </div>
-                <div class="sm:col-span-3">
-                  <div
-                    class="block text-[11px] font-semibold text-[#444746] dark:text-[#c4c7c5] mb-1"
-                  >
-                    HNA Satuan (Rp)
-                  </div>
-                  <div
-                    class="min-h-9 px-3 py-2 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3] font-mono"
-                  >
-                    {formatIDR(it.unit_hna)}
-                  </div>
-                </div>
-                <div class="sm:col-span-2">
-                  <div
-                    class="block text-[11px] font-semibold text-[#444746] dark:text-[#c4c7c5] mb-1"
-                  >
-                    Diskon (%)
-                  </div>
-                  <div
-                    class="min-h-9 px-3 py-2 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3] font-mono"
-                  >
-                    {Number(it.discount_percent || 0)}%
-                  </div>
-                  {#if discAmt > 0}
-                    <p class="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-mono">
-                      -{formatIDR(discAmt)}
-                    </p>
-                  {/if}
-                </div>
-                <div class="sm:col-span-2">
-                  <div
-                    class="block text-[11px] font-semibold text-[#444746] dark:text-[#c4c7c5] mb-1"
-                  >
-                    PPN (%)
-                  </div>
-                  <div
-                    class="min-h-9 px-3 py-2 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3] font-mono"
-                  >
-                    {Number(it.tax_percent || 0)}%
-                  </div>
-                  {#if taxAmt > 0}
-                    <p class="text-[11px] text-[#747775] mt-1 font-mono">
-                      +{formatIDR(taxAmt)}
-                    </p>
-                  {/if}
-                </div>
-              </div>
-
-              <div
-                class="pt-2 border-t border-[#e1e5ea]/70 dark:border-[#353738] flex flex-wrap items-center justify-between gap-3 text-[11px]"
-              >
-                <div class="flex flex-wrap items-center gap-4">
-                  <span class="text-[#747775]">
-                    Diterima:
-                    <strong class="font-mono text-[#1f1f1f] dark:text-[#e3e3e3]">
-                      {recQty.toLocaleString('id-ID')} {it.unit_name}
-                    </strong>
-                    {#if conv > 1 && recQty > 0}
-                      <span class="font-mono">
-                        (= {(recQty * conv).toLocaleString('id-ID')} {baseUnit})
-                      </span>
-                    {/if}
-                  </span>
-                  <span class="text-[#747775]">
-                    Sisa Belum Diterima:
-                    <strong class="font-mono text-[#0b57d0] dark:text-[#a8c7fa]">
-                      {remQty.toLocaleString('id-ID')} {it.unit_name}
-                    </strong>
-                    {#if conv > 1 && remQty > 0}
-                      <span class="font-mono">
-                        (= {(remQty * conv).toLocaleString('id-ID')} {baseUnit})
-                      </span>
-                    {/if}
-                  </span>
-                  {#if retQty > 0}
-                    <span class="text-rose-600 dark:text-rose-400">
-                      Diretur:
-                      <strong class="font-mono">
-                        {retQty.toLocaleString('id-ID')} {it.unit_name}
-                      </strong>
-                    </span>
-                  {/if}
-                </div>
-              </div>
-            </div>
-          {/each}
-        </div>
-
-        <div
-          class="flex flex-wrap items-center justify-end gap-4 mt-3 pt-3 border-t border-[#e1e5ea] dark:border-[#353738] text-right"
-        >
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 w-full sm:w-auto">
-            <div>
-              <div class="text-[11px] text-[#747775]">Subtotal</div>
-              <div class="font-mono font-semibold text-[#1f1f1f] dark:text-[#e3e3e3]">
-                {formatIDR(selectedPO.subtotal)}
-              </div>
-            </div>
-            <div>
-              <div class="text-[11px] text-[#747775]">Diskon</div>
-              <div class="font-mono font-semibold text-rose-600 dark:text-rose-400">
-                -{formatIDR(selectedPO.discount_amount)}
-              </div>
-            </div>
-            <div>
-              <div class="text-[11px] text-[#747775]">PPN</div>
-              <div class="font-mono font-semibold text-[#1f1f1f] dark:text-[#e3e3e3]">
-                {formatIDR(selectedPO.tax_amount)}
-              </div>
-            </div>
-            <div>
-              <div class="text-[11px] text-[#747775]">Total PO</div>
-              <div
-                class="text-sm font-bold font-mono text-[#0b57d0] dark:text-[#a8c7fa]"
-              >
-                {formatIDR(selectedPO.total_amount)}
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
       {#if selectedPO.notes}
-        <div>
-          <div class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">
+        <div
+          class="p-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738]"
+        >
+          <div class="text-[11px] text-[#747775] font-semibold mb-1">
             Catatan PO
           </div>
-          <div
-            class="p-2.5 rounded-xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3] whitespace-pre-wrap"
-          >
+          <div class="text-[#1f1f1f] dark:text-[#e3e3e3] whitespace-pre-wrap">
             {selectedPO.notes}
           </div>
         </div>
       {/if}
 
-      {#if selectedPO.close_reason || selectedPO.cancel_reason}
+      {#if selectedPO.close_reason}
         <div
-          class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs"
+          class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200"
         >
-          <div class="font-semibold text-amber-900 dark:text-amber-200 mb-1">
-            {selectedPO.close_reason ? 'Alasan Penutupan PO' : 'Alasan Pembatalan PO'}
-          </div>
-          <div class="text-[#1f1f1f] dark:text-[#e3e3e3]">
-            {selectedPO.close_reason || selectedPO.cancel_reason}
-          </div>
+          <span class="font-semibold">Alasan Penutupan PO:</span>
+          {selectedPO.close_reason}
         </div>
       {/if}
+
+      {#if selectedPO.cancel_reason}
+        <div
+          class="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-300"
+        >
+          <span class="font-semibold">Alasan Pembatalan PO:</span>
+          {selectedPO.cancel_reason}
+        </div>
+      {/if}
+
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <div
+        tabindex="0"
+        role="region"
+        aria-label="Daftar Item Detail PO"
+        class="overflow-auto max-h-80 rounded-xl border border-[#e1e5ea] dark:border-[#353738] bg-white dark:bg-[#1e1f20]"
+      >
+        <table class="w-full text-xs text-left border-collapse">
+          <thead
+            class="sticky top-0 z-10 bg-[#f8fafd] dark:bg-[#28292a] border-b border-[#e1e5ea] dark:border-[#353738]"
+          >
+            <tr>
+              <th scope="col" class="px-3 py-2 font-semibold whitespace-nowrap">
+                Item
+              </th>
+              <th scope="col" class="px-3 py-2 font-semibold whitespace-nowrap">
+                Satuan Order
+              </th>
+              <th scope="col" class="px-3 py-2 font-semibold text-right whitespace-nowrap">
+                Order
+              </th>
+              <th scope="col" class="px-3 py-2 font-semibold text-right whitespace-nowrap">
+                Diterima
+              </th>
+              <th scope="col" class="px-3 py-2 font-semibold text-right whitespace-nowrap">
+                Sisa
+              </th>
+              <th scope="col" class="px-3 py-2 font-semibold text-right whitespace-nowrap">
+                HNA / Harga Beli
+              </th>
+              <th scope="col" class="px-3 py-2 font-semibold text-right whitespace-nowrap">
+                Disc &amp; PPN
+              </th>
+              <th scope="col" class="px-3 py-2 font-semibold text-right whitespace-nowrap">
+                Total Baris
+              </th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-[#e1e5ea]/60 dark:divide-[#353738]">
+            {#each selectedPO.items || [] as it (it.id)}
+              {@const cat = itemMap.get(it.item_id)}
+              {@const baseUnit = getBaseUnitName(it.item_id, itemMap, unitsByItem)}
+              {@const conv = Number(it.conversion_factor || 1)}
+              {@const ordQty = Number(it.ordered_qty || 0)}
+              {@const recQty = Number(it.received_qty || 0)}
+              {@const remQty = Number(it.remaining_qty || 0)}
+              {@const retQty = Number(it.returned_qty || 0)}
+              {@const hnaNum = Number(it.unit_hna || 0)}
+              {@const disc1 = Number(it.discount_percent || 0)}
+              {@const disc2 = Number(it.discount_2_percent || 0)}
+              {@const totalDiscAmt = Number(it.discount_amount || 0) + Number(it.discount_2_amount || 0)}
+              {@const taxPct = Number(it.tax_percent || 0)}
+              {@const taxAmt = Number(it.tax_amount || 0)}
+              <tr>
+                <td class="px-3 py-2 font-medium min-w-[190px]">
+                  <div class="flex items-center gap-1.5 flex-wrap">
+                    {#if cat?.code}
+                      <span class="font-mono font-bold text-[#0b57d0] dark:text-[#a8c7fa]">
+                        {cat.code}
+                      </span>
+                    {/if}
+                    <span>{cat?.name || it.item_id}</span>
+                    {#if cat?.item_type}
+                      <span
+                        class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-700 dark:bg-[#353738] dark:text-[#c4c7c5]"
+                      >
+                        {cat.item_type}
+                      </span>
+                    {/if}
+                    {#if it.pr_item_id}
+                      <span
+                        class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                      >
+                        {it.pr_number ? `PR: ${it.pr_number}` : 'Dari PR'}
+                      </span>
+                    {/if}
+                    {#if it.is_bonus}
+                      <span
+                        class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                      >
+                        BONUS
+                      </span>
+                    {/if}
+                  </div>
+                  {#if it.supplier_item_code}
+                    <div class="text-[11px] text-[#747775]">
+                      SKU PBF: <span class="font-mono">{it.supplier_item_code}</span>
+                    </div>
+                  {/if}
+                  {#if it.specifications}
+                    <div class="text-[11px] text-[#747775]">
+                      Spek: {it.specifications}
+                    </div>
+                  {/if}
+                </td>
+                <td class="px-3 py-2 whitespace-nowrap">
+                  <div class="font-medium">{it.unit_name}</div>
+                  {#if conv > 1}
+                    <div class="text-[11px] text-[#747775]">
+                      1 {it.unit_name} = {conv.toLocaleString('id-ID')} {baseUnit}
+                    </div>
+                  {/if}
+                </td>
+                <td class="px-3 py-2 text-right font-mono whitespace-nowrap">
+                  <div>
+                    {ordQty.toLocaleString('id-ID')}
+                    <span class="font-sans text-[#747775]">{it.unit_name}</span>
+                  </div>
+                  {#if conv > 1}
+                    <div class="text-[11px] text-[#747775]">
+                      = {(ordQty * conv).toLocaleString('id-ID')} {baseUnit}
+                    </div>
+                  {/if}
+                </td>
+                <td class="px-3 py-2 text-right font-mono whitespace-nowrap">
+                  <div>
+                    {recQty.toLocaleString('id-ID')}
+                    <span class="font-sans text-[#747775]">{it.unit_name}</span>
+                  </div>
+                  {#if conv > 1 && recQty > 0}
+                    <div class="text-[11px] text-[#747775]">
+                      = {(recQty * conv).toLocaleString('id-ID')} {baseUnit}
+                    </div>
+                  {/if}
+                  {#if retQty > 0}
+                    <div class="text-[10px] text-rose-600 dark:text-rose-400">
+                      Retur: {retQty.toLocaleString('id-ID')} {it.unit_name}
+                    </div>
+                  {/if}
+                </td>
+                <td class="px-3 py-2 text-right font-mono whitespace-nowrap">
+                  <div class="font-bold text-[#0b57d0] dark:text-[#a8c7fa]">
+                    {remQty.toLocaleString('id-ID')}
+                    <span class="font-sans font-semibold">{it.unit_name}</span>
+                  </div>
+                  {#if conv > 1 && remQty > 0}
+                    <div class="text-[11px] text-[#747775]">
+                      = {(remQty * conv).toLocaleString('id-ID')} {baseUnit}
+                    </div>
+                  {/if}
+                </td>
+                <td class="px-3 py-2 text-right font-mono whitespace-nowrap">
+                  <div>
+                    {it.is_bonus ? 'BONUS (Rp 0)' : formatIDR(it.unit_price)}
+                  </div>
+                  {#if !it.is_bonus && hnaNum > 0 && hnaNum !== Number(it.unit_price || 0)}
+                    <div class="text-[11px] text-[#747775]">
+                      HNA: {formatIDR(hnaNum)}
+                    </div>
+                  {/if}
+                </td>
+                <td class="px-3 py-2 text-right font-mono whitespace-nowrap">
+                  {#if disc1 > 0 || disc2 > 0 || totalDiscAmt > 0}
+                    <div class="text-rose-600 dark:text-rose-400">
+                      Disc {disc1}%{disc2 > 0 ? `+${disc2}%` : ''}
+                      {#if totalDiscAmt > 0}
+                        <span class="block text-[11px]">-{formatIDR(totalDiscAmt)}</span>
+                      {/if}
+                    </div>
+                  {/if}
+                  {#if taxPct > 0 || taxAmt > 0}
+                    <div class="text-[11px] text-[#747775]">
+                      PPN {taxPct}%{taxAmt > 0 ? ` (+${formatIDR(taxAmt)})` : ''}
+                    </div>
+                  {/if}
+                  {#if disc1 === 0 && disc2 === 0 && totalDiscAmt === 0 && taxPct === 0 && taxAmt === 0}
+                    <span class="text-[#747775]">-</span>
+                  {/if}
+                </td>
+                <td class="px-3 py-2 text-right font-mono font-semibold whitespace-nowrap">
+                  {formatIDR(it.line_total)}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+          <tfoot
+            class="bg-[#f8fafd] dark:bg-[#28292a] border-t border-[#e1e5ea] dark:border-[#353738]"
+          >
+            <tr>
+              <td
+                colspan="7"
+                class="px-3 py-2 text-right text-[#444746] dark:text-[#c4c7c5]"
+              >
+                Subtotal
+              </td>
+              <td class="px-3 py-2 text-right font-mono font-semibold whitespace-nowrap">
+                {formatIDR(selectedPO.subtotal)}
+              </td>
+            </tr>
+            {#if Number(selectedPO.discount_amount || 0) > 0}
+              <tr>
+                <td
+                  colspan="7"
+                  class="px-3 py-1.5 text-right text-[#444746] dark:text-[#c4c7c5]"
+                >
+                  Diskon
+                </td>
+                <td class="px-3 py-1.5 text-right font-mono font-semibold text-rose-600 dark:text-rose-400 whitespace-nowrap">
+                  -{formatIDR(selectedPO.discount_amount)}
+                </td>
+              </tr>
+            {/if}
+            {#if Number(selectedPO.tax_amount || 0) > 0}
+              <tr>
+                <td
+                  colspan="7"
+                  class="px-3 py-1.5 text-right text-[#444746] dark:text-[#c4c7c5]"
+                >
+                  PPN
+                </td>
+                <td class="px-3 py-1.5 text-right font-mono font-semibold whitespace-nowrap">
+                  {formatIDR(selectedPO.tax_amount)}
+                </td>
+              </tr>
+            {/if}
+            {#if Number(selectedPO.additional_cost_amount || 0) > 0}
+              <tr>
+                <td
+                  colspan="7"
+                  class="px-3 py-1.5 text-right text-[#444746] dark:text-[#c4c7c5]"
+                >
+                  Biaya Tambahan
+                </td>
+                <td class="px-3 py-1.5 text-right font-mono font-semibold whitespace-nowrap">
+                  {formatIDR(selectedPO.additional_cost_amount || 0)}
+                </td>
+              </tr>
+            {/if}
+            <tr class="border-t border-[#e1e5ea] dark:border-[#353738]">
+              <td
+                colspan="7"
+                class="px-3 py-2.5 text-right font-semibold text-[#1f1f1f] dark:text-[#e3e3e3]"
+              >
+                Total PO
+              </td>
+              <td
+                class="px-3 py-2.5 text-right font-mono font-bold text-[#0b57d0] dark:text-[#a8c7fa] whitespace-nowrap"
+              >
+                {formatIDR(selectedPO.total_amount)}
+              </td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+
+      <!-- Informasi Audit -->
+      <div
+        class="p-3 rounded-xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 text-[11px]"
+      >
+        <div class="flex justify-between">
+          <span>Dibuat Oleh</span><span class="font-medium">
+            {selectedPO.created_by} ({new Date(selectedPO.created_at).toLocaleString('id-ID')})
+          </span>
+        </div>
+        {#if selectedPO.submitted_by}
+          <div class="flex justify-between">
+            <span>Diajukan Oleh</span><span class="font-medium">
+              {selectedPO.submitted_by} ({selectedPO.submitted_at
+                ? new Date(selectedPO.submitted_at).toLocaleString('id-ID')
+                : '-'})
+            </span>
+          </div>
+        {/if}
+        {#if selectedPO.approved_by}
+          <div class="flex justify-between">
+            <span>Disetujui Oleh</span><span class="font-medium">
+              {selectedPO.approved_by} ({selectedPO.approved_at
+                ? new Date(selectedPO.approved_at).toLocaleString('id-ID')
+                : '-'})
+            </span>
+          </div>
+        {/if}
+        {#if selectedPO.issued_by}
+          <div class="flex justify-between">
+            <span>Diterbitkan Oleh</span><span class="font-medium">
+              {selectedPO.issued_by} ({selectedPO.issued_at
+                ? new Date(selectedPO.issued_at).toLocaleString('id-ID')
+                : '-'})
+            </span>
+          </div>
+        {/if}
+        {#if selectedPO.closed_by}
+          <div class="flex justify-between text-amber-700 dark:text-amber-300">
+            <span>Ditutup Oleh</span><span class="font-medium">
+              {selectedPO.closed_by} ({selectedPO.closed_at
+                ? new Date(selectedPO.closed_at).toLocaleString('id-ID')
+                : '-'})
+            </span>
+          </div>
+        {/if}
+        {#if selectedPO.cancelled_by}
+          <div class="flex justify-between text-rose-700 dark:text-rose-300">
+            <span>Dibatalkan Oleh</span><span class="font-medium">
+              {selectedPO.cancelled_by} ({selectedPO.cancelled_at
+                ? new Date(selectedPO.cancelled_at).toLocaleString('id-ID')
+                : '-'})
+            </span>
+          </div>
+        {/if}
+        <div class="flex justify-between">
+          <span>Terakhir Diubah</span><span class="font-medium">
+            {selectedPO.updated_by || selectedPO.created_by} ({new Date(
+              selectedPO.updated_at,
+            ).toLocaleString('id-ID')})
+          </span>
+        </div>
+      </div>
 
       {#if actionMode}
         <div
@@ -757,6 +813,19 @@
 
   {#snippet footer()}
     {#if selectedPO}
+      <M3Button variant="outlined" size="sm" onclick={() => (printModalOpen = true)}>
+        <Printer class="w-4 h-4" /><span>Cetak PO / SP</span>
+      </M3Button>
+      {#if (selectedPO.status === 'ISSUED' || selectedPO.status === 'PARTIALLY_RECEIVED') && auth.hasPermission('procurement:po:close')}
+        <M3Button
+          variant="tonal"
+          size="sm"
+          disabled={isProcessing}
+          onclick={() => (closeAndNewOpen = true)}
+        >
+          <RefreshCw class="w-4 h-4" /><span>Close &amp; New PO</span>
+        </M3Button>
+      {/if}
       {#if selectedPO.status === 'DRAFT' && auth.hasPermission('procurement:po:submit')}
         <M3Button size="sm" disabled={isProcessing} onclick={() => runWorkflow('submit')}>
           <Send class="w-4 h-4" /><span>Ajukan PO</span>
@@ -795,3 +864,22 @@
     {/if}
   {/snippet}
 </M3Modal>
+
+<POPrintModal
+  isOpen={printModalOpen}
+  po={selectedPO}
+  supplier={detailSupplier}
+  storage={selectedPO?.target_storage_id ? (storages.find((s) => s.id === selectedPO?.target_storage_id) ?? null) : null}
+  {catalogItems}
+  onClose={() => (printModalOpen = false)}
+/>
+
+<CloseAndNewPOModal
+  isOpen={closeAndNewOpen}
+  po={selectedPO}
+  {suppliers}
+  onCompleted={(res: CloseAndNewPOResponse) => {
+    onChanged(`PO ${res.closed_po.po_number} ditutup dan Draft pengganti ${res.new_po.po_number} berhasil dibuat.`);
+  }}
+  onClose={() => (closeAndNewOpen = false)}
+/>

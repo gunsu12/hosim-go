@@ -11,6 +11,7 @@ import type {
   MovementListParams,
   InventoryPaginatedResult,
   InventoryPaginationMeta,
+  ItemStockIntelligence,
 } from '../../types/inventory';
 
 function defaultMeta(len: number, page = 1, limit = 20): InventoryPaginationMeta {
@@ -94,4 +95,20 @@ export async function transferStock(payload: TransferStockDTO): Promise<Transfer
     body: JSON.stringify(payload),
   });
   return res.data;
+}
+
+export async function getStockIntelligence(params: {
+  storage_id?: string;
+  item_ids: string[];
+  usage_window_days?: number;
+}): Promise<Record<string, ItemStockIntelligence>> {
+  if (!params.item_ids.length) return {};
+  const q = new URLSearchParams();
+  if (params.storage_id) q.set('storage_id', params.storage_id);
+  q.set('item_ids', params.item_ids.join(','));
+  if (params.usage_window_days) q.set('usage_window_days', String(params.usage_window_days));
+  const res = await authFetch<Record<string, ItemStockIntelligence>>(
+    `/inventory/stock-intelligence?${q.toString()}`,
+  );
+  return res.data || {};
 }

@@ -133,6 +133,7 @@
     try {
       const res = await listGoodsReceipts({
         search: search.trim() || undefined,
+        receipt_type: 'PO_RECEIPT',
         status: filterStatus || undefined,
         page,
         limit,
@@ -153,7 +154,7 @@
     formStorageId = storages[0]?.id || '';
     formDeliveryNote = '';
     formReceivedDate = localTodayISO();
-    formGRIRCOA = DEFAULT_GRIRCOA;
+    formGRIRCOA = DEFAULT_GRIR_COA;
     formNotes = '';
     formLines = [];
     createOpen = true;
@@ -206,7 +207,7 @@
         storage_id: formStorageId || undefined,
         delivery_note_number: formDeliveryNote.trim(),
         received_date: formReceivedDate,
-        gr_ir_coa_code: formGRIRCOA.trim() || DEFAULT_GRIRCOA,
+        gr_ir_coa_code: formGRIRCOA.trim() || DEFAULT_GRIR_COA,
         notes: formNotes.trim() || undefined,
         items: chosen.map((l) => ({
           po_item_id: l.po_item_id,
@@ -372,7 +373,7 @@
             <tr class="hover:bg-[#f8fafd] dark:hover:bg-[#28292a]/70">
               <td class="px-4 py-3 font-mono font-bold text-[#0b57d0]">{g.grn_number}</td>
               <td class="px-4 py-3 font-mono">{g.delivery_note_number}</td>
-              <td class="px-4 py-3">{supplierMap.get(g.supplier_id) || g.supplier_id}</td>
+              <td class="px-4 py-3">{g.supplier_id ? (supplierMap.get(g.supplier_id) || g.supplier_id) : (g.donor_name || 'Tanpa PBF')}</td>
               <td class="px-4 py-3">{g.storage_id ? (storageMap.get(g.storage_id) || g.storage_id) : '-'}</td>
               <td class="px-4 py-3 font-mono">{g.received_date}</td>
               <td class="px-4 py-3 text-right font-mono font-bold">{fmtIDR(g.total_amount)}</td>
@@ -571,7 +572,7 @@
   {#if selectedGRN}
     <div class="flex flex-col gap-4 text-xs">
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 rounded-xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea]">
-        <div><span class="text-[#747775]">Pemasok:</span><div class="font-semibold">{supplierMap.get(selectedGRN.supplier_id) || selectedGRN.supplier_id}</div></div>
+        <div><span class="text-[#747775]">Pemasok / Sumber:</span><div class="font-semibold">{selectedGRN.supplier_id ? (supplierMap.get(selectedGRN.supplier_id) || selectedGRN.supplier_id) : (selectedGRN.donor_name || 'Tanpa PBF')}</div></div>
         <div><span class="text-[#747775]">Tgl Terima:</span><div class="font-mono font-semibold">{selectedGRN.received_date}</div></div>
         <div><span class="text-[#747775]">Akun GR-IR:</span><div class="font-mono font-semibold">{selectedGRN.gr_ir_coa_code}</div></div>
         <div><span class="text-[#747775]">Ref Jurnal:</span><div class="font-mono">{selectedGRN.journal_entry_id || '-'}</div></div>

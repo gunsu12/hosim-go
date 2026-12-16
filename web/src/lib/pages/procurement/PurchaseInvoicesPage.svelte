@@ -143,7 +143,7 @@
     try {
       const [supRes, grnRes, itRes] = await Promise.all([
         listSuppliers({ limit: 200 }),
-        listGoodsReceipts({ status: 'POSTED', limit: 100 }),
+        listGoodsReceipts({ status: 'POSTED', receipt_type: 'PO_RECEIPT', limit: 100 }),
         getItems({ limit: 500 }),
       ]);
       suppliers = supRes.data;
@@ -196,7 +196,7 @@
     createErrorMsg = '';
     try {
       const grn = await getGoodsReceiptById(selectedGRNId);
-      formSupplierId = grn.supplier_id;
+      if (grn.supplier_id) formSupplierId = grn.supplier_id;
       formGRIRCOA = grn.gr_ir_coa_code || DEFAULT_GRIR_COA;
       formLines = (grn.items || [])
         .filter((it) => Number(it.received_qty) - Number(it.invoiced_qty) > 0)

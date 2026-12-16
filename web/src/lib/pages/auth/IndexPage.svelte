@@ -161,7 +161,7 @@
   }
 </script>
 
-<div class="flex flex-col gap-6 w-full max-w-7xl mx-auto pb-12">
+<div class="flex flex-col gap-6 w-full pb-12">
   <!-- Header Banner -->
   <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-[#e1e5ea] dark:border-[#353738]">
     <div class="flex items-center gap-3">

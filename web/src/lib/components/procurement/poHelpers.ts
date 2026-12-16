@@ -1,5 +1,13 @@
 import type { ItemSummaryRecord, ItemUnitRecord } from '$lib/types/master/item';
-import type { OrderCategory, PORecord, POStatus } from '$lib/types/procurement';
+import type {
+  BudgetCategory,
+  DeliveryTerm,
+  OrderCategory,
+  POCloseReasonCode,
+  PORecord,
+  POStatus,
+  PurchaseType,
+} from '$lib/types/procurement';
 import { formatIDR } from './utils';
 
 export { formatIDR };
@@ -10,10 +18,22 @@ export interface POFormLineItem {
   item_id: string;
   unit_id: string;
   ordered_qty: string;
+  is_bonus: boolean;
+  supplier_item_code?: string;
+  budget_category: BudgetCategory;
   unit_hna: string;
   unit_price: string;
   discount_percent: string;
+  discount_2_percent: string;
   tax_percent: string;
+  specifications?: string;
+}
+
+export interface POAdditionalCostDraft {
+  cost_type: string;
+  description: string;
+  amount: string;
+  coa_code?: string;
 }
 
 export function createEmptyPOLine(): POFormLineItem {
@@ -21,12 +41,45 @@ export function createEmptyPOLine(): POFormLineItem {
     item_id: '',
     unit_id: '',
     ordered_qty: '1',
+    is_bonus: false,
+    budget_category: 'ROUTINE',
     unit_hna: '0',
     unit_price: '0',
     discount_percent: '0',
+    discount_2_percent: '0',
     tax_percent: '11',
   };
 }
+
+export const PURCHASE_TYPE_LABEL: Record<PurchaseType, string> = {
+  ROUTINE: 'Rutin',
+  NON_ROUTINE: 'Non-Rutin',
+  CITO: 'CITO / Darurat',
+};
+
+export const DELIVERY_TERM_LABEL: Record<DeliveryTerm, string> = {
+  BUYER_WAREHOUSE: 'Gudang Pembeli (Franco RS)',
+  SUPPLIER_WAREHOUSE: 'Gudang Supplier',
+  CIF: 'CIF',
+  FOB: 'FOB',
+};
+
+export const BUDGET_CATEGORY_LABEL: Record<BudgetCategory, string> = {
+  ROUTINE: 'Rutin',
+  NON_ROUTINE: 'Non-Rutin',
+  EMERGENCY: 'Darurat / Emergency',
+  HIBAH: 'Hibah / Program',
+};
+
+export const PO_CLOSE_REASON_OPTIONS: { value: POCloseReasonCode; label: string }[] = [
+  { value: 'SUPPLIER_DELAY', label: 'Keterlambatan Pengiriman dari Supplier' },
+  { value: 'OUT_OF_STOCK', label: 'Stok Supplier Kosong / Discontinue' },
+  { value: 'PRICE_CHANGE', label: 'Perubahan Harga / Kontrak PBF' },
+  { value: 'SUPPLIER_SWITCH', label: 'Alih Pemasok ke PBF Lain' },
+  { value: 'QUALITY_ISSUE', label: 'Kendala Kualitas / Batch Ditolak' },
+  { value: 'PARTIAL_CANCEL', label: 'Pembatalan Sebagian Kebutuhan' },
+  { value: 'OTHER', label: 'Alasan Lainnya' },
+];
 
 export const PO_STATUS_BADGE: Record<POStatus, string> = {
   DRAFT: 'bg-slate-100 text-slate-700',
@@ -53,33 +106,47 @@ export function calcPOLine(row: {
   ordered_qty: string;
   unit_price: string;
   discount_percent: string;
+  discount_2_percent?: string;
   tax_percent: string;
+  is_bonus?: boolean;
 }) {
+  if (row.is_bonus) {
+    return { gross: 0, disc1Amt: 0, disc2Amt: 0, discAmt: 0, net: 0, taxAmt: 0, total: 0 };
+  }
   const qty = Number(row.ordered_qty || 0);
   const price = Number(row.unit_price || 0);
-  const discPct = Number(row.discount_percent || 0);
+  const disc1Pct = Number(row.discount_percent || 0);
+  const disc2Pct = Number(row.discount_2_percent || 0);
   const taxPct = Number(row.tax_percent || 0);
   const gross = qty * price;
-  const discAmt = gross * (discPct / 100);
-  const net = gross - discAmt;
+  const disc1Amt = gross * (disc1Pct / 100);
+  const afterDisc1 = gross - disc1Amt;
+  const disc2Amt = afterDisc1 * (disc2Pct / 100);
+  const discAmt = disc1Amt + disc2Amt;
+  const net = afterDisc1 - disc2Amt;
   const taxAmt = net * (taxPct / 100);
   const total = net + taxAmt;
-  return { gross, discAmt, net, taxAmt, total };
+  return { gross, disc1Amt, disc2Amt, discAmt, net, taxAmt, total };
 }
 
-export function calcPOSummary(rows: POFormLineItem[]) {
+export function calcPOSummary(rows: POFormLineItem[], additionalCosts: POAdditionalCostDraft[] = []) {
   let gross = 0;
   let discount = 0;
   let tax = 0;
-  let total = 0;
+  let itemsTotal = 0;
   for (const row of rows) {
     const c = calcPOLine(row);
     gross += c.gross;
     discount += c.discAmt;
     tax += c.taxAmt;
-    total += c.total;
+    itemsTotal += c.total;
   }
-  return { gross, discount, tax, total };
+  let addCost = 0;
+  for (const ac of additionalCosts) {
+    addCost += Number(ac.amount || 0);
+  }
+  const total = itemsTotal + addCost;
+  return { gross, discount, tax, addCost, total };
 }
 
 export function getBaseUnitName(

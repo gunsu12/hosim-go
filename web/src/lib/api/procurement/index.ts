@@ -5,17 +5,31 @@ import type {
   CreateSupplierDTO,
   UpdateSupplierDTO,
   SupplierListParams,
+  SupplierItemRecord,
+  UpsertSupplierItemDTO,
+  SupplierItemListParams,
   PRRecord,
   CreatePRDTO,
   UpdatePRDTO,
+  ApprovePRDTO,
+  SmartReorderQueryParams,
+  SmartReorderItemRecord,
+  WorkbenchPRItemParams,
+  WorkbenchPRItemRecord,
   LowStockSuggestionRecord,
   PRListParams,
   PORecord,
   CreatePODTO,
   UpdatePODTO,
+  CreatePOFromWorkbenchDTO,
+  CreatePOFromWorkbenchResponse,
+  CloseAndNewPODTO,
+  CloseAndNewPOResponse,
   POListParams,
   GRNRecord,
   CreateGRNDTO,
+  CreateDirectCashGRNDTO,
+  CreateDonationGRNDTO,
   ReturnRecord,
   CreateReturnDTO,
   ReceiptListParams,
@@ -82,6 +96,50 @@ export async function deleteSupplier(id: string): Promise<void> {
 }
 
 // ==========================================
+// 1B. SUPPLIER ITEMS (KATALOG HARGA PBF)
+// ==========================================
+export async function listSupplierItems(
+  params?: SupplierItemListParams,
+): Promise<ProcurementPaginatedResult<SupplierItemRecord>> {
+  const q = new URLSearchParams();
+  if (params?.supplier_id) q.set('supplier_id', params.supplier_id);
+  if (params?.item_id) q.set('item_id', params.item_id);
+  if (params?.is_preferred !== undefined) q.set('is_preferred', String(params.is_preferred));
+  if (params?.is_active !== undefined) q.set('is_active', String(params.is_active));
+  if (params?.search) q.set('search', params.search);
+  if (params?.page) q.set('page', String(params.page));
+  if (params?.limit) q.set('limit', String(params.limit));
+  const qs = q.toString() ? `?${q.toString()}` : '';
+  const res = await authFetch<SupplierItemRecord[]>(`/procurement/supplier-items${qs}`);
+  return {
+    data: res.data || [],
+    meta: res.meta || defaultMeta(res.data?.length || 0, params?.page, params?.limit),
+  };
+}
+
+export async function createSupplierItem(payload: UpsertSupplierItemDTO): Promise<SupplierItemRecord> {
+  const res = await authFetch<SupplierItemRecord>('/procurement/supplier-items', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function updateSupplierItem(id: string, payload: UpsertSupplierItemDTO): Promise<SupplierItemRecord> {
+  const res = await authFetch<SupplierItemRecord>(`/procurement/supplier-items/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function deleteSupplierItem(id: string): Promise<void> {
+  await authFetch<null>(`/procurement/supplier-items/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+// ==========================================
 // 2. PURCHASE REQUISITIONS (PR)
 // ==========================================
 export async function listRequisitions(
@@ -90,8 +148,11 @@ export async function listRequisitions(
   const q = new URLSearchParams();
   if (params?.search) q.set('search', params.search);
   if (params?.department_id) q.set('department_id', params.department_id);
+  if (params?.product_line_id) q.set('product_line_id', params.product_line_id);
+  if (params?.order_category) q.set('order_category', params.order_category);
   if (params?.status) q.set('status', params.status);
   if (params?.priority) q.set('priority', params.priority);
+  if (params?.is_cito !== undefined) q.set('is_cito', String(params.is_cito));
   if (params?.page) q.set('page', String(params.page));
   if (params?.limit) q.set('limit', String(params.limit));
   const qs = q.toString() ? `?${q.toString()}` : '';
@@ -149,10 +210,59 @@ export async function submitRequisition(id: string): Promise<PRRecord> {
   return res.data;
 }
 
-export async function approveRequisition(id: string): Promise<PRRecord> {
+export async function approveRequisition(id: string, payload?: ApprovePRDTO): Promise<PRRecord> {
   const res = await authFetch<PRRecord>(`/procurement/requisitions/${encodeURIComponent(id)}/approve`, {
     method: 'POST',
+    body: payload ? JSON.stringify(payload) : undefined,
   });
+  return res.data;
+}
+
+export async function getSmartReorderSuggestions(
+  params?: SmartReorderQueryParams,
+): Promise<SmartReorderItemRecord[]> {
+  const q = new URLSearchParams();
+  if (params?.storage_id) q.set('storage_id', params.storage_id);
+  if (params?.product_line_id) q.set('product_line_id', params.product_line_id);
+  if (params?.order_category) q.set('order_category', params.order_category);
+  if (params?.supplier_id) q.set('supplier_id', params.supplier_id);
+  if (params?.target) q.set('target', params.target);
+  if (params?.on_hand_scope) q.set('on_hand_scope', params.on_hand_scope);
+  if (params?.show_mode) q.set('show_mode', params.show_mode);
+  if (params?.usage_window_days) q.set('usage_window_days', String(params.usage_window_days));
+  if (params?.limit) q.set('limit', String(params.limit));
+  const qs = q.toString() ? `?${q.toString()}` : '';
+  const res = await authFetch<SmartReorderItemRecord[]>(`/procurement/requisitions/reorder-suggestions${qs}`);
+  return res.data || [];
+}
+
+export async function listApprovedPRItems(
+  params?: WorkbenchPRItemParams,
+): Promise<ProcurementPaginatedResult<WorkbenchPRItemRecord>> {
+  const q = new URLSearchParams();
+  if (params?.storage_id) q.set('storage_id', params.storage_id);
+  if (params?.product_line_id) q.set('product_line_id', params.product_line_id);
+  if (params?.order_category) q.set('order_category', params.order_category);
+  if (params?.pr_number) q.set('pr_number', params.pr_number);
+  if (params?.sort_by_on_hand !== undefined) q.set('sort_by_on_hand', String(params.sort_by_on_hand));
+  if (params?.page) q.set('page', String(params.page));
+  if (params?.limit) q.set('limit', String(params.limit));
+  const qs = q.toString() ? `?${q.toString()}` : '';
+  const res = await authFetch<WorkbenchPRItemRecord[]>(`/procurement/requisitions/approved-items${qs}`);
+  return {
+    data: res.data || [],
+    meta: res.meta || defaultMeta(res.data?.length || 0, params?.page, params?.limit),
+  };
+}
+
+export async function closeRequisitionItem(prId: string, itemId: string, reason?: string): Promise<PRRecord> {
+  const res = await authFetch<PRRecord>(
+    `/procurement/requisitions/${encodeURIComponent(prId)}/items/${encodeURIComponent(itemId)}/close`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ reason: reason || '' }),
+    },
+  );
   return res.data;
 }
 
@@ -251,6 +361,42 @@ export async function cancelPurchaseOrder(id: string, reason?: string): Promise<
   return res.data;
 }
 
+export async function getOpenPOQty(params: {
+  item_ids: string[];
+  storage_id?: string;
+}): Promise<Record<string, string | number>> {
+  if (!params.item_ids.length) return {};
+  const q = new URLSearchParams();
+  q.set('item_ids', params.item_ids.join(','));
+  if (params.storage_id) q.set('storage_id', params.storage_id);
+  const res = await authFetch<Record<string, string | number>>(`/procurement/purchase-orders/open-qty?${q.toString()}`);
+  return res.data || {};
+}
+
+export async function createPOsFromWorkbench(
+  payload: CreatePOFromWorkbenchDTO,
+): Promise<CreatePOFromWorkbenchResponse> {
+  const res = await authFetch<CreatePOFromWorkbenchResponse>('/procurement/purchase-orders/from-pr-workbench', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function closeAndNewPurchaseOrder(
+  id: string,
+  payload: CloseAndNewPODTO,
+): Promise<CloseAndNewPOResponse> {
+  const res = await authFetch<CloseAndNewPOResponse>(
+    `/procurement/purchase-orders/${encodeURIComponent(id)}/close-and-new`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+  return res.data;
+}
+
 // ==========================================
 // 4. GOODS RECEIPTS (GRN)
 // ==========================================
@@ -260,6 +406,7 @@ export async function listGoodsReceipts(
   const q = new URLSearchParams();
   if (params?.search) q.set('search', params.search);
   if (params?.supplier_id) q.set('supplier_id', params.supplier_id);
+  if (params?.receipt_type) q.set('receipt_type', params.receipt_type);
   if (params?.status) q.set('status', params.status);
   if (params?.page) q.set('page', String(params.page));
   if (params?.limit) q.set('limit', String(params.limit));
@@ -278,6 +425,22 @@ export async function getGoodsReceiptById(id: string): Promise<GRNRecord> {
 
 export async function createGoodsReceipt(payload: CreateGRNDTO): Promise<GRNRecord> {
   const res = await authFetch<GRNRecord>('/procurement/goods-receipts', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function createDirectCashGRN(payload: CreateDirectCashGRNDTO): Promise<GRNRecord> {
+  const res = await authFetch<GRNRecord>('/procurement/goods-receipts/direct-cash', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function createDonationGRN(payload: CreateDonationGRNDTO): Promise<GRNRecord> {
+  const res = await authFetch<GRNRecord>('/procurement/goods-receipts/donation', {
     method: 'POST',
     body: JSON.stringify(payload),
   });

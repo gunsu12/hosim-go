@@ -324,10 +324,34 @@ export const navigationStructure: MenuItem[] = [
         permission: "procurement:supplier:read",
       },
       {
+        id: "procurement-supplier-items",
+        label: "Katalog Harga PBF",
+        badge: null,
+        permission: "procurement:supplier:read",
+      },
+      {
+        id: "procurement-reorder",
+        label: "Re-order Pembelian (PR)",
+        badge: null,
+        permission: "procurement:requisition:read",
+      },
+      {
         id: "procurement-requisitions",
         label: "Usulan Pengadaan (PR)",
         badge: "PR",
         permission: "procurement:requisition:read",
+      },
+      {
+        id: "procurement-pr-approval",
+        label: "Approval PR",
+        badge: null,
+        permission: "procurement:requisition:approve",
+      },
+      {
+        id: "procurement-pr-to-po",
+        label: "Daftar PR to PO",
+        badge: null,
+        permission: "procurement:po:write",
       },
     ],
   },
@@ -348,6 +372,18 @@ export const navigationStructure: MenuItem[] = [
         label: "Penerimaan Barang (GRN)",
         badge: "GRN",
         permission: "procurement:receipt:read",
+      },
+      {
+        id: "procurement-direct-cash",
+        label: "Pembelian Tunai (Cash)",
+        badge: null,
+        permission: "procurement:receipt:write",
+      },
+      {
+        id: "procurement-donations",
+        label: "Penerimaan Donasi / Hibah",
+        badge: null,
+        permission: "procurement:receipt:write",
       },
       {
         id: "procurement-returns",

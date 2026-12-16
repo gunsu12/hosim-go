@@ -62,9 +62,15 @@
   } from '$lib/pages/inventory';
   import {
     SuppliersPage,
+    SupplierItemsPage,
     RequisitionsPage,
+    ReorderSuggestionsPage,
+    PRApprovalQueuePage,
+    PRToPOWorkbenchPage,
     PurchaseOrdersPage,
     GoodsReceiptsPage,
+    DirectCashPurchasePage,
+    DonationReceiptsPage,
     PurchaseReturnsPage,
     PurchaseInvoicesPage
   } from '$lib/pages/procurement';
@@ -345,12 +351,24 @@
         <!-- 4.5 PROCUREMENT (P2P) DOMAIN MODULES -->
         {:else if activeNav === 'procurement-suppliers'}
           <SuppliersPage />
+        {:else if activeNav === 'procurement-supplier-items'}
+          <SupplierItemsPage />
+        {:else if activeNav === 'procurement-reorder'}
+          <ReorderSuggestionsPage />
         {:else if activeNav === 'procurement-requisitions'}
           <RequisitionsPage />
+        {:else if activeNav === 'procurement-pr-approval'}
+          <PRApprovalQueuePage />
+        {:else if activeNav === 'procurement-pr-to-po'}
+          <PRToPOWorkbenchPage />
         {:else if activeNav === 'procurement-purchase-orders'}
           <PurchaseOrdersPage />
         {:else if activeNav === 'procurement-goods-receipts'}
           <GoodsReceiptsPage />
+        {:else if activeNav === 'procurement-direct-cash'}
+          <DirectCashPurchasePage />
+        {:else if activeNav === 'procurement-donations'}
+          <DonationReceiptsPage />
         {:else if activeNav === 'procurement-returns'}
           <PurchaseReturnsPage />
         {:else if activeNav === 'procurement-invoices'}

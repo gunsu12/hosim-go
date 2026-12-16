@@ -56,10 +56,62 @@ export interface SupplierListParams {
   limit?: number;
 }
 
+export interface SupplierItemRecord {
+  id: string;
+  supplier_id: string;
+  supplier_code?: string;
+  supplier_name?: string;
+  item_id: string;
+  item_code?: string;
+  item_name?: string;
+  unit_id?: string;
+  supplier_item_code?: string;
+  supplier_item_name?: string;
+  unit_price: DecimalValue;
+  discount_1_percent: DecimalValue;
+  discount_2_percent: DecimalValue;
+  lead_time_days: number;
+  min_order_qty: DecimalValue;
+  is_preferred: boolean;
+  is_active: boolean;
+  last_quoted_date?: string;
+  notes?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UpsertSupplierItemDTO {
+  supplier_id: string;
+  item_id: string;
+  unit_id?: string;
+  supplier_item_code?: string;
+  supplier_item_name?: string;
+  unit_price: DecimalValue;
+  discount_1_percent?: DecimalValue;
+  discount_2_percent?: DecimalValue;
+  lead_time_days?: number;
+  min_order_qty?: DecimalValue;
+  is_preferred?: boolean;
+  is_active?: boolean;
+  last_quoted_date?: string;
+  notes?: string;
+}
+
+export interface SupplierItemListParams {
+  supplier_id?: string;
+  item_id?: string;
+  is_preferred?: boolean;
+  is_active?: boolean;
+  search?: string;
+  page?: number;
+  limit?: number;
+}
+
 // ==========================================
 // 2. PURCHASE REQUISITION (PR)
 // ==========================================
 export type PRStatus = 'DRAFT' | 'SUBMITTED' | 'APPROVED' | 'REJECTED' | 'CONVERTED' | 'CANCELLED';
+export type PRItemStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'CONVERTED' | 'CLOSED';
 export type PRPriority = 'NORMAL' | 'URGENT' | 'CITO';
 
 export interface PRItemRecord {
@@ -72,6 +124,12 @@ export interface PRItemRecord {
   ordered_qty: DecimalValue;
   remaining_qty: DecimalValue;
   estimated_unit_price: DecimalValue;
+  item_status: PRItemStatus;
+  rejection_reason?: string;
+  preferred_supplier_id?: string;
+  discount_1_percent: DecimalValue;
+  discount_2_percent: DecimalValue;
+  specifications?: string;
   notes?: string;
 }
 
@@ -80,6 +138,9 @@ export interface PRRecord {
   pr_number: string;
   department_id: string;
   target_storage_id?: string;
+  product_line_id?: string;
+  order_category?: OrderCategory;
+  is_cito: boolean;
   request_date: string;
   needed_by_date?: string;
   priority: PRPriority;
@@ -99,6 +160,7 @@ export interface PRRecord {
   created_at: string;
   created_by: string;
   updated_at: string;
+  updated_by?: string;
 }
 
 export interface PRItemInputDTO {
@@ -106,12 +168,19 @@ export interface PRItemInputDTO {
   unit_id?: string;
   requested_qty: DecimalValue;
   estimated_unit_price?: DecimalValue;
+  preferred_supplier_id?: string;
+  discount_1_percent?: DecimalValue;
+  discount_2_percent?: DecimalValue;
+  specifications?: string;
   notes?: string;
 }
 
 export interface CreatePRDTO {
   department_id: string;
   target_storage_id?: string;
+  product_line_id?: string;
+  order_category?: OrderCategory;
+  is_cito?: boolean;
   request_date: string;
   needed_by_date?: string;
   priority?: PRPriority;
@@ -120,6 +189,98 @@ export interface CreatePRDTO {
 }
 
 export type UpdatePRDTO = CreatePRDTO;
+
+export interface PRItemDecisionDTO {
+  pr_item_id: string;
+  approved: boolean;
+  rejection_reason?: string;
+}
+
+export interface ApprovePRDTO {
+  items?: PRItemDecisionDTO[];
+}
+
+export interface SmartReorderQueryParams {
+  storage_id?: string;
+  product_line_id?: string;
+  order_category?: string;
+  supplier_id?: string;
+  target?: 'MIN' | 'MAKS';
+  on_hand_scope?: 'LOCATION' | 'ALL';
+  show_mode?: 'NEEDED_ONLY' | 'ALL';
+  usage_window_days?: number;
+  limit?: number;
+}
+
+export interface SmartReorderItemRecord {
+  storage_id: string;
+  item_id: string;
+  item_code: string;
+  item_name: string;
+  product_line_id?: string;
+  product_line_name?: string;
+  order_category: OrderCategory;
+  unit_id: string;
+  unit_name: string;
+  conversion_factor: DecimalValue;
+  min_stock: DecimalValue;
+  max_stock: DecimalValue;
+  avg_daily_usage: DecimalValue;
+  on_hand_location: DecimalValue;
+  on_hand_all: DecimalValue;
+  open_pr_qty: DecimalValue;
+  open_po_qty: DecimalValue;
+  recommended_qty: DecimalValue;
+  suggested_order_qty: DecimalValue;
+  preferred_supplier_id?: string;
+  preferred_supplier_code?: string;
+  preferred_supplier_name?: string;
+  last_unit_price: DecimalValue;
+  discount_1_percent: DecimalValue;
+  discount_2_percent: DecimalValue;
+}
+
+export interface WorkbenchPRItemParams {
+  storage_id?: string;
+  product_line_id?: string;
+  order_category?: string;
+  pr_number?: string;
+  sort_by_on_hand?: boolean;
+  page?: number;
+  limit?: number;
+}
+
+export interface WorkbenchPRItemRecord {
+  pr_item_id: string;
+  pr_id: string;
+  pr_number: string;
+  department_id: string;
+  target_storage_id?: string;
+  product_line_id?: string;
+  pr_is_cito: boolean;
+  item_id: string;
+  item_code: string;
+  item_name: string;
+  order_category: OrderCategory;
+  unit_id: string;
+  unit_name: string;
+  conversion_factor: DecimalValue;
+  requested_qty: DecimalValue;
+  ordered_qty: DecimalValue;
+  remaining_qty: DecimalValue;
+  estimated_unit_price: DecimalValue;
+  discount_1_percent: DecimalValue;
+  discount_2_percent: DecimalValue;
+  preferred_supplier_id?: string;
+  preferred_supplier_code?: string;
+  preferred_supplier_name?: string;
+  specifications?: string;
+  on_hand_location: DecimalValue;
+  on_hand_all: DecimalValue;
+  open_po_qty: DecimalValue;
+  min_stock: DecimalValue;
+  max_stock: DecimalValue;
+}
 
 export interface LowStockSuggestionRecord {
   storage_id: string;
@@ -135,8 +296,11 @@ export interface LowStockSuggestionRecord {
 export interface PRListParams {
   search?: string;
   department_id?: string;
+  product_line_id?: string;
+  order_category?: OrderCategory;
   status?: PRStatus;
   priority?: PRPriority;
+  is_cito?: boolean;
   page?: number;
   limit?: number;
 }
@@ -163,6 +327,33 @@ export type POStatus =
   | 'CLOSED'
   | 'CANCELLED';
 
+export type PurchaseType = 'ROUTINE' | 'NON_ROUTINE' | 'CITO';
+export type DeliveryTerm = 'BUYER_WAREHOUSE' | 'SUPPLIER_WAREHOUSE' | 'CIF' | 'FOB';
+export type BudgetCategory = 'ROUTINE' | 'NON_ROUTINE' | 'EMERGENCY' | 'HIBAH';
+export type POCloseReasonCode =
+  | 'SUPPLIER_DELAY'
+  | 'OUT_OF_STOCK'
+  | 'PRICE_CHANGE'
+  | 'SUPPLIER_SWITCH'
+  | 'QUALITY_ISSUE'
+  | 'PARTIAL_CANCEL'
+  | 'OTHER';
+
+export interface POAdditionalCostRecord {
+  id: string;
+  cost_type: string;
+  description: string;
+  amount: DecimalValue;
+  coa_code?: string;
+}
+
+export interface POAdditionalCostInputDTO {
+  cost_type: string;
+  description: string;
+  amount: DecimalValue;
+  coa_code?: string;
+}
+
 export interface POItemRecord {
   id: string;
   pr_item_id?: string;
@@ -175,13 +366,19 @@ export interface POItemRecord {
   received_qty: DecimalValue;
   remaining_qty: DecimalValue;
   returned_qty: DecimalValue;
+  is_bonus: boolean;
+  supplier_item_code?: string;
+  budget_category: BudgetCategory;
   unit_hna: DecimalValue;
   unit_price: DecimalValue;
   discount_percent: DecimalValue;
   discount_amount: DecimalValue;
+  discount_2_percent: DecimalValue;
+  discount_2_amount: DecimalValue;
   tax_percent: DecimalValue;
   tax_amount: DecimalValue;
   line_total: DecimalValue;
+  specifications?: string;
 }
 
 export interface PORecord {
@@ -192,8 +389,18 @@ export interface PORecord {
   order_category: OrderCategory;
   target_storage_id?: string;
   order_date: string;
+  expired_date?: string;
   expected_delivery_date?: string;
+  is_cito: boolean;
+  purchase_type: PurchaseType;
+  product_line_id?: string;
+  cost_center_id?: string;
+  delivery_term: DeliveryTerm;
+  reference_number?: string;
+  secondary_reference_number?: string;
   payment_term_days: number;
+  payment_terms_note?: string;
+  use_installment_terms: boolean;
   is_tax_capitalized: boolean;
   pharmacist_name?: string;
   pharmacist_sipa?: string;
@@ -201,6 +408,7 @@ export interface PORecord {
   subtotal: DecimalValue;
   discount_amount: DecimalValue;
   tax_amount: DecimalValue;
+  additional_cost_amount: DecimalValue;
   total_amount: DecimalValue;
   submitted_at?: string;
   submitted_by?: string;
@@ -211,14 +419,19 @@ export interface PORecord {
   closed_at?: string;
   closed_by?: string;
   close_reason?: string;
+  close_reason_code?: POCloseReasonCode;
+  replaced_by_po_id?: string;
+  replaces_po_id?: string;
   cancelled_at?: string;
   cancelled_by?: string;
   cancel_reason?: string;
   notes?: string;
   items?: POItemRecord[];
+  additional_costs?: POAdditionalCostRecord[];
   created_at: string;
   created_by: string;
   updated_at: string;
+  updated_by?: string;
 }
 
 export interface POItemInputDTO {
@@ -226,11 +439,17 @@ export interface POItemInputDTO {
   item_id: string;
   unit_id?: string;
   ordered_qty: DecimalValue;
+  is_bonus?: boolean;
+  supplier_item_code?: string;
+  budget_category?: BudgetCategory;
   unit_hna?: DecimalValue;
   unit_price: DecimalValue;
   discount_percent?: DecimalValue;
   discount_amount?: DecimalValue;
+  discount_2_percent?: DecimalValue;
+  discount_2_amount?: DecimalValue;
   tax_percent?: DecimalValue;
+  specifications?: string;
 }
 
 export interface CreatePODTO {
@@ -238,16 +457,69 @@ export interface CreatePODTO {
   order_category: OrderCategory;
   target_storage_id?: string;
   order_date: string;
+  expired_date?: string;
   expected_delivery_date?: string;
+  is_cito?: boolean;
+  purchase_type?: PurchaseType;
+  product_line_id?: string;
+  cost_center_id?: string;
+  delivery_term?: DeliveryTerm;
+  reference_number?: string;
+  secondary_reference_number?: string;
   payment_term_days?: number;
+  payment_terms_note?: string;
+  use_installment_terms?: boolean;
   is_tax_capitalized: boolean;
   pharmacist_name?: string;
   pharmacist_sipa?: string;
   notes?: string;
   items: POItemInputDTO[];
+  additional_costs?: POAdditionalCostInputDTO[];
 }
 
 export type UpdatePODTO = CreatePODTO;
+
+export interface WorkbenchConvertItemDTO {
+  pr_item_id: string;
+  supplier_id: string;
+  order_qty: DecimalValue;
+  unit_price: DecimalValue;
+  discount_1_percent?: DecimalValue;
+  discount_2_percent?: DecimalValue;
+  tax_percent?: DecimalValue;
+  is_bonus?: boolean;
+  specifications?: string;
+}
+
+export interface CreatePOFromWorkbenchDTO {
+  target_storage_id?: string;
+  order_date: string;
+  expected_delivery_date?: string;
+  purchase_type?: PurchaseType;
+  is_cito?: boolean;
+  delivery_term?: DeliveryTerm;
+  notes?: string;
+  items: WorkbenchConvertItemDTO[];
+}
+
+export interface CreatePOFromWorkbenchResponse {
+  created_pos: PORecord[];
+  group_count: number;
+}
+
+export interface CloseAndNewPODTO {
+  close_reason_code: POCloseReasonCode;
+  close_reason: string;
+  new_supplier_id?: string;
+  use_latest_price?: boolean;
+  order_date?: string;
+  notes?: string;
+}
+
+export interface CloseAndNewPOResponse {
+  closed_po: PORecord;
+  new_po: PORecord;
+}
 
 export interface POListParams {
   search?: string;
@@ -262,10 +534,11 @@ export interface POListParams {
 // 4. GOODS RECEIPT (GRN) & PURCHASE RETURN
 // ==========================================
 export type ReceiptDocStatus = 'DRAFT' | 'POSTED' | 'CANCELLED';
+export type ReceiptType = 'PO_RECEIPT' | 'DIRECT_CASH' | 'DONATION';
 
 export interface GRNItemRecord {
   id: string;
-  po_item_id: string;
+  po_item_id?: string;
   item_id: string;
   item_type: string;
   unit_id: string;
@@ -276,9 +549,11 @@ export interface GRNItemRecord {
   base_qty: DecimalValue;
   batch_number?: string;
   expired_date?: string;
+  is_bonus: boolean;
   unit_hna: DecimalValue;
   unit_price: DecimalValue;
   discount_amount: DecimalValue;
+  discount_2_amount: DecimalValue;
   tax_amount: DecimalValue;
   line_total: DecimalValue;
   base_hpp: DecimalValue;
@@ -290,16 +565,21 @@ export interface GRNItemRecord {
 export interface GRNRecord {
   id: string;
   grn_number: string;
-  purchase_order_id: string;
-  supplier_id: string;
+  receipt_type: ReceiptType;
+  purchase_order_id?: string;
+  supplier_id?: string;
+  donor_name?: string;
   storage_id?: string;
   delivery_note_number: string;
   received_date: string;
   is_tax_capitalized: boolean;
   gr_ir_coa_code: string;
+  cash_coa_code?: string;
+  donation_coa_code?: string;
   subtotal: DecimalValue;
   discount_amount: DecimalValue;
   tax_amount: DecimalValue;
+  additional_cost_amount: DecimalValue;
   total_amount: DecimalValue;
   status: ReceiptDocStatus;
   journal_entry_id?: string;
@@ -309,6 +589,44 @@ export interface GRNRecord {
   items?: GRNItemRecord[];
   created_at: string;
   created_by: string;
+}
+
+export interface DirectReceiptItemInputDTO {
+  item_id: string;
+  unit_id?: string;
+  received_qty: DecimalValue;
+  unit_hna?: DecimalValue;
+  unit_price?: DecimalValue;
+  discount_amount?: DecimalValue;
+  discount_2_amount?: DecimalValue;
+  tax_percent?: DecimalValue;
+  is_bonus?: boolean;
+  batch_number?: string;
+  expired_date?: string;
+  serial_number?: string;
+}
+
+export interface CreateDirectCashGRNDTO {
+  supplier_id?: string;
+  storage_id: string;
+  delivery_note_number: string;
+  received_date: string;
+  is_tax_capitalized?: boolean;
+  cash_coa_code?: string;
+  additional_cost_amount?: DecimalValue;
+  notes?: string;
+  items: DirectReceiptItemInputDTO[];
+}
+
+export interface CreateDonationGRNDTO {
+  donor_name: string;
+  supplier_id?: string;
+  storage_id: string;
+  delivery_note_number: string;
+  received_date: string;
+  donation_coa_code?: string;
+  notes?: string;
+  items: DirectReceiptItemInputDTO[];
 }
 
 export interface GRNItemInputDTO {
@@ -387,6 +705,7 @@ export interface CreateReturnDTO {
 export interface ReceiptListParams {
   search?: string;
   supplier_id?: string;
+  receipt_type?: ReceiptType;
   status?: ReceiptDocStatus;
   page?: number;
   limit?: number;
@@ -425,6 +744,7 @@ export interface InvoiceRecord {
   subtotal: DecimalValue;
   discount_amount: DecimalValue;
   tax_amount: DecimalValue;
+  additional_cost_amount?: DecimalValue;
   total_amount: DecimalValue;
   paid_amount: DecimalValue;
   remaining_amount: DecimalValue;
@@ -459,6 +779,7 @@ export interface CreateInvoiceDTO {
   invoice_date: string;
   due_date?: string;
   gr_ir_coa_code?: string;
+  additional_cost_amount?: DecimalValue;
   notes?: string;
   items: InvoiceItemInputDTO[];
 }

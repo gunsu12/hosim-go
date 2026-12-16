@@ -11,12 +11,21 @@ export interface StorageRecord {
 export type MovementType =
   | 'DISPENSE'
   | 'PURCHASE_RECEIPT'
+  | 'DIRECT_PURCHASE'
+  | 'DONATION_RECEIPT'
   | 'PURCHASE_RETURN'
   | 'TRANSFER_IN'
   | 'TRANSFER_OUT'
   | 'OPNAME_ADJUSTMENT';
 
-export type ReferenceType = 'DISPENSING' | 'PO_RECEIPT' | 'PO_RETURN' | 'TRANSFER' | 'OPNAME';
+export type ReferenceType =
+  | 'DISPENSING'
+  | 'PO_RECEIPT'
+  | 'DIRECT_PURCHASE'
+  | 'DONATION_RECEIPT'
+  | 'PO_RETURN'
+  | 'TRANSFER'
+  | 'OPNAME';
 
 export type DecimalValue = string | number;
 
@@ -114,4 +123,16 @@ export interface InventoryPaginationMeta {
 export interface InventoryPaginatedResult<T> {
   data: T[];
   meta: InventoryPaginationMeta;
+}
+
+export interface ItemStockIntelligence {
+  item_id: string;
+  storage_id: string;
+  on_hand_location: DecimalValue;
+  on_hand_all: DecimalValue;
+  reserved_location: DecimalValue;
+  available_location: DecimalValue;
+  min_stock: DecimalValue;
+  max_stock: DecimalValue;
+  avg_daily_usage: DecimalValue;
 }
