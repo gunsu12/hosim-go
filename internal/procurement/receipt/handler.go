@@ -55,6 +55,8 @@ func (h *Handler) RegisterRoutes(router *gin.RouterGroup) {
 	{
 		grns.GET("", middleware.RequirePermission("procurement:receipt:read"), h.ListGRNs)
 		grns.POST("", middleware.RequirePermission("procurement:receipt:create"), h.CreateGRNDraft)
+		grns.POST("/direct-cash", middleware.RequirePermission("procurement:receipt:create"), h.CreateDirectCashGRNDraft)
+		grns.POST("/donation", middleware.RequirePermission("procurement:receipt:create"), h.CreateDonationGRNDraft)
 		grns.GET("/:id", middleware.RequirePermission("procurement:receipt:read"), h.GetGRNByID)
 		grns.POST("/:id/post", middleware.RequirePermission("procurement:receipt:post"), h.PostGRN)
 		grns.POST("/:id/cancel", middleware.RequirePermission("procurement:receipt:cancel"), h.CancelGRN)
@@ -92,6 +94,36 @@ func (h *Handler) CreateGRNDraft(c *gin.Context) {
 		return
 	}
 	response.Success(c, http.StatusCreated, "Draf GRN berhasil dibuat", res)
+}
+
+// CreateDirectCashGRNDraft membuat draf Pembelian Tunai Langsung tanpa PO.
+func (h *Handler) CreateDirectCashGRNDraft(c *gin.Context) {
+	var req CreateDirectCashGRNRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Format request pembelian tunai tidak valid", nil)
+		return
+	}
+	res, err := h.service.CreateDirectCashGRNDraft(enrichAuditContext(c), req, getOperator(c))
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	response.Success(c, http.StatusCreated, "Draf pembelian tunai berhasil dibuat", res)
+}
+
+// CreateDonationGRNDraft membuat draf Penerimaan Donasi / Hibah barang.
+func (h *Handler) CreateDonationGRNDraft(c *gin.Context) {
+	var req CreateDonationGRNRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Format request penerimaan donasi tidak valid", nil)
+		return
+	}
+	res, err := h.service.CreateDonationGRNDraft(enrichAuditContext(c), req, getOperator(c))
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	response.Success(c, http.StatusCreated, "Draf penerimaan donasi berhasil dibuat", res)
 }
 
 func (h *Handler) GetGRNByID(c *gin.Context) {
@@ -203,6 +235,7 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		errors.Is(err, ErrOverInvoiceGRN),
 		errors.Is(err, ErrGRNNotPostedForInvoice),
 		errors.Is(err, ErrReturnGRNInvalid),
+		errors.Is(err, ErrGRNNotMatchableForInvoice),
 		errors.Is(err, purchaseorder.ErrPOOverReceive),
 		errors.Is(err, purchaseorder.ErrPOOverReturn),
 		errors.Is(err, purchaseorder.ErrPONotReceivable),
@@ -217,6 +250,9 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 	case errors.Is(err, ErrGRNEmptyItems),
 		errors.Is(err, ErrReturnEmptyItems),
 		errors.Is(err, ErrReturnReasonRequired),
+		errors.Is(err, ErrDonorNameRequired),
+		errors.Is(err, ErrInvalidReceiptType),
+		errors.Is(err, ErrInvalidAdditionalCost),
 		errors.Is(err, ErrIdempotencyRequired),
 		errors.Is(err, ErrInvalidQuantity),
 		errors.Is(err, ErrInvalidDateFormat),
@@ -237,6 +273,12 @@ func parseListParams(c *gin.Context) (ListParams, int, int) {
 		SupplierID: strings.TrimSpace(c.Query("supplier_id")),
 		Page:       page,
 		Limit:      limit,
+	}
+	if rt := strings.TrimSpace(c.Query("receipt_type")); rt != "" {
+		r := ReceiptType(strings.ToUpper(rt))
+		if r.IsValid() {
+			params.ReceiptType = &r
+		}
 	}
 	if st := strings.TrimSpace(c.Query("status")); st != "" {
 		s := DocStatus(strings.ToUpper(st))

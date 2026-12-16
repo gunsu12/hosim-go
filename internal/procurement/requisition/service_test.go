@@ -9,6 +9,7 @@ import (
 	"uuid"
 
 	"hosim-go/internal/procurement"
+	"hosim-go/internal/procurement/supplier"
 	"hosim-go/pkg/enums"
 
 	"github.com/shopspring/decimal"
@@ -120,11 +121,111 @@ func (f *fakePRRepo) UpdateItemOrderedQty(_ context.Context, item *PurchaseRequi
 func (f *fakePRRepo) CountUnfinishedItems(_ context.Context, prID string) (int64, error) {
 	var count int64
 	for _, it := range f.items {
-		if it.PurchaseRequisitionID == prID && it.OrderedQty.LessThan(it.RequestedQty) {
+		if it.PurchaseRequisitionID == prID && it.OrderedQty.LessThan(it.RequestedQty) &&
+			it.ItemStatus != PRItemStatusRejected && it.ItemStatus != PRItemStatusClosed && it.ItemStatus != PRItemStatusConverted {
 			count++
 		}
 	}
 	return count, nil
+}
+
+func (f *fakePRRepo) UpdateItem(_ context.Context, item *PurchaseRequisitionItem) error {
+	cp := *item
+	f.items[item.ID] = &cp
+	return nil
+}
+
+func (f *fakePRRepo) AggregateOpenPRQtyByItems(_ context.Context, itemIDs []string, storageID *string) (map[string]decimal.Decimal, error) {
+	want := make(map[string]struct{}, len(itemIDs))
+	for _, id := range itemIDs {
+		want[id] = struct{}{}
+	}
+	out := make(map[string]decimal.Decimal)
+	for _, it := range f.items {
+		if _, ok := want[it.ItemID]; !ok {
+			continue
+		}
+		pr, ok := f.prs[it.PurchaseRequisitionID]
+		if !ok {
+			continue
+		}
+		if pr.Status != PRStatusDraft && pr.Status != PRStatusSubmitted && pr.Status != PRStatusApproved {
+			continue
+		}
+		if it.ItemStatus != "" && it.ItemStatus != PRItemStatusPending && it.ItemStatus != PRItemStatusApproved {
+			continue
+		}
+		if storageID != nil && *storageID != "" && (pr.TargetStorageID == nil || *pr.TargetStorageID != *storageID) {
+			continue
+		}
+		rem := it.RemainingQty()
+		if rem.IsPositive() {
+			out[it.ItemID] = out[it.ItemID].Add(rem.Mul(it.ConversionFactor))
+		}
+	}
+	return out, nil
+}
+
+func (f *fakePRRepo) ListApprovedItemsForWorkbench(_ context.Context, _ WorkbenchPRItemFilter) ([]WorkbenchPRItemRow, int64, error) {
+	var out []WorkbenchPRItemRow
+	for _, it := range f.items {
+		pr, ok := f.prs[it.PurchaseRequisitionID]
+		if !ok || pr.Status != PRStatusApproved || it.ItemStatus != PRItemStatusApproved || !it.RemainingQty().IsPositive() {
+			continue
+		}
+		out = append(out, WorkbenchPRItemRow{
+			PRItemID:            it.ID,
+			PRID:                pr.ID,
+			PRNumber:            pr.PRNumber,
+			DepartmentID:        pr.DepartmentID,
+			TargetStorageID:     pr.TargetStorageID,
+			ProductLineID:       pr.ProductLineID,
+			OrderCategory:       pr.OrderCategory,
+			PRIsCito:            pr.IsCito,
+			ItemID:              it.ItemID,
+			UnitID:              it.UnitID,
+			UnitName:            it.UnitName,
+			ConversionFactor:    it.ConversionFactor,
+			RequestedQty:        it.RequestedQty,
+			OrderedQty:          it.OrderedQty,
+			EstimatedUnitPrice:  it.EstimatedUnitPrice,
+			PreferredSupplierID: it.PreferredSupplierID,
+			Discount1Percent:    it.Discount1Percent,
+			Discount2Percent:    it.Discount2Percent,
+			Specifications:      it.Specifications,
+		})
+	}
+	return out, int64(len(out)), nil
+}
+
+func (f *fakePRRepo) FindApprovedItemInfo(_ context.Context, prItemID string) (*ApprovedPRItemInfo, error) {
+	it, ok := f.items[prItemID]
+	if !ok {
+		return nil, ErrPRItemNotFound
+	}
+	pr, ok := f.prs[it.PurchaseRequisitionID]
+	if !ok || pr.Status != PRStatusApproved || it.ItemStatus != PRItemStatusApproved || !it.RemainingQty().IsPositive() {
+		return nil, ErrPRItemNotFound
+	}
+	return &ApprovedPRItemInfo{
+		PRItemID:            it.ID,
+		PRID:                pr.ID,
+		PRNumber:            pr.PRNumber,
+		TargetStorageID:     pr.TargetStorageID,
+		ProductLineID:       pr.ProductLineID,
+		OrderCategory:       pr.OrderCategory,
+		IsCito:              pr.IsCito,
+		ItemID:              it.ItemID,
+		UnitID:              it.UnitID,
+		UnitName:            it.UnitName,
+		ConversionFactor:    it.ConversionFactor,
+		RemainingQty:        it.RemainingQty(),
+		EstimatedUnitPrice:  it.EstimatedUnitPrice,
+		PreferredSupplierID: it.PreferredSupplierID,
+		Discount1Percent:    it.Discount1Percent,
+		Discount2Percent:    it.Discount2Percent,
+		Specifications:      it.Specifications,
+	}, nil
 }
 
 type fakeCatalog struct {
@@ -292,5 +393,187 @@ func TestPRLifecycleAndConsumeForPO(t *testing.T) {
 	}
 	if _, err := svc.Approve(ctx, pr2.ID, "staff-b"); !errors.Is(err, ErrPRMakerCheckerViolation) {
 		t.Fatalf("expected ErrPRMakerCheckerViolation when submitter approves PR, got %v", err)
+	}
+}
+
+type fakeInvStockPort struct {
+	balances []procurement.LowStockSnapshot
+	intel    map[string]procurement.StockIntelligenceSnapshot
+}
+
+func (f *fakeInvStockPort) ReceivePurchase(_ context.Context, _ procurement.StockReceiptInput) (*procurement.StockReceiptOutput, error) {
+	return nil, nil
+}
+func (f *fakeInvStockPort) ReturnPurchase(_ context.Context, _ procurement.StockReturnInput) (*procurement.StockReturnOutput, error) {
+	return nil, nil
+}
+func (f *fakeInvStockPort) ListLowStock(_ context.Context, _ procurement.LowStockFilter) ([]procurement.LowStockSnapshot, int64, error) {
+	return f.balances, int64(len(f.balances)), nil
+}
+func (f *fakeInvStockPort) GetStockIntelligence(_ context.Context, _ string, _ []string, _ int) (map[string]procurement.StockIntelligenceSnapshot, error) {
+	return f.intel, nil
+}
+func (f *fakeInvStockPort) ListBalancesForReplenishment(_ context.Context, _ procurement.ReplenishmentFilter) ([]procurement.LowStockSnapshot, error) {
+	return f.balances, nil
+}
+
+type fakeOpenPOReader struct {
+	open map[string]decimal.Decimal
+}
+
+func (f *fakeOpenPOReader) GetOpenPOQtyByItems(_ context.Context, _ []string, _ *string) (map[string]decimal.Decimal, error) {
+	return f.open, nil
+}
+
+type fakeSupplierPriceReader struct {
+	quotes map[string]supplier.SupplierItemQuote
+}
+
+func (f *fakeSupplierPriceReader) GetPreferredPricesByItems(_ context.Context, _ []string, _ *string) (map[string]supplier.SupplierItemQuote, error) {
+	return f.quotes, nil
+}
+
+func TestPRSmartReorderPartialApprovalAndCloseItem(t *testing.T) {
+	repo := newFakePRRepo()
+	pl := "pl-medis"
+	cat := &fakeCatalog{
+		items: map[string]*procurement.CatalogItemInfo{
+			"obat-1": {
+				ItemID:        "obat-1",
+				Code:          "OBT01",
+				Name:          "Paracetamol",
+				ItemType:      enums.ItemTypeMedication,
+				ProductLineID: &pl,
+				IsActive:      true,
+				Units: []procurement.CatalogUnitInfo{
+					{UnitID: "u-box", UnitName: "Box", ConversionFactor: decimal.NewFromInt(100), IsPurchaseUnit: true},
+				},
+			},
+			"obat-2": {
+				ItemID:        "obat-2",
+				Code:          "OBT02",
+				Name:          "Amoxicillin",
+				ItemType:      enums.ItemTypeMedication,
+				ProductLineID: &pl,
+				IsActive:      true,
+				Units: []procurement.CatalogUnitInfo{
+					{UnitID: "u-box", UnitName: "Box", ConversionFactor: decimal.NewFromInt(100), IsPurchaseUnit: true},
+				},
+			},
+		},
+	}
+
+	storageID := "gudang-utama"
+	invPort := &fakeInvStockPort{
+		balances: []procurement.LowStockSnapshot{
+			{StorageID: storageID, ItemID: "obat-1", AvailableQuantity: decimal.NewFromInt(100), MinStock: decimal.NewFromInt(200), MaxStock: decimal.NewFromInt(1000)},
+		},
+		intel: map[string]procurement.StockIntelligenceSnapshot{
+			"obat-1": {
+				ItemID:         "obat-1",
+				StorageID:      storageID,
+				OnHandLocation: decimal.NewFromInt(100),
+				OnHandAll:      decimal.NewFromInt(250),
+				MinStock:       decimal.NewFromInt(200),
+				MaxStock:       decimal.NewFromInt(1000),
+				AvgDailyUsage:  decimal.NewFromInt(25),
+			},
+		},
+	}
+	openPO := &fakeOpenPOReader{open: map[string]decimal.Decimal{"obat-1": decimal.NewFromInt(200)}}
+	priceReader := &fakeSupplierPriceReader{
+		quotes: map[string]supplier.SupplierItemQuote{
+			"obat-1": {
+				SupplierID:   "sup-1",
+				SupplierCode: "PBF01",
+				SupplierName: "PT PBF Utama",
+				ItemID:       "obat-1",
+				UnitPrice:    decimal.NewFromInt(45000),
+				IsPreferred:  true,
+			},
+		},
+	}
+
+	svc := NewService(repo, cat, fakeStorageReader{}, fakeDeptReader{}, invPort,
+		WithOpenOrderQtyReader(openPO),
+		WithSupplierPriceReader(priceReader),
+	)
+	ctx := context.Background()
+
+	// Buat PR dengan 2 item (obat-1 minta 2 box = 200 base unit -> openPR=200)
+	pr, err := svc.CreateDraft(ctx, CreatePRRequest{
+		DepartmentID:    "dept-1",
+		TargetStorageID: &storageID,
+		ProductLineID:   &pl,
+		RequestDate:     "2026-12-15",
+		Items: []RequisitionItemRequest{
+			{ItemID: "obat-1", RequestedQty: decimal.NewFromInt(2)},
+			{ItemID: "obat-2", RequestedQty: decimal.NewFromInt(5)},
+		},
+	}, "staff-1")
+	if err != nil {
+		t.Fatalf("CreateDraft failed: %v", err)
+	}
+
+	// Smart Reorder MAKS - LOCATION: 1000 - 100 - 200(openPR) - 200(openPO) = 500 base = 5 Box
+	reorders, err := svc.SuggestSmartReorder(ctx, SmartReorderQuery{
+		StorageID:   storageID,
+		Target:      "MAKS",
+		OnHandScope: "LOCATION",
+		ShowMode:    "NEEDED_ONLY",
+	})
+	if err != nil {
+		t.Fatalf("SuggestSmartReorder failed: %v", err)
+	}
+	if len(reorders) != 1 || !reorders[0].RecommendedQty.Equal(decimal.NewFromInt(500)) || !reorders[0].SuggestedOrderQty.Equal(decimal.NewFromInt(5)) {
+		t.Fatalf("expected 500 base / 5 Box reorder, got %+v", reorders)
+	}
+	if reorders[0].PreferredSupplierName != "PT PBF Utama" {
+		t.Fatalf("expected preferred supplier PBF Utama, got %+v", reorders[0])
+	}
+
+	var obat1Item, obat2Item PRItemResponse
+	for _, it := range pr.Items {
+		switch it.ItemID {
+		case "obat-1":
+			obat1Item = it
+		case "obat-2":
+			obat2Item = it
+		}
+	}
+
+	// Per-line approve: setujui obat-1, tolak obat-2
+	if _, err := svc.Submit(ctx, pr.ID, "staff-1"); err != nil {
+		t.Fatalf("Submit failed: %v", err)
+	}
+	rejReason := "Stok obat-2 masih berlebih di depo"
+	approved, err := svc.ApproveWithDecisions(ctx, pr.ID, ApprovePRRequest{
+		Items: []PRItemDecisionRequest{
+			{PRItemID: obat1Item.ID, Approved: true},
+			{PRItemID: obat2Item.ID, Approved: false, RejectionReason: &rejReason},
+		},
+	}, "approver-1")
+	if err != nil {
+		t.Fatalf("ApproveWithDecisions failed: %v", err)
+	}
+	statusByID := map[string]PRItemStatus{}
+	for _, it := range approved.Items {
+		statusByID[it.ID] = it.ItemStatus
+	}
+	if approved.Status != PRStatusApproved || statusByID[obat1Item.ID] != PRItemStatusApproved || statusByID[obat2Item.ID] != PRItemStatusRejected {
+		t.Fatalf("unexpected partial approval state: %+v", approved)
+	}
+
+	// CloseItem pada obat-1 harus menutup PR menjadi CONVERTED karena obat-2 sudah REJECTED
+	closed, err := svc.CloseItem(ctx, pr.ID, obat1Item.ID, ClosePRItemRequest{Reason: "Diadakan bulan depan"}, "approver-1")
+	if err != nil {
+		t.Fatalf("CloseItem failed: %v", err)
+	}
+	closedByID := map[string]PRItemStatus{}
+	for _, it := range closed.Items {
+		closedByID[it.ID] = it.ItemStatus
+	}
+	if closedByID[obat1Item.ID] != PRItemStatusClosed || closed.Status != PRStatusConverted {
+		t.Fatalf("expected CLOSED item & CONVERTED PR after closing last open line, got %+v", closed)
 	}
 }

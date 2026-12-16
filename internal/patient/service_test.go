@@ -539,7 +539,3 @@ func TestUpdatePatient_CustomerID(t *testing.T) {
 		t.Errorf("expected saved patient CustomerID to be nil, got %v", *savedPatient.CustomerID)
 	}
 }
-
-
-
-

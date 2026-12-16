@@ -49,38 +49,39 @@ var (
 
 // PurchaseInvoice adalah header dokumen faktur pembelian dari PBF / vendor.
 type PurchaseInvoice struct {
-	ID                  string                           `gorm:"primaryKey;size:36"`
-	InvoiceNumber       string                           `gorm:"size:50;not null;uniqueIndex:idx_purchase_invoices_number,where:deleted_at IS NULL"`
-	VendorInvoiceNumber string                           `gorm:"size:100;not null"`
-	TaxInvoiceNumber    *string                          `gorm:"size:100"`
-	SupplierID          string                           `gorm:"size:36;not null"`
-	InvoiceDate         time.Time                        `gorm:"type:date;not null"`
-	DueDate             time.Time                        `gorm:"type:date;not null"`
-	PayableCOACode      string                           `gorm:"column:payable_coa_code;size:50;not null"`
-	GRIRCOACode         string                           `gorm:"column:gr_ir_coa_code;size:50;not null"`
-	Subtotal            decimal.Decimal                  `gorm:"type:numeric(18,2);not null;default:0"`
-	DiscountAmount      decimal.Decimal                  `gorm:"type:numeric(18,2);not null;default:0"`
-	TaxAmount           decimal.Decimal                  `gorm:"type:numeric(18,2);not null;default:0"`
-	TotalAmount         decimal.Decimal                  `gorm:"type:numeric(18,2);not null;default:0"`
-	PaidAmount          decimal.Decimal                  `gorm:"type:numeric(18,2);not null;default:0"`
-	Status              InvoiceStatus                    `gorm:"size:20;not null;default:'DRAFT'"`
-	PaymentStatus       procurement.PayablePaymentStatus `gorm:"size:20;not null;default:'UNPAID'"`
-	IdempotencyKey      *string                          `gorm:"size:120"`
-	JournalEntryID      *string                          `gorm:"size:36"`
-	MatchedAt           *time.Time                       `gorm:"type:timestamptz"`
-	MatchedBy           *string                          `gorm:"size:50"`
-	PostedAt            *time.Time                       `gorm:"type:timestamptz"`
-	PostedBy            *string                          `gorm:"size:50"`
-	VoidedAt            *time.Time                       `gorm:"type:timestamptz"`
-	VoidedBy            *string                          `gorm:"size:50"`
-	VoidReason          *string                          `gorm:"type:text"`
-	Notes               *string                          `gorm:"type:text"`
-	CreatedAt           time.Time                        `gorm:"not null;default:CURRENT_TIMESTAMP"`
-	CreatedBy           string                           `gorm:"size:50;not null;default:'SYSTEM'"`
-	UpdatedAt           time.Time                        `gorm:"not null;default:CURRENT_TIMESTAMP"`
-	UpdatedBy           string                           `gorm:"size:50;not null;default:'SYSTEM'"`
-	DeletedAt           gorm.DeletedAt                   `gorm:"index"`
-	DeletedBy           *string                          `gorm:"size:50"`
+	ID                   string                           `gorm:"primaryKey;size:36"`
+	InvoiceNumber        string                           `gorm:"size:50;not null;uniqueIndex:idx_purchase_invoices_number,where:deleted_at IS NULL"`
+	VendorInvoiceNumber  string                           `gorm:"size:100;not null"`
+	TaxInvoiceNumber     *string                          `gorm:"size:100"`
+	SupplierID           string                           `gorm:"size:36;not null"`
+	InvoiceDate          time.Time                        `gorm:"type:date;not null"`
+	DueDate              time.Time                        `gorm:"type:date;not null"`
+	PayableCOACode       string                           `gorm:"column:payable_coa_code;size:50;not null"`
+	GRIRCOACode          string                           `gorm:"column:gr_ir_coa_code;size:50;not null"`
+	Subtotal             decimal.Decimal                  `gorm:"type:numeric(18,2);not null;default:0"`
+	DiscountAmount       decimal.Decimal                  `gorm:"type:numeric(18,2);not null;default:0"`
+	TaxAmount            decimal.Decimal                  `gorm:"type:numeric(18,2);not null;default:0"`
+	AdditionalCostAmount decimal.Decimal                  `gorm:"column:additional_cost_amount;type:numeric(18,2);not null;default:0"`
+	TotalAmount          decimal.Decimal                  `gorm:"type:numeric(18,2);not null;default:0"`
+	PaidAmount           decimal.Decimal                  `gorm:"type:numeric(18,2);not null;default:0"`
+	Status               InvoiceStatus                    `gorm:"size:20;not null;default:'DRAFT'"`
+	PaymentStatus        procurement.PayablePaymentStatus `gorm:"size:20;not null;default:'UNPAID'"`
+	IdempotencyKey       *string                          `gorm:"size:120"`
+	JournalEntryID       *string                          `gorm:"size:36"`
+	MatchedAt            *time.Time                       `gorm:"type:timestamptz"`
+	MatchedBy            *string                          `gorm:"size:50"`
+	PostedAt             *time.Time                       `gorm:"type:timestamptz"`
+	PostedBy             *string                          `gorm:"size:50"`
+	VoidedAt             *time.Time                       `gorm:"type:timestamptz"`
+	VoidedBy             *string                          `gorm:"size:50"`
+	VoidReason           *string                          `gorm:"type:text"`
+	Notes                *string                          `gorm:"type:text"`
+	CreatedAt            time.Time                        `gorm:"not null;default:CURRENT_TIMESTAMP"`
+	CreatedBy            string                           `gorm:"size:50;not null;default:'SYSTEM'"`
+	UpdatedAt            time.Time                        `gorm:"not null;default:CURRENT_TIMESTAMP"`
+	UpdatedBy            string                           `gorm:"size:50;not null;default:'SYSTEM'"`
+	DeletedAt            gorm.DeletedAt                   `gorm:"index"`
+	DeletedBy            *string                          `gorm:"size:50"`
 
 	Items []PurchaseInvoiceItem `gorm:"foreignKey:PurchaseInvoiceID;references:ID"`
 }

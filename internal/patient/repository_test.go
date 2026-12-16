@@ -337,6 +337,3 @@ func TestRepository_GetLastMedicalRecordNo_IgnoresNonNumeric(t *testing.T) {
 		t.Errorf("expected last RM to be '00000045', got '%s'", lastRM)
 	}
 }
-
-
-

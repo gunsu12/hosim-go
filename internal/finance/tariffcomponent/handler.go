@@ -68,8 +68,8 @@ func (h *Handler) Create(ctx *gin.Context) {
 
 func (h *Handler) List(ctx *gin.Context) {
 	params := ListParams{
-		Page:   1,
-		Limit:  10,
+		Page:          1,
+		Limit:         10,
 		Search:        ctx.Query("search"),
 		ComponentType: ctx.Query("component_type"),
 	}

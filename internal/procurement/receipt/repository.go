@@ -109,6 +109,9 @@ func (r *gormRepository) ListGRNs(ctx context.Context, params ListParams) ([]Goo
 	if params.SupplierID != "" {
 		q = q.Where("supplier_id = ?", params.SupplierID)
 	}
+	if params.ReceiptType != nil && params.ReceiptType.IsValid() {
+		q = q.Where("receipt_type = ?", *params.ReceiptType)
+	}
 	if params.Status != nil && params.Status.IsValid() {
 		q = q.Where("status = ?", *params.Status)
 	}
@@ -237,6 +240,9 @@ func (r *gormRepository) ListReturns(ctx context.Context, params ListParams) ([]
 	}
 	if params.SupplierID != "" {
 		q = q.Where("supplier_id = ?", params.SupplierID)
+	}
+	if params.ReceiptType != nil && params.ReceiptType.IsValid() {
+		q = q.Where("receipt_type = ?", *params.ReceiptType)
 	}
 	if params.Status != nil && params.Status.IsValid() {
 		q = q.Where("status = ?", *params.Status)

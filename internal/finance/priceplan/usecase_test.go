@@ -495,12 +495,12 @@ func TestLookupTariffUseCase_SpecificPricePlanSecurity(t *testing.T) {
 
 	createItem := func(planID string, price float64) *TariffPricePlanItem {
 		return &TariffPricePlanItem{
-			ID:              "item-" + planID,
-			PricePlanID:     planID,
-			ItemID:          itemID,
-			TariffClassID:   classID,
-			TotalBasePrice:  price,
-			IsActive:        true,
+			ID:             "item-" + planID,
+			PricePlanID:    planID,
+			ItemID:         itemID,
+			TariffClassID:  classID,
+			TotalBasePrice: price,
+			IsActive:       true,
 			Components: []TariffPricePlanItemComponent{
 				{ComponentID: "c1", BaseAmount: price},
 			},
@@ -682,4 +682,3 @@ func TestManageItems_DuplicateComponentDisallowed(t *testing.T) {
 		t.Fatalf("expected ErrDuplicateComponent, got %v", err)
 	}
 }
-

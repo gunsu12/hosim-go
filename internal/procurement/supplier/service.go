@@ -11,6 +11,8 @@ import (
 	"hosim-go/internal/database"
 	"hosim-go/internal/procurement"
 	"hosim-go/pkg/enums"
+
+	"github.com/shopspring/decimal"
 )
 
 const defaultPayableCOACode = "2110"
@@ -25,14 +27,26 @@ type Reader interface {
 	GetSupplierInfo(ctx context.Context, id string) (*SupplierSummary, error)
 }
 
-// Service mengelola master data pemasok / PBF rumah sakit (Jalur A).
+// ItemPriceReader membaca katalog harga & supplier preferensi untuk kebutuhan Smart Reorder, PR, dan PO.
+type ItemPriceReader interface {
+	GetPreferredPricesByItems(ctx context.Context, itemIDs []string, supplierID *string) (map[string]SupplierItemQuote, error)
+}
+
+// Service mengelola master data pemasok / PBF rumah sakit & katalog harga item (Jalur A).
 type Service interface {
 	Reader
+	ItemPriceReader
 	Create(ctx context.Context, req CreateSupplierRequest, operator string) (*SupplierResponse, error)
 	Update(ctx context.Context, id string, req UpdateSupplierRequest, operator string) (*SupplierResponse, error)
 	Delete(ctx context.Context, id string, operator string) error
 	GetByID(ctx context.Context, id string) (*SupplierResponse, error)
 	List(ctx context.Context, params ListParams) ([]SupplierResponse, int64, error)
+
+	CreateSupplierItem(ctx context.Context, req UpsertSupplierItemRequest, operator string) (*SupplierItemResponse, error)
+	UpdateSupplierItem(ctx context.Context, id string, req UpsertSupplierItemRequest, operator string) (*SupplierItemResponse, error)
+	DeleteSupplierItem(ctx context.Context, id, operator string) error
+	GetSupplierItemByID(ctx context.Context, id string) (*SupplierItemResponse, error)
+	ListSupplierItems(ctx context.Context, params SupplierItemListParams) ([]SupplierItemResponse, int64, error)
 }
 
 // ServiceOption mengonfigurasi dependensi opsional untuk Supplier Service.
@@ -59,9 +73,17 @@ func WithActivePOChecker(checker ActivePOChecker) ServiceOption {
 	}
 }
 
+// WithCatalogReader menyuntikkan pembaca katalog item agar mutasi supplier_items memvalidasi item aktif.
+func WithCatalogReader(catalog procurement.CatalogItemReader) ServiceOption {
+	return func(s *service) {
+		s.catalogReader = catalog
+	}
+}
+
 type service struct {
 	repo            Repository
 	accountVerifier procurement.AccountVerifier
+	catalogReader   procurement.CatalogItemReader
 	txManager       database.TransactionManager
 	auditWriter     audit.AuditWriter
 	poChecker       ActivePOChecker
@@ -360,6 +382,218 @@ func (s *service) GetSupplierInfo(ctx context.Context, id string) (*SupplierSumm
 		PayableCOACode:  sup.PayableCOACode,
 		IsActive:        sup.IsActive,
 	}, nil
+}
+
+func validateSupplierItemInput(req UpsertSupplierItemRequest) (decimal.Decimal, int, *time.Time, error) {
+	if req.UnitPrice.IsNegative() {
+		return decimal.Zero, 0, nil, ErrInvalidUnitPrice
+	}
+	hundred := decimal.NewFromInt(100)
+	if req.Discount1Percent.IsNegative() || req.Discount1Percent.GreaterThan(hundred) ||
+		req.Discount2Percent.IsNegative() || req.Discount2Percent.GreaterThan(hundred) {
+		return decimal.Zero, 0, nil, ErrInvalidDiscountPercent
+	}
+	leadTime := 3
+	if req.LeadTimeDays != nil {
+		if *req.LeadTimeDays < 0 {
+			return decimal.Zero, 0, nil, ErrInvalidLeadTime
+		}
+		leadTime = *req.LeadTimeDays
+	}
+	minQty := decimal.NewFromInt(1)
+	if req.MinOrderQty != nil {
+		if !req.MinOrderQty.IsPositive() {
+			return decimal.Zero, 0, nil, ErrInvalidMinOrderQty
+		}
+		minQty = *req.MinOrderQty
+	}
+	quotedDate, err := parseOptionalDate(req.LastQuotedDate)
+	if err != nil {
+		return decimal.Zero, 0, nil, err
+	}
+	return minQty, leadTime, quotedDate, nil
+}
+
+// CreateSupplierItem menambahkan katalog harga supplier untuk satu item katalog RS.
+func (s *service) CreateSupplierItem(ctx context.Context, req UpsertSupplierItemRequest, operator string) (*SupplierItemResponse, error) {
+	minQty, leadTime, quotedDate, err := validateSupplierItemInput(req)
+	if err != nil {
+		return nil, err
+	}
+	sup, err := s.repo.FindByID(ctx, strings.TrimSpace(req.SupplierID))
+	if err != nil {
+		return nil, err
+	}
+	var itemCode, itemName string
+	if s.catalogReader != nil {
+		info, err := s.catalogReader.GetPurchasableItem(ctx, strings.TrimSpace(req.ItemID))
+		if err != nil {
+			return nil, err
+		}
+		itemCode = info.Code
+		itemName = info.Name
+	}
+
+	if existing, err := s.repo.FindSupplierItemBySupplierAndItem(ctx, sup.ID, strings.TrimSpace(req.ItemID)); err == nil && existing != nil {
+		return nil, ErrDuplicateSupplierItem
+	} else if err != nil && !errors.Is(err, ErrSupplierItemNotFound) {
+		return nil, err
+	}
+
+	isActive := true
+	if req.IsActive != nil {
+		isActive = *req.IsActive
+	}
+	op := normalizeOperator(operator)
+	now := time.Now().UTC()
+	si := &SupplierItem{
+		SupplierID:       sup.ID,
+		ItemID:           strings.TrimSpace(req.ItemID),
+		UnitID:           trimPtr(req.UnitID),
+		SupplierItemCode: trimPtr(req.SupplierItemCode),
+		SupplierItemName: trimPtr(req.SupplierItemName),
+		UnitPrice:        req.UnitPrice.Round(2),
+		Discount1Percent: req.Discount1Percent.Round(2),
+		Discount2Percent: req.Discount2Percent.Round(2),
+		LeadTimeDays:     leadTime,
+		MinOrderQty:      minQty.Round(4),
+		IsPreferred:      req.IsPreferred,
+		IsActive:         isActive,
+		LastQuotedDate:   quotedDate,
+		Notes:            trimPtr(req.Notes),
+		CreatedAt:        now,
+		CreatedBy:        op,
+		UpdatedAt:        now,
+		UpdatedBy:        op,
+	}
+
+	if err := s.runInTx(ctx, func(txCtx context.Context) error {
+		if err := s.repo.CreateSupplierItem(txCtx, si); err != nil {
+			return err
+		}
+		if si.IsPreferred {
+			if err := s.repo.ClearPreferredByItemExcept(txCtx, si.ItemID, si.ID, op); err != nil {
+				return err
+			}
+		}
+		return s.writeAudit(txCtx, op, "SUPPLIER_ITEM_CREATE", si.ID, nil, ToSupplierItemResponse(si))
+	}); err != nil {
+		return nil, err
+	}
+
+	res := ToSupplierItemResponse(si)
+	res.SupplierCode = sup.Code
+	res.SupplierName = sup.Name
+	res.ItemCode = itemCode
+	res.ItemName = itemName
+	return &res, nil
+}
+
+// UpdateSupplierItem memperbarui katalog harga, diskon bertingkat, lead time, dan flag preferred supplier item.
+func (s *service) UpdateSupplierItem(ctx context.Context, id string, req UpsertSupplierItemRequest, operator string) (*SupplierItemResponse, error) {
+	minQty, leadTime, quotedDate, err := validateSupplierItemInput(req)
+	if err != nil {
+		return nil, err
+	}
+	sup, err := s.repo.FindByID(ctx, strings.TrimSpace(req.SupplierID))
+	if err != nil {
+		return nil, err
+	}
+	if s.catalogReader != nil {
+		if _, err := s.catalogReader.GetPurchasableItem(ctx, strings.TrimSpace(req.ItemID)); err != nil {
+			return nil, err
+		}
+	}
+
+	op := normalizeOperator(operator)
+	var res SupplierItemResponse
+	if err := s.runInTx(ctx, func(txCtx context.Context) error {
+		si, err := s.repo.FindSupplierItemByID(txCtx, id)
+		if err != nil {
+			return err
+		}
+		if dup, err := s.repo.FindSupplierItemBySupplierAndItem(txCtx, sup.ID, strings.TrimSpace(req.ItemID)); err == nil && dup != nil && dup.ID != id {
+			return ErrDuplicateSupplierItem
+		} else if err != nil && !errors.Is(err, ErrSupplierItemNotFound) {
+			return err
+		}
+
+		before := ToSupplierItemResponse(si)
+		si.SupplierID = sup.ID
+		si.ItemID = strings.TrimSpace(req.ItemID)
+		si.UnitID = trimPtr(req.UnitID)
+		si.SupplierItemCode = trimPtr(req.SupplierItemCode)
+		si.SupplierItemName = trimPtr(req.SupplierItemName)
+		si.UnitPrice = req.UnitPrice.Round(2)
+		si.Discount1Percent = req.Discount1Percent.Round(2)
+		si.Discount2Percent = req.Discount2Percent.Round(2)
+		si.LeadTimeDays = leadTime
+		si.MinOrderQty = minQty.Round(4)
+		si.IsPreferred = req.IsPreferred
+		if req.IsActive != nil {
+			si.IsActive = *req.IsActive
+		}
+		si.LastQuotedDate = quotedDate
+		si.Notes = trimPtr(req.Notes)
+		si.UpdatedAt = time.Now().UTC()
+		si.UpdatedBy = op
+
+		if err := s.repo.UpdateSupplierItem(txCtx, si); err != nil {
+			return err
+		}
+		if si.IsPreferred {
+			if err := s.repo.ClearPreferredByItemExcept(txCtx, si.ItemID, si.ID, op); err != nil {
+				return err
+			}
+		}
+		res = ToSupplierItemResponse(si)
+		res.SupplierCode = sup.Code
+		res.SupplierName = sup.Name
+		return s.writeAudit(txCtx, op, "SUPPLIER_ITEM_UPDATE", si.ID, before, res)
+	}); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// DeleteSupplierItem menghapus lunak katalog harga supplier item.
+func (s *service) DeleteSupplierItem(ctx context.Context, id, operator string) error {
+	op := normalizeOperator(operator)
+	return s.runInTx(ctx, func(txCtx context.Context) error {
+		si, err := s.repo.FindSupplierItemByID(txCtx, id)
+		if err != nil {
+			return err
+		}
+		before := ToSupplierItemResponse(si)
+		if err := s.repo.SoftDeleteSupplierItem(txCtx, id, op); err != nil {
+			return err
+		}
+		return s.writeAudit(txCtx, op, "SUPPLIER_ITEM_DELETE", id, before, nil)
+	})
+}
+
+// GetSupplierItemByID membaca detail satu entri katalog harga supplier item.
+func (s *service) GetSupplierItemByID(ctx context.Context, id string) (*SupplierItemResponse, error) {
+	si, err := s.repo.FindSupplierItemByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	res := ToSupplierItemResponse(si)
+	if sup, err := s.repo.FindByID(ctx, si.SupplierID); err == nil && sup != nil {
+		res.SupplierCode = sup.Code
+		res.SupplierName = sup.Name
+	}
+	return &res, nil
+}
+
+// ListSupplierItems membaca daftar katalog harga item per supplier secara terpaginasi.
+func (s *service) ListSupplierItems(ctx context.Context, params SupplierItemListParams) ([]SupplierItemResponse, int64, error) {
+	return s.repo.ListSupplierItems(ctx, params)
+}
+
+// GetPreferredPricesByItems mengembalikan harga & supplier preferensi untuk daftar item ID.
+func (s *service) GetPreferredPricesByItems(ctx context.Context, itemIDs []string, supplierID *string) (map[string]SupplierItemQuote, error) {
+	return s.repo.FindBestQuotesByItems(ctx, itemIDs, supplierID)
 }
 
 func trimPtr(p *string) *string {

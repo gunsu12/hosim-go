@@ -356,17 +356,21 @@ func TestInvoice_VoidReversesJournalGRIRMismatchAndDupOverInvoice(t *testing.T) 
 		t.Fatalf("expected ErrOverInvoiceGRN on duplicate grn_item_id, got %v", err)
 	}
 
-	// 3. Post -> Void (belum dibayar) membalik jurnal akuntansi
+	// 3. Post -> Void (belum dibayar) membalik jurnal akuntansi + biaya tambahan
 	inv, err := svc.CreateDraft(ctx, CreateInvoiceRequest{
-		VendorInvoiceNumber: "FKT-VOID-OK",
-		SupplierID:          "sup-1",
-		InvoiceDate:         "2026-12-12",
+		VendorInvoiceNumber:  "FKT-VOID-OK",
+		SupplierID:           "sup-1",
+		InvoiceDate:          "2026-12-12",
+		AdditionalCostAmount: decimal.NewFromInt(2500),
 		Items: []InvoiceItemRequest{
 			{GRNItemID: "grni-1", InvoicedQty: decimal.NewFromInt(4), UnitPrice: decimal.NewFromInt(10000)},
 		},
 	}, "keuangan")
 	if err != nil {
 		t.Fatalf("CreateDraft failed: %v", err)
+	}
+	if !inv.AdditionalCostAmount.Equal(decimal.NewFromInt(2500)) || !inv.TotalAmount.Equal(decimal.NewFromInt(42500)) {
+		t.Fatalf("expected additional_cost=2500 & total=42500, got add=%s total=%s", inv.AdditionalCostAmount, inv.TotalAmount)
 	}
 	if _, err := svc.Match3Way(ctx, inv.ID, "keuangan"); err != nil {
 		t.Fatalf("Match3Way failed: %v", err)

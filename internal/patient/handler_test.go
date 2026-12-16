@@ -72,4 +72,3 @@ func TestHandler_UpdatePatient_NotFound(t *testing.T) {
 		t.Errorf("diharapkan status %d, tapi didapat %d", http.StatusNotFound, recorder.Code)
 	}
 }
-

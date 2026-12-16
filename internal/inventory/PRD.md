@@ -122,11 +122,11 @@ Tabel ini bersifat **Append-Only** (hanya `INSERT`, dilarang `UPDATE` atau `DELE
 | `id` | `UUID` | Primary Key | UUID v7 |
 | `stock_balance_id` | `UUID` | Foreign Key, Not Null | Saldo item & lokasi terkait |
 | `stock_batch_id` | `UUID` | Foreign Key, Nullable | Batch fisik yang bergerak (jika ada) |
-| `movement_type` | `VARCHAR(30)` | Not Null | Jenis transaksi |
+| `movement_type` | `VARCHAR(30)` | Not Null | Jenis transaksi (`DISPENSING`, `PO_RECEIPT`, `DIRECT_PURCHASE`, `DONATION_RECEIPT`, `PO_RETURN`, `TRANSFER_IN`, `TRANSFER_OUT`, `ADJUSTMENT`) |
 | `quantity` | `NUMERIC(15,4)` | Not Null | Nilai pergerakan: Positif (+) atau Negatif (-) |
 | `balance_before` | `NUMERIC(15,4)` | Not Null | Saldo fisik sebelum mutasi |
 | `balance_after` | `NUMERIC(15,4)` | Not Null | Saldo fisik setelah mutasi |
-| `reference_type` | `VARCHAR(50)` | Not Null | Asal transaksi: `DISPENSING`, `PO_RECEIPT`, `PO_RETURN`, `TRANSFER`, `OPNAME` |
+| `reference_type` | `VARCHAR(50)` | Not Null | Asal transaksi: `DISPENSING`, `PO_RECEIPT`, `DIRECT_PURCHASE`, `DONATION_RECEIPT`, `PO_RETURN`, `TRANSFER`, `OPNAME` |
 | `reference_id` | `VARCHAR(36)` | Not Null | UUID referensi transaksi asal |
 | `notes` | `TEXT` | Nullable | Catatan mutasi |
 | `created_at` | `TIMESTAMP` | Not Null | Waktu pencatatan mutasi |
@@ -231,12 +231,15 @@ Jika kuantitas yang dibutuhkan melebihi sisa 1 batch, sistem secara otomatis mem
 - `GET /api/v1/inventory/balances/:id/movements` (`inventory:read`): Laporan kartu stok (buku besar riwayat mutasi); memeriksa eksistensi balance via `ExistsBalanceByID` terlebih dahulu.
 - `PUT /api/v1/inventory/balances/:id/threshold` (`inventory:manage`): Pembaruan `min_stock` & `max_stock` dengan validasi `ErrInvalidThreshold` (`400 Bad Request`).
 - `POST /api/v1/inventory/transfers` (`inventory:manage`): Mutasi stok antar-gudang secara FEFO dalam transaksi atomik; mengembalikan payload `TransferStockResult` berformat `snake_case` (`from_storage_id`, `to_storage_id`, `item_id`, `quantity`, `from_balance_before`, `from_balance_after`, `to_balance_before`, `to_balance_after`).
+- `GET /api/v1/inventory/stock-intelligence` (`inventory:read`): Mengembalikan snapshot kecerdasan stok (`ItemStockIntelligence`: `on_hand_location`, `on_hand_all`, `min_stock`, `max_stock`, `avg_daily_usage`) berdasarkan `storage_id`, `usage_window_days`, serta daftar item untuk mendukung Smart Reorder pengadaan.
 
 > Seluruh error tak terduga (HTTP 500) dan error validasi JSON disanitasi pada handler (`detail: nil`), sedangkan detail teknis dicatat di log server.
 
 ### 6.2 Service Contract (Jalur B Use Case)
 
 Modul lain (`pharmacy`, `inpatient`, `procurement`) berinteraksi dengan inventory melalui port sempit yang didefinisikan pada [`contracts.go`](file:///c:/laragon/www/hosim-go/internal/inventory/contracts.go). Seluruh implementasi mutasi wajib menghormati transaksi database dari context (`database.DBFromContextOr(ctx, db)`) agar dapat berpartisipasi dalam transaksi atomik milik use case pemanggil (`database.TransactionManager.WithTx`).
+
+Pada `ReceivePurchaseCommand`, pemanggil (`procurement/receipt`) dapat meneruskan `MovementType` dan `ReferenceType` opsional untuk membedakan mutasi penerimaan reguler (`PO_RECEIPT`), pembelian tunai (`DIRECT_PURCHASE`), dan penerimaan hibah/donasi (`DONATION_RECEIPT`).
 
 ```go
 type PurchaseStockPort interface {
@@ -257,6 +260,8 @@ type StockTransferPort interface {
 type StockAvailabilityReader interface {
 	GetAvailability(ctx context.Context, storageID, itemID string) (*StockAvailability, error)
 	ListLowStock(ctx context.Context, query LowStockQuery) ([]StockAvailability, int64, error)
+	GetStockIntelligence(ctx context.Context, query ReplenishmentQuery) ([]ItemStockIntelligence, error)
+	ListBalancesForReplenishment(ctx context.Context, query ReplenishmentQuery) ([]ItemStockIntelligence, error)
 }
 
 type StockService interface {

@@ -11,18 +11,18 @@ import (
 
 type mockItemRepo struct {
 	item.Repository
-	findItemByCodeFn     func(ctx context.Context, code string) (*item.Item, error)
-	findCategoryByIDFn   func(ctx context.Context, id string) (*item.ItemCategory, error)
-	productLineExistsFn  func(ctx context.Context, id string) (bool, error)
-	findItemByIDFn       func(ctx context.Context, id string) (*item.Item, error)
-	findUnitsByItemIDFn  func(ctx context.Context, itemID string) ([]item.ItemUnit, error)
-	findUnitByIDFn       func(ctx context.Context, id string) (*item.ItemUnit, error)
-	createItemFn         func(ctx context.Context, i *item.Item) error
-	createMedicationFn   func(ctx context.Context, m *item.ItemMedication) error
-	createTariffFn       func(ctx context.Context, t *item.ItemTariff) error
-	createUnitFn         func(ctx context.Context, u *item.ItemUnit) error
-	deleteUnitFn         func(ctx context.Context, id string) error
-	withTransactionFn    func(ctx context.Context, fn func(txRepo item.Repository) error) error
+	findItemByCodeFn    func(ctx context.Context, code string) (*item.Item, error)
+	findCategoryByIDFn  func(ctx context.Context, id string) (*item.ItemCategory, error)
+	productLineExistsFn func(ctx context.Context, id string) (bool, error)
+	findItemByIDFn      func(ctx context.Context, id string) (*item.Item, error)
+	findUnitsByItemIDFn func(ctx context.Context, itemID string) ([]item.ItemUnit, error)
+	findUnitByIDFn      func(ctx context.Context, id string) (*item.ItemUnit, error)
+	createItemFn        func(ctx context.Context, i *item.Item) error
+	createMedicationFn  func(ctx context.Context, m *item.ItemMedication) error
+	createTariffFn      func(ctx context.Context, t *item.ItemTariff) error
+	createUnitFn        func(ctx context.Context, u *item.ItemUnit) error
+	deleteUnitFn        func(ctx context.Context, id string) error
+	withTransactionFn   func(ctx context.Context, fn func(txRepo item.Repository) error) error
 }
 
 func (m *mockItemRepo) FindItemByCode(ctx context.Context, code string) (*item.Item, error) {

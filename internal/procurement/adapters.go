@@ -69,6 +69,8 @@ func (a *InventoryAdapter) ReceivePurchase(ctx context.Context, input StockRecei
 		ReferenceID:     input.ReferenceID,
 		ReferenceNumber: input.ReferenceNumber,
 		IdempotencyKey:  input.IdempotencyKey,
+		MovementType:    inventory.MovementType(input.MovementType),
+		ReferenceType:   inventory.ReferenceType(input.ReferenceType),
 		Actor:           input.Actor,
 		Items:           items,
 	})
@@ -180,6 +182,63 @@ func (a *InventoryAdapter) ListLowStock(ctx context.Context, filter LowStockFilt
 	return snapshots, total, nil
 }
 
+// GetStockIntelligence membaca on-hand lokasi, on-hand RS, min/maks, dan pemakaian harian rata-rata dari modul inventory.
+func (a *InventoryAdapter) GetStockIntelligence(ctx context.Context, storageID string, itemIDs []string, usageWindowDays int) (map[string]StockIntelligenceSnapshot, error) {
+	if a.reader == nil {
+		return nil, errNilAvailPort
+	}
+	res, err := a.reader.GetStockIntelligence(ctx, storageID, itemIDs, usageWindowDays)
+	if err != nil {
+		return nil, translateInventoryError(err)
+	}
+	out := make(map[string]StockIntelligenceSnapshot, len(res))
+	for k, v := range res {
+		out[k] = StockIntelligenceSnapshot{
+			ItemID:            v.ItemID,
+			StorageID:         v.StorageID,
+			OnHandLocation:    v.OnHandLocation,
+			OnHandAll:         v.OnHandAll,
+			ReservedLocation:  v.ReservedLocation,
+			AvailableLocation: v.AvailableLocation,
+			MinStock:          v.MinStock,
+			MaxStock:          v.MaxStock,
+			AvgDailyUsage:     v.AvgDailyUsage,
+		}
+	}
+	return out, nil
+}
+
+// ListBalancesForReplenishment membaca kandidat balance untuk kalkulasi smart reorder.
+func (a *InventoryAdapter) ListBalancesForReplenishment(ctx context.Context, filter ReplenishmentFilter) ([]LowStockSnapshot, error) {
+	if a.reader == nil {
+		return nil, errNilAvailPort
+	}
+	rows, err := a.reader.ListBalancesForReplenishment(ctx, inventory.ReplenishmentQuery{
+		StorageID: filter.StorageID,
+		ItemIDs:   filter.ItemIDs,
+		OnlyBelow: filter.OnlyBelow,
+		Target:    filter.Target,
+		Limit:     filter.Limit,
+	})
+	if err != nil {
+		return nil, translateInventoryError(err)
+	}
+	out := make([]LowStockSnapshot, len(rows))
+	for i, row := range rows {
+		out[i] = LowStockSnapshot{
+			StockBalanceID:    row.StockBalanceID,
+			StorageID:         row.StorageID,
+			ItemID:            row.ItemID,
+			PhysicalQuantity:  row.PhysicalQuantity,
+			ReservedQuantity:  row.ReservedQuantity,
+			AvailableQuantity: row.AvailableQuantity,
+			MinStock:          row.MinStock,
+			MaxStock:          row.MaxStock,
+		}
+	}
+	return out, nil
+}
+
 func translateInventoryError(err error) error {
 	switch {
 	case errors.Is(err, inventory.ErrInsufficientStock),
@@ -245,8 +304,24 @@ func (a *CatalogItemAdapter) GetPurchasableItem(ctx context.Context, itemID stri
 		medType = &mt
 	}
 
+	var categoryID *string
+	if detail.Category != nil && detail.Category.ID != "" {
+		cid := detail.Category.ID
+		categoryID = &cid
+	}
+
+	var productLineID *string
+	var productLineName *string
 	var coaInfo *CatalogProductLineCOA
 	if detail.ProductLine != nil {
+		if detail.ProductLine.ID != "" {
+			plid := detail.ProductLine.ID
+			productLineID = &plid
+		}
+		if detail.ProductLine.Name != "" {
+			pln := detail.ProductLine.Name
+			productLineName = &pln
+		}
 		coaInfo = &CatalogProductLineCOA{
 			InventoryCOACode: detail.ProductLine.InventoryCOACode,
 		}
@@ -261,14 +336,17 @@ func (a *CatalogItemAdapter) GetPurchasableItem(ctx context.Context, itemID stri
 	}
 
 	return &CatalogItemInfo{
-		ItemID:         detail.ID,
-		Code:           detail.Code,
-		Name:           detail.Name,
-		ItemType:       detail.ItemType,
-		MedicationType: medType,
-		IsActive:       detail.IsActive,
-		Units:          units,
-		ProductLineCOA: coaInfo,
+		ItemID:          detail.ID,
+		Code:            detail.Code,
+		Name:            detail.Name,
+		ItemType:        detail.ItemType,
+		MedicationType:  medType,
+		CategoryID:      categoryID,
+		ProductLineID:   productLineID,
+		ProductLineName: productLineName,
+		IsActive:        detail.IsActive,
+		Units:           units,
+		ProductLineCOA:  coaInfo,
 	}, nil
 }
 

@@ -196,20 +196,20 @@ func (s *service) GetAccountLedger(ctx context.Context, idOrCode string, params 
 }
 
 type tbNode struct {
-	acc           account.ChartOfAccount
-	children      []*tbNode
-	openDebit     decimal.Decimal
-	openCredit    decimal.Decimal
-	periodDebit   decimal.Decimal
-	periodCredit  decimal.Decimal
-	cumDebit      decimal.Decimal
-	cumCredit     decimal.Decimal
-	rolledOpenD   decimal.Decimal
-	rolledOpenC   decimal.Decimal
-	rolledPerD    decimal.Decimal
-	rolledPerC    decimal.Decimal
-	rolledCumD    decimal.Decimal
-	rolledCumC    decimal.Decimal
+	acc          account.ChartOfAccount
+	children     []*tbNode
+	openDebit    decimal.Decimal
+	openCredit   decimal.Decimal
+	periodDebit  decimal.Decimal
+	periodCredit decimal.Decimal
+	cumDebit     decimal.Decimal
+	cumCredit    decimal.Decimal
+	rolledOpenD  decimal.Decimal
+	rolledOpenC  decimal.Decimal
+	rolledPerD   decimal.Decimal
+	rolledPerC   decimal.Decimal
+	rolledCumD   decimal.Decimal
+	rolledCumC   decimal.Decimal
 }
 
 func (s *service) GetTrialBalance(ctx context.Context, params LedgerFilterParams) (*TrialBalanceResponse, error) {

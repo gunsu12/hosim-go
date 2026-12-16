@@ -230,4 +230,3 @@ func (h *Handler) ListSpecialties(ctx *gin.Context) {
 	}
 	response.Success(ctx, http.StatusOK, "Daftar spesialisasi berhasil diambil", specialties)
 }
-

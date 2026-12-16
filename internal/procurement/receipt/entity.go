@@ -30,58 +30,89 @@ func (s DocStatus) IsValid() bool {
 	}
 }
 
-var (
-	ErrGRNNotFound             = errors.New("goods receipt tidak ditemukan")
-	ErrGRNItemNotFound         = errors.New("baris item goods receipt tidak ditemukan")
-	ErrGRNInvalidTransition    = errors.New("transisi status goods receipt tidak diizinkan")
-	ErrGRNEmptyItems           = errors.New("goods receipt minimal harus memiliki 1 baris item")
-	ErrGRNStorageRequired      = errors.New("storage_id gudang penerima wajib diisi untuk item stok")
-	ErrReturnNotFound          = errors.New("purchase return tidak ditemukan")
-	ErrReturnInvalidTransition = errors.New("transisi status purchase return tidak diizinkan")
-	ErrReturnEmptyItems        = errors.New("purchase return minimal harus memiliki 1 baris item")
-	ErrReturnReasonRequired    = errors.New("alasan retur pembelian (reason) wajib diisi")
-	ErrReturnAssetUnsupported  = errors.New("purchase return stok hanya mendukung item bertipe MEDICATION atau GENERAL")
-	ErrProductLineCOAMissing   = errors.New("pemetaan akun COA pada product line item belum lengkap")
-	ErrIdempotencyRequired     = errors.New("idempotency_key wajib diisi saat memposting dokumen")
-	ErrOverInvoiceGRN          = errors.New("kuantitas faktur melebihi sisa kuantitas GRN yang belum difakturkan")
-	ErrGRNNotPostedForInvoice  = errors.New("hanya GRN berstatus POSTED yang dapat difakturkan")
-	ErrReturnGRNInvalid        = errors.New("referensi GRN pada retur pembelian tidak valid atau tidak sesuai pemasok/item")
-	ErrInvalidQuantity         = errors.New("kuantitas item harus lebih besar dari nol")
-	ErrInvalidDateFormat       = errors.New("format tanggal tidak valid (harus YYYY-MM-DD)")
+// ReceiptType merepresentasikan sumber/jenis penerimaan barang di gudang.
+type ReceiptType string
+
+const (
+	ReceiptTypePOReceipt  ReceiptType = "PO_RECEIPT"
+	ReceiptTypeDirectCash ReceiptType = "DIRECT_CASH"
+	ReceiptTypeDonation   ReceiptType = "DONATION"
 )
 
-// GoodsReceipt adalah header dokumen penerimaan barang / BAST (GRN).
+// IsValid memeriksa apakah tipe penerimaan barang valid.
+func (r ReceiptType) IsValid() bool {
+	return r == ReceiptTypePOReceipt || r == ReceiptTypeDirectCash || r == ReceiptTypeDonation
+}
+
+var (
+	ErrGRNNotFound               = errors.New("goods receipt tidak ditemukan")
+	ErrGRNItemNotFound           = errors.New("baris item goods receipt tidak ditemukan")
+	ErrGRNInvalidTransition      = errors.New("transisi status goods receipt tidak diizinkan")
+	ErrGRNEmptyItems             = errors.New("goods receipt minimal harus memiliki 1 baris item")
+	ErrGRNStorageRequired        = errors.New("storage_id gudang penerima wajib diisi untuk item stok")
+	ErrReturnNotFound            = errors.New("purchase return tidak ditemukan")
+	ErrReturnInvalidTransition   = errors.New("transisi status purchase return tidak diizinkan")
+	ErrReturnEmptyItems          = errors.New("purchase return minimal harus memiliki 1 baris item")
+	ErrReturnReasonRequired      = errors.New("alasan retur pembelian (reason) wajib diisi")
+	ErrReturnAssetUnsupported    = errors.New("purchase return stok hanya mendukung item bertipe MEDICATION atau GENERAL")
+	ErrProductLineCOAMissing     = errors.New("pemetaan akun COA pada product line item belum lengkap")
+	ErrIdempotencyRequired       = errors.New("idempotency_key wajib diisi saat memposting dokumen")
+	ErrOverInvoiceGRN            = errors.New("kuantitas faktur melebihi sisa kuantitas GRN yang belum difakturkan")
+	ErrGRNNotPostedForInvoice    = errors.New("hanya GRN berstatus POSTED yang dapat difakturkan")
+	ErrReturnGRNInvalid          = errors.New("referensi GRN pada retur pembelian tidak valid atau tidak sesuai pemasok/item")
+	ErrInvalidQuantity           = errors.New("kuantitas item harus lebih besar dari nol")
+	ErrInvalidDateFormat         = errors.New("format tanggal tidak valid (harus YYYY-MM-DD)")
+	ErrDonorNameRequired         = errors.New("nama pemberi donasi / hibah (donor_name) wajib diisi")
+	ErrInvalidReceiptType        = errors.New("tipe penerimaan (receipt_type) tidak valid")
+	ErrGRNNotMatchableForInvoice = errors.New("hanya penerimaan barang berbasis PO (PO_RECEIPT) yang dapat dilakukan 3-way matching faktur")
+	ErrInvalidAdditionalCost     = errors.New("biaya tambahan penerimaan tidak boleh negatif")
+)
+
+// GoodsReceipt adalah header dokumen penerimaan barang / BAST (GRN, Pembelian Tunai, maupun Donasi/Hibah).
 type GoodsReceipt struct {
-	ID                 string          `gorm:"primaryKey;size:36"`
-	GRNNumber          string          `gorm:"column:grn_number;size:50;not null;uniqueIndex:idx_goods_receipts_number,where:deleted_at IS NULL"`
-	PurchaseOrderID    string          `gorm:"size:36;not null"`
-	SupplierID         string          `gorm:"size:36;not null"`
-	StorageID          *string         `gorm:"size:36"`
-	DeliveryNoteNumber string          `gorm:"size:100;not null"`
-	ReceivedDate       time.Time       `gorm:"type:date;not null"`
-	IsTaxCapitalized   bool            `gorm:"not null;default:false"`
-	GRIRCOACode        string          `gorm:"column:gr_ir_coa_code;size:50;not null"`
-	Subtotal           decimal.Decimal `gorm:"type:numeric(18,2);not null;default:0"`
-	DiscountAmount     decimal.Decimal `gorm:"type:numeric(18,2);not null;default:0"`
-	TaxAmount          decimal.Decimal `gorm:"type:numeric(18,2);not null;default:0"`
-	TotalAmount        decimal.Decimal `gorm:"type:numeric(18,2);not null;default:0"`
-	Status             DocStatus       `gorm:"size:20;not null;default:'DRAFT'"`
-	IdempotencyKey     *string         `gorm:"size:120"`
-	JournalEntryID     *string         `gorm:"size:36"`
-	PostedAt           *time.Time      `gorm:"type:timestamptz"`
-	PostedBy           *string         `gorm:"size:50"`
-	CancelledAt        *time.Time      `gorm:"type:timestamptz"`
-	CancelledBy        *string         `gorm:"size:50"`
-	CancelReason       *string         `gorm:"type:text"`
-	Notes              *string         `gorm:"type:text"`
-	CreatedAt          time.Time       `gorm:"not null;default:CURRENT_TIMESTAMP"`
-	CreatedBy          string          `gorm:"size:50;not null;default:'SYSTEM'"`
-	UpdatedAt          time.Time       `gorm:"not null;default:CURRENT_TIMESTAMP"`
-	UpdatedBy          string          `gorm:"size:50;not null;default:'SYSTEM'"`
-	DeletedAt          gorm.DeletedAt  `gorm:"index"`
-	DeletedBy          *string         `gorm:"size:50"`
+	ID                   string          `gorm:"primaryKey;size:36"`
+	GRNNumber            string          `gorm:"column:grn_number;size:50;not null;uniqueIndex:idx_goods_receipts_number,where:deleted_at IS NULL"`
+	ReceiptType          ReceiptType     `gorm:"column:receipt_type;size:30;not null;default:'PO_RECEIPT'"`
+	PurchaseOrderID      *string         `gorm:"column:purchase_order_id;size:36"`
+	SupplierID           *string         `gorm:"column:supplier_id;size:36"`
+	DonorName            *string         `gorm:"column:donor_name;size:200"`
+	StorageID            *string         `gorm:"column:storage_id;size:36"`
+	DeliveryNoteNumber   string          `gorm:"column:delivery_note_number;size:100;not null"`
+	ReceivedDate         time.Time       `gorm:"column:received_date;type:date;not null"`
+	IsTaxCapitalized     bool            `gorm:"column:is_tax_capitalized;not null;default:false"`
+	GRIRCOACode          string          `gorm:"column:gr_ir_coa_code;size:50;not null"`
+	CashCOACode          *string         `gorm:"column:cash_coa_code;size:50"`
+	DonationCOACode      *string         `gorm:"column:donation_coa_code;size:50"`
+	Subtotal             decimal.Decimal `gorm:"column:subtotal;type:numeric(18,2);not null;default:0"`
+	DiscountAmount       decimal.Decimal `gorm:"column:discount_amount;type:numeric(18,2);not null;default:0"`
+	TaxAmount            decimal.Decimal `gorm:"column:tax_amount;type:numeric(18,2);not null;default:0"`
+	AdditionalCostAmount decimal.Decimal `gorm:"column:additional_cost_amount;type:numeric(18,2);not null;default:0"`
+	TotalAmount          decimal.Decimal `gorm:"column:total_amount;type:numeric(18,2);not null;default:0"`
+	Status               DocStatus       `gorm:"column:status;size:20;not null;default:'DRAFT'"`
+	IdempotencyKey       *string         `gorm:"column:idempotency_key;size:120"`
+	JournalEntryID       *string         `gorm:"column:journal_entry_id;size:36"`
+	PostedAt             *time.Time      `gorm:"column:posted_at;type:timestamptz"`
+	PostedBy             *string         `gorm:"column:posted_by;size:50"`
+	CancelledAt          *time.Time      `gorm:"column:cancelled_at;type:timestamptz"`
+	CancelledBy          *string         `gorm:"column:cancelled_by;size:50"`
+	CancelReason         *string         `gorm:"column:cancel_reason;type:text"`
+	Notes                *string         `gorm:"column:notes;type:text"`
+	CreatedAt            time.Time       `gorm:"column:created_at;not null;default:CURRENT_TIMESTAMP"`
+	CreatedBy            string          `gorm:"column:created_by;size:50;not null;default:'SYSTEM'"`
+	UpdatedAt            time.Time       `gorm:"column:updated_at;not null;default:CURRENT_TIMESTAMP"`
+	UpdatedBy            string          `gorm:"column:updated_by;size:50;not null;default:'SYSTEM'"`
+	DeletedAt            gorm.DeletedAt  `gorm:"column:deleted_at;index"`
+	DeletedBy            *string         `gorm:"column:deleted_by;size:50"`
 
 	Items []GoodsReceiptItem `gorm:"foreignKey:GoodsReceiptID;references:ID"`
+}
+
+// EffectiveReceiptType mengembalikan tipe penerimaan efektif (default PO_RECEIPT).
+func (g *GoodsReceipt) EffectiveReceiptType() ReceiptType {
+	if g.ReceiptType == "" {
+		return ReceiptTypePOReceipt
+	}
+	return g.ReceiptType
 }
 
 // TableName mengembalikan nama tabel goods_receipts.
@@ -100,27 +131,29 @@ func (g *GoodsReceipt) BeforeCreate(_ *gorm.DB) error {
 // GoodsReceiptItem adalah baris rincian barang pada dokumen GRN.
 type GoodsReceiptItem struct {
 	ID               string          `gorm:"primaryKey;size:36"`
-	GoodsReceiptID   string          `gorm:"size:36;not null"`
-	POItemID         string          `gorm:"column:po_item_id;size:36;not null"`
-	ItemID           string          `gorm:"size:36;not null"`
-	ItemType         enums.ItemType  `gorm:"size:20;not null"`
-	UnitID           string          `gorm:"size:36;not null"`
-	UnitName         string          `gorm:"size:50;not null"`
-	ConversionFactor decimal.Decimal `gorm:"type:numeric(15,4);not null"`
-	ReceivedQty      decimal.Decimal `gorm:"type:numeric(15,4);not null"`
-	InvoicedQty      decimal.Decimal `gorm:"type:numeric(15,4);not null;default:0"`
-	BaseQty          decimal.Decimal `gorm:"type:numeric(15,4);not null"`
-	BatchNumber      *string         `gorm:"size:50"`
-	ExpiredDate      *time.Time      `gorm:"type:date"`
+	GoodsReceiptID   string          `gorm:"column:goods_receipt_id;size:36;not null"`
+	POItemID         *string         `gorm:"column:po_item_id;size:36"`
+	ItemID           string          `gorm:"column:item_id;size:36;not null"`
+	ItemType         enums.ItemType  `gorm:"column:item_type;size:20;not null"`
+	UnitID           string          `gorm:"column:unit_id;size:36;not null"`
+	UnitName         string          `gorm:"column:unit_name;size:50;not null"`
+	ConversionFactor decimal.Decimal `gorm:"column:conversion_factor;type:numeric(15,4);not null"`
+	ReceivedQty      decimal.Decimal `gorm:"column:received_qty;type:numeric(15,4);not null"`
+	InvoicedQty      decimal.Decimal `gorm:"column:invoiced_qty;type:numeric(15,4);not null;default:0"`
+	BaseQty          decimal.Decimal `gorm:"column:base_qty;type:numeric(15,4);not null"`
+	BatchNumber      *string         `gorm:"column:batch_number;size:50"`
+	ExpiredDate      *time.Time      `gorm:"column:expired_date;type:date"`
+	IsBonus          bool            `gorm:"column:is_bonus;not null;default:false"`
 	UnitHNA          decimal.Decimal `gorm:"column:unit_hna;type:numeric(18,2);not null;default:0"`
-	UnitPrice        decimal.Decimal `gorm:"type:numeric(18,2);not null;default:0"`
-	DiscountAmount   decimal.Decimal `gorm:"type:numeric(18,2);not null;default:0"`
-	TaxAmount        decimal.Decimal `gorm:"type:numeric(18,2);not null;default:0"`
-	LineTotal        decimal.Decimal `gorm:"type:numeric(18,2);not null;default:0"`
+	UnitPrice        decimal.Decimal `gorm:"column:unit_price;type:numeric(18,2);not null;default:0"`
+	DiscountAmount   decimal.Decimal `gorm:"column:discount_amount;type:numeric(18,2);not null;default:0"`
+	Discount2Amount  decimal.Decimal `gorm:"column:discount_2_amount;type:numeric(18,2);not null;default:0"`
+	TaxAmount        decimal.Decimal `gorm:"column:tax_amount;type:numeric(18,2);not null;default:0"`
+	LineTotal        decimal.Decimal `gorm:"column:line_total;type:numeric(18,2);not null;default:0"`
 	BaseHPP          decimal.Decimal `gorm:"column:base_hpp;type:numeric(18,4);not null;default:0"`
-	StockBatchID     *string         `gorm:"size:36"`
-	StockMovementID  *string         `gorm:"size:36"`
-	SerialNumber     *string         `gorm:"size:100"`
+	StockBatchID     *string         `gorm:"column:stock_batch_id;size:36"`
+	StockMovementID  *string         `gorm:"column:stock_movement_id;size:36"`
+	SerialNumber     *string         `gorm:"column:serial_number;size:100"`
 }
 
 // TableName mengembalikan nama tabel goods_receipt_items.

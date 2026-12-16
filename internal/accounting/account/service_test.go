@@ -14,20 +14,20 @@ import (
 )
 
 type mockAccountRepo struct {
-	createFn                   func(ctx context.Context, acc *account.ChartOfAccount) error
-	createWithParentUpdateFn   func(ctx context.Context, acc *account.ChartOfAccount, parentID string) error
-	updateFn                   func(ctx context.Context, acc *account.ChartOfAccount) error
-	deleteFn                   func(ctx context.Context, id, deletedBy string) error
-	deleteWithParentCheckFn    func(ctx context.Context, id string, parentID *string, deletedBy string) error
-	findByIDFn                 func(ctx context.Context, id string) (*account.ChartOfAccount, error)
-	findByCodeFn               func(ctx context.Context, code string) (*account.ChartOfAccount, error)
-	findAllFn                  func(ctx context.Context, params account.AccountListParams) ([]account.ChartOfAccount, int64, error)
-	findAllRawFn               func(ctx context.Context, activeOnly bool) ([]account.ChartOfAccount, error)
-	findChildrenCountFn        func(ctx context.Context, parentID string) (int64, error)
-	isCodeUsedInTariffFn       func(ctx context.Context, code string) (bool, error)
-	isAccountUsedInJournalFn   func(ctx context.Context, accountID string) (bool, error)
-	findRetainedEarningsAccFn  func(ctx context.Context) (*account.ChartOfAccount, error)
-	setPostableFn              func(ctx context.Context, id string, isPostable bool) error
+	createFn                  func(ctx context.Context, acc *account.ChartOfAccount) error
+	createWithParentUpdateFn  func(ctx context.Context, acc *account.ChartOfAccount, parentID string) error
+	updateFn                  func(ctx context.Context, acc *account.ChartOfAccount) error
+	deleteFn                  func(ctx context.Context, id, deletedBy string) error
+	deleteWithParentCheckFn   func(ctx context.Context, id string, parentID *string, deletedBy string) error
+	findByIDFn                func(ctx context.Context, id string) (*account.ChartOfAccount, error)
+	findByCodeFn              func(ctx context.Context, code string) (*account.ChartOfAccount, error)
+	findAllFn                 func(ctx context.Context, params account.AccountListParams) ([]account.ChartOfAccount, int64, error)
+	findAllRawFn              func(ctx context.Context, activeOnly bool) ([]account.ChartOfAccount, error)
+	findChildrenCountFn       func(ctx context.Context, parentID string) (int64, error)
+	isCodeUsedInTariffFn      func(ctx context.Context, code string) (bool, error)
+	isAccountUsedInJournalFn  func(ctx context.Context, accountID string) (bool, error)
+	findRetainedEarningsAccFn func(ctx context.Context) (*account.ChartOfAccount, error)
+	setPostableFn             func(ctx context.Context, id string, isPostable bool) error
 }
 
 func (m *mockAccountRepo) Create(ctx context.Context, acc *account.ChartOfAccount) error {

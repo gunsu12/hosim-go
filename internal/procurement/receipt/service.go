@@ -18,7 +18,11 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-const defaultGRIRCOACode = "2119"
+const (
+	defaultGRIRCOACode     = "2119"
+	defaultCashCOACode     = "1112"
+	defaultDonationCOACode = "4301"
+)
 
 // GRNItemForMatch adalah snapshot baris GRN yang diekspos ke modul invoice untuk 3-way matching.
 type GRNItemForMatch struct {
@@ -53,10 +57,12 @@ type InvoiceMatchPort interface {
 	ReleaseGRNItemInvoicedQty(ctx context.Context, items []InvoiceMatchAllocation) error
 }
 
-// Service mengelola Goods Receipt (GRN) dan Purchase Return (Jalur B).
+// Service mengelola Goods Receipt (GRN), Pembelian Tunai Langsung, Penerimaan Donasi, dan Purchase Return (Jalur B).
 type Service interface {
 	InvoiceMatchPort
 	CreateGRNDraft(ctx context.Context, req CreateGRNRequest, actor string) (*GRNResponse, error)
+	CreateDirectCashGRNDraft(ctx context.Context, req CreateDirectCashGRNRequest, actor string) (*GRNResponse, error)
+	CreateDonationGRNDraft(ctx context.Context, req CreateDonationGRNRequest, actor string) (*GRNResponse, error)
 	GetGRNByID(ctx context.Context, id string) (*GRNResponse, error)
 	ListGRNs(ctx context.Context, params ListParams) ([]GRNResponse, int64, error)
 	PostGRN(ctx context.Context, id string, idempotencyKey string, actor string) (*GRNResponse, error)
@@ -151,7 +157,7 @@ func (s *service) writeAudit(ctx context.Context, operator, action, resourceType
 	})
 }
 
-func (s *service) resolveLiabilityCOA(ctx context.Context, code string) error {
+func (s *service) resolveCOAWithType(ctx context.Context, code string, expected enums.AccountType, label string) error {
 	if s.accountVerifier == nil {
 		return nil
 	}
@@ -159,10 +165,14 @@ func (s *service) resolveLiabilityCOA(ctx context.Context, code string) error {
 	if err != nil {
 		return err
 	}
-	if acc.AccountType != "" && acc.AccountType != enums.AccountTypeLiability {
-		return procurement.ErrInvalidAccountType
+	if acc.AccountType != "" && acc.AccountType != expected {
+		return fmt.Errorf("%w: akun %s (%s) harus bertipe %s", procurement.ErrInvalidAccountType, label, code, expected)
 	}
 	return nil
+}
+
+func (s *service) resolveLiabilityCOA(ctx context.Context, code string) error {
+	return s.resolveCOAWithType(ctx, code, enums.AccountTypeLiability, "GR-IR")
 }
 
 func (s *service) CreateGRNDraft(ctx context.Context, req CreateGRNRequest, actor string) (*GRNResponse, error) {
@@ -252,34 +262,50 @@ func (s *service) CreateGRNDraft(ctx context.Context, req CreateGRNRequest, acto
 			}
 		}
 
-		gross := ri.ReceivedQty.Mul(poIt.UnitPrice).Round(2)
-		discAmt := decimal.Zero
-		if poIt.DiscountPercent.IsPositive() {
-			discAmt = gross.Mul(poIt.DiscountPercent).Div(decimal.NewFromInt(100)).Round(2)
-		} else if poIt.DiscountAmount.IsPositive() && poIt.OrderedQty.IsPositive() {
-			discAmt = poIt.DiscountAmount.Mul(ri.ReceivedQty).Div(poIt.OrderedQty).Round(2)
-		}
-		if discAmt.GreaterThan(gross) {
-			discAmt = gross
-		}
-		net := gross.Sub(discAmt)
-		taxAmt := net.Mul(poIt.TaxPercent).Div(decimal.NewFromInt(100)).Round(2)
-		lineTotal := net.Add(taxAmt)
-
+		var gross, disc1Amt, disc2Amt, taxAmt, lineTotal, baseHPP decimal.Decimal
+		unitHNA := poIt.UnitHNA
+		unitPrice := poIt.UnitPrice
 		baseQty := ri.ReceivedQty.Mul(poIt.ConversionFactor)
-		invCost := net
-		if po.IsTaxCapitalized {
-			invCost = lineTotal
+		if poIt.IsBonus {
+			unitHNA = decimal.Zero
+			unitPrice = decimal.Zero
+			baseHPP = decimal.Zero
+		} else {
+			gross = ri.ReceivedQty.Mul(poIt.UnitPrice).Round(2)
+			if poIt.DiscountPercent.IsPositive() {
+				disc1Amt = gross.Mul(poIt.DiscountPercent).Div(decimal.NewFromInt(100)).Round(2)
+			} else if poIt.DiscountAmount.IsPositive() && poIt.OrderedQty.IsPositive() {
+				disc1Amt = poIt.DiscountAmount.Mul(ri.ReceivedQty).Div(poIt.OrderedQty).Round(2)
+			}
+			if disc1Amt.GreaterThan(gross) {
+				disc1Amt = gross
+			}
+			afterDisc1 := gross.Sub(disc1Amt)
+			if poIt.Discount2Amount.IsPositive() && poIt.OrderedQty.IsPositive() {
+				disc2Amt = poIt.Discount2Amount.Mul(ri.ReceivedQty).Div(poIt.OrderedQty).Round(2)
+			}
+			if disc2Amt.GreaterThan(afterDisc1) {
+				disc2Amt = afterDisc1
+			}
+			net := afterDisc1.Sub(disc2Amt)
+			taxAmt = net.Mul(poIt.TaxPercent).Div(decimal.NewFromInt(100)).Round(2)
+			lineTotal = net.Add(taxAmt)
+
+			invCost := net
+			if po.IsTaxCapitalized {
+				invCost = lineTotal
+			}
+			baseHPP = invCost.Div(baseQty).Round(4)
 		}
-		baseHPP := invCost.Div(baseQty).Round(4)
 
 		subtotal = subtotal.Add(gross)
-		discTotal = discTotal.Add(discAmt)
+		discTotal = discTotal.Add(disc1Amt).Add(disc2Amt)
 		taxTotal = taxTotal.Add(taxAmt)
 		grandTotal = grandTotal.Add(lineTotal)
 
+		poItemIDCopy := poIt.POItemID
 		items = append(items, GoodsReceiptItem{
-			POItemID:         poIt.POItemID,
+			POItemID:         &poItemIDCopy,
 			ItemID:           poIt.ItemID,
 			ItemType:         catItem.ItemType,
 			UnitID:           poIt.UnitID,
@@ -289,9 +315,11 @@ func (s *service) CreateGRNDraft(ctx context.Context, req CreateGRNRequest, acto
 			BaseQty:          baseQty,
 			BatchNumber:      batchPtr,
 			ExpiredDate:      expPtr,
-			UnitHNA:          poIt.UnitHNA,
-			UnitPrice:        poIt.UnitPrice,
-			DiscountAmount:   discAmt,
+			IsBonus:          poIt.IsBonus,
+			UnitHNA:          unitHNA,
+			UnitPrice:        unitPrice,
+			DiscountAmount:   disc1Amt,
+			Discount2Amount:  disc2Amt,
 			TaxAmount:        taxAmt,
 			LineTotal:        lineTotal,
 			BaseHPP:          baseHPP,
@@ -323,10 +351,13 @@ func (s *service) CreateGRNDraft(ctx context.Context, req CreateGRNRequest, acto
 		if err != nil {
 			return err
 		}
+		poIDCopy := po.POID
+		supIDCopy := po.SupplierID
 		grn = &GoodsReceipt{
 			GRNNumber:          grnNum,
-			PurchaseOrderID:    po.POID,
-			SupplierID:         po.SupplierID,
+			ReceiptType:        ReceiptTypePOReceipt,
+			PurchaseOrderID:    &poIDCopy,
+			SupplierID:         &supIDCopy,
 			StorageID:          storageID,
 			DeliveryNoteNumber: strings.TrimSpace(req.DeliveryNoteNumber),
 			ReceivedDate:       receivedDate,
@@ -352,6 +383,238 @@ func (s *service) CreateGRNDraft(ctx context.Context, req CreateGRNRequest, acto
 		return nil, err
 	}
 
+	res := ToGRNResponse(grn)
+	return &res, nil
+}
+
+// CreateDirectCashGRNDraft membuat draf Pembelian Tunai Langsung tanpa PO.
+func (s *service) CreateDirectCashGRNDraft(ctx context.Context, req CreateDirectCashGRNRequest, actor string) (*GRNResponse, error) {
+	if req.AdditionalCostAmount.IsNegative() {
+		return nil, ErrInvalidAdditionalCost
+	}
+	cashCOA := strings.TrimSpace(req.CashCOACode)
+	if cashCOA == "" {
+		cashCOA = defaultCashCOACode
+	}
+	if err := s.resolveCOAWithType(ctx, cashCOA, enums.AccountTypeAsset, "Kas Pembelian Tunai"); err != nil {
+		return nil, err
+	}
+	return s.createStandaloneGRNDraft(
+		ctx, ReceiptTypeDirectCash, req.SupplierID, nil, req.StorageID,
+		req.DeliveryNoteNumber, req.ReceivedDate, req.IsTaxCapitalized,
+		&cashCOA, nil, req.AdditionalCostAmount, req.Notes, req.Items, actor,
+	)
+}
+
+// CreateDonationGRNDraft membuat draf Penerimaan Donasi / Hibah barang tanpa PO.
+func (s *service) CreateDonationGRNDraft(ctx context.Context, req CreateDonationGRNRequest, actor string) (*GRNResponse, error) {
+	donor := strings.TrimSpace(req.DonorName)
+	if donor == "" {
+		return nil, ErrDonorNameRequired
+	}
+	donCOA := strings.TrimSpace(req.DonationCOACode)
+	if donCOA == "" {
+		donCOA = defaultDonationCOACode
+	}
+	if err := s.resolveCOAWithType(ctx, donCOA, enums.AccountTypeRevenue, "Pendapatan Hibah/Donasi"); err != nil {
+		return nil, err
+	}
+	return s.createStandaloneGRNDraft(
+		ctx, ReceiptTypeDonation, req.SupplierID, &donor, req.StorageID,
+		req.DeliveryNoteNumber, req.ReceivedDate, true,
+		nil, &donCOA, decimal.Zero, req.Notes, req.Items, actor,
+	)
+}
+
+func (s *service) createStandaloneGRNDraft(
+	ctx context.Context,
+	receiptType ReceiptType,
+	supplierID *string,
+	donorName *string,
+	storageIDRaw string,
+	deliveryNoteNumber string,
+	receivedDateStr string,
+	isTaxCapitalized bool,
+	cashCOA *string,
+	donationCOA *string,
+	additionalCost decimal.Decimal,
+	notes *string,
+	reqItems []DirectReceiptItemRequest,
+	actor string,
+) (*GRNResponse, error) {
+	if len(reqItems) == 0 {
+		return nil, ErrGRNEmptyItems
+	}
+	receivedDate, err := parseDate(receivedDateStr)
+	if err != nil {
+		return nil, err
+	}
+	storageID := strings.TrimSpace(storageIDRaw)
+	if storageID == "" {
+		return nil, ErrGRNStorageRequired
+	}
+	if s.storageReader != nil {
+		st, err := s.storageReader.GetStorageInfo(ctx, storageID)
+		if err != nil {
+			return nil, err
+		}
+		if !st.IsActive || st.Type == enums.StorageTypeVirtual {
+			return nil, procurement.ErrStorageNotReceivable
+		}
+	}
+	var supIDPtr *string
+	if cleanSup := trimPtr(supplierID); cleanSup != nil {
+		if s.supplierReader != nil {
+			if _, err := s.supplierReader.GetSupplierInfo(ctx, *cleanSup); err != nil {
+				return nil, err
+			}
+		}
+		supIDPtr = cleanSup
+	}
+
+	items := make([]GoodsReceiptItem, 0, len(reqItems))
+	itemCache := make(map[string]*procurement.CatalogItemInfo, len(reqItems))
+	subtotal := decimal.Zero
+	discTotal := decimal.Zero
+	taxTotal := decimal.Zero
+	grandTotal := additionalCost.Round(2)
+	hundred := decimal.NewFromInt(100)
+
+	for _, ri := range reqItems {
+		if !ri.ReceivedQty.IsPositive() {
+			return nil, ErrInvalidQuantity
+		}
+		if ri.UnitHNA.IsNegative() || ri.UnitPrice.IsNegative() || ri.DiscountAmount.IsNegative() || ri.Discount2Amount.IsNegative() || ri.TaxPercent.IsNegative() || ri.TaxPercent.GreaterThan(hundred) {
+			return nil, ErrInvalidQuantity
+		}
+		iid := strings.TrimSpace(ri.ItemID)
+		catItem, cached := itemCache[iid]
+		if !cached {
+			catItem, err = s.catalogReader.GetPurchasableItem(ctx, iid)
+			if err != nil {
+				return nil, err
+			}
+			if !catItem.IsActive {
+				return nil, fmt.Errorf("%w: %s", procurement.ErrItemInactive, catItem.Code)
+			}
+			itemCache[iid] = catItem
+		}
+		unit, err := resolveUnit(catItem.Units, strings.TrimSpace(ri.UnitID))
+		if err != nil {
+			return nil, err
+		}
+
+		batchPtr := trimPtr(ri.BatchNumber)
+		expPtr, err := parseOptionalDate(ri.ExpiredDate)
+		if err != nil {
+			return nil, err
+		}
+		if (catItem.ItemType == enums.ItemTypeMedication || catItem.ItemType == enums.ItemTypeGeneral) && (batchPtr == nil || expPtr == nil) {
+			return nil, procurement.ErrBatchAndExpiryRequired
+		}
+
+		baseQty := ri.ReceivedQty.Mul(unit.ConversionFactor)
+		var gross, disc1, disc2, taxAmt, lineTotal, baseHPP decimal.Decimal
+		unitHNA := ri.UnitHNA.Round(2)
+		unitPrice := ri.UnitPrice.Round(2)
+		if ri.IsBonus {
+			unitHNA = decimal.Zero
+			unitPrice = decimal.Zero
+			baseHPP = decimal.Zero
+		} else {
+			gross = ri.ReceivedQty.Mul(unitPrice).Round(2)
+			disc1 = ri.DiscountAmount.Round(2)
+			if disc1.GreaterThan(gross) {
+				disc1 = gross
+			}
+			after1 := gross.Sub(disc1)
+			disc2 = ri.Discount2Amount.Round(2)
+			if disc2.GreaterThan(after1) {
+				disc2 = after1
+			}
+			net := after1.Sub(disc2)
+			if receiptType != ReceiptTypeDonation {
+				taxAmt = net.Mul(ri.TaxPercent).Div(hundred).Round(2)
+			}
+			lineTotal = net.Add(taxAmt)
+			invCost := net
+			if isTaxCapitalized {
+				invCost = lineTotal
+			}
+			baseHPP = invCost.Div(baseQty).Round(4)
+		}
+
+		subtotal = subtotal.Add(gross)
+		discTotal = discTotal.Add(disc1).Add(disc2)
+		taxTotal = taxTotal.Add(taxAmt)
+		grandTotal = grandTotal.Add(lineTotal)
+
+		items = append(items, GoodsReceiptItem{
+			ItemID:           catItem.ItemID,
+			ItemType:         catItem.ItemType,
+			UnitID:           unit.UnitID,
+			UnitName:         unit.UnitName,
+			ConversionFactor: unit.ConversionFactor,
+			ReceivedQty:      ri.ReceivedQty,
+			BaseQty:          baseQty,
+			BatchNumber:      batchPtr,
+			ExpiredDate:      expPtr,
+			IsBonus:          ri.IsBonus,
+			UnitHNA:          unitHNA,
+			UnitPrice:        unitPrice,
+			DiscountAmount:   disc1,
+			Discount2Amount:  disc2,
+			TaxAmount:        taxAmt,
+			LineTotal:        lineTotal,
+			BaseHPP:          baseHPP,
+			SerialNumber:     trimPtr(ri.SerialNumber),
+		})
+	}
+
+	op := normalizeActor(actor)
+	now := time.Now().UTC()
+	var grn *GoodsReceipt
+	if err := s.runInTx(ctx, func(txCtx context.Context) error {
+		grnNum, err := s.repo.NextGRNNumber(txCtx, receivedDate)
+		if err != nil {
+			return err
+		}
+		grn = &GoodsReceipt{
+			GRNNumber:            grnNum,
+			ReceiptType:          receiptType,
+			SupplierID:           supIDPtr,
+			DonorName:            donorName,
+			StorageID:            &storageID,
+			DeliveryNoteNumber:   strings.TrimSpace(deliveryNoteNumber),
+			ReceivedDate:         receivedDate,
+			IsTaxCapitalized:     isTaxCapitalized,
+			GRIRCOACode:          defaultGRIRCOACode,
+			CashCOACode:          cashCOA,
+			DonationCOACode:      donationCOA,
+			Subtotal:             subtotal,
+			DiscountAmount:       discTotal,
+			TaxAmount:            taxTotal,
+			AdditionalCostAmount: additionalCost.Round(2),
+			TotalAmount:          grandTotal,
+			Status:               DocStatusDraft,
+			Notes:                trimPtr(notes),
+			CreatedAt:            now,
+			CreatedBy:            op,
+			UpdatedAt:            now,
+			UpdatedBy:            op,
+			Items:                items,
+		}
+		if err := s.repo.CreateGRN(txCtx, grn); err != nil {
+			return err
+		}
+		action := "GRN_DIRECT_CASH_CREATE"
+		if receiptType == ReceiptTypeDonation {
+			action = "GRN_DONATION_CREATE"
+		}
+		return s.writeAudit(txCtx, op, action, "GOODS_RECEIPT", grn.ID, nil, ToGRNResponse(grn))
+	}); err != nil {
+		return nil, err
+	}
 	res := ToGRNResponse(grn)
 	return &res, nil
 }
@@ -411,27 +674,37 @@ func (s *service) PostGRN(ctx context.Context, id string, idempotencyKey string,
 			return ErrGRNInvalidTransition
 		}
 		before := ToGRNResponse(grn)
+		receiptType := grn.EffectiveReceiptType()
 
-		// 1. Kunci PO items dan perbarui received_qty + status PO
-		poAllocs := make([]purchaseorder.ReceiptLineAllocation, len(grn.Items))
-		for i, it := range grn.Items {
-			poAllocs[i] = purchaseorder.ReceiptLineAllocation{
-				POItemID:    it.POItemID,
-				ReceivedQty: it.ReceivedQty,
+		// 1. Khusus PO_RECEIPT: kunci PO items dan perbarui received_qty + status PO
+		if receiptType == ReceiptTypePOReceipt {
+			if grn.PurchaseOrderID == nil {
+				return ErrGRNInvalidTransition
 			}
-		}
-		if _, err := s.poPort.ApplyReceiptQuantities(txCtx, purchaseorder.ApplyReceiptCommand{
-			POID:  grn.PurchaseOrderID,
-			Lines: poAllocs,
-			Actor: op,
-		}); err != nil {
-			return err
+			poAllocs := make([]purchaseorder.ReceiptLineAllocation, 0, len(grn.Items))
+			for _, it := range grn.Items {
+				if it.POItemID == nil {
+					return ErrGRNInvalidTransition
+				}
+				poAllocs = append(poAllocs, purchaseorder.ReceiptLineAllocation{
+					POItemID:    *it.POItemID,
+					ReceivedQty: it.ReceivedQty,
+				})
+			}
+			if _, err := s.poPort.ApplyReceiptQuantities(txCtx, purchaseorder.ApplyReceiptCommand{
+				POID:  *grn.PurchaseOrderID,
+				Lines: poAllocs,
+				Actor: op,
+			}); err != nil {
+				return err
+			}
 		}
 
 		// 2. Pisahkan baris stok vs aset & panggil inventory bila ada item stok
 		stockInputs := make([]procurement.StockReceiptLineInput, 0, len(grn.Items))
 		stockItemIdx := make([]int, 0, len(grn.Items))
 		debitByCOA := make(map[string]decimal.Decimal)
+		var firstInventoryCOA string
 
 		for i, it := range grn.Items {
 			catItem, err := s.catalogReader.GetPurchasableItem(txCtx, it.ItemID)
@@ -443,17 +716,30 @@ func (s *service) PostGRN(ctx context.Context, id string, idempotencyKey string,
 				if it.BatchNumber == nil || it.ExpiredDate == nil {
 					return procurement.ErrBatchAndExpiryRequired
 				}
+				batchNo := strings.TrimSpace(*it.BatchNumber)
 				hnaBase := it.UnitHNA.Div(it.ConversionFactor).Round(2)
+				purchasePrice := it.BaseHPP
+				noteSuffix := ""
+				if it.IsBonus {
+					batchNo = buildBonusBatchNumber(batchNo)
+					hnaBase = decimal.Zero
+					purchasePrice = decimal.Zero
+					noteSuffix = " [BONUS HPP=0]"
+				}
 				stockInputs = append(stockInputs, procurement.StockReceiptLineInput{
 					ItemID:        it.ItemID,
-					BatchNumber:   *it.BatchNumber,
+					BatchNumber:   batchNo,
 					ExpiredDate:   *it.ExpiredDate,
 					Quantity:      it.BaseQty,
 					HNA:           hnaBase,
-					PurchasePrice: it.BaseHPP,
-					Notes:         fmt.Sprintf("GRN %s", grn.GRNNumber),
+					PurchasePrice: purchasePrice,
+					Notes:         fmt.Sprintf("GRN %s%s", grn.GRNNumber, noteSuffix),
 				})
 				stockItemIdx = append(stockItemIdx, i)
+			}
+
+			if it.IsBonus {
+				continue
 			}
 
 			invAmt := it.InventoryValue(grn.IsTaxCapitalized).Round(2)
@@ -461,6 +747,9 @@ func (s *service) PostGRN(ctx context.Context, id string, idempotencyKey string,
 				coaCode := resolveDebitCOAForReceipt(catItem)
 				if coaCode == "" {
 					return fmt.Errorf("%w: item %s belum memiliki pemetaan COA persediaan/aset", ErrProductLineCOAMissing, catItem.Code)
+				}
+				if firstInventoryCOA == "" {
+					firstInventoryCOA = coaCode
 				}
 				debitByCOA[coaCode] = debitByCOA[coaCode].Add(invAmt)
 			}
@@ -486,11 +775,22 @@ func (s *service) PostGRN(ctx context.Context, id string, idempotencyKey string,
 					return procurement.ErrStorageNotReceivable
 				}
 			}
+			movType := "PURCHASE_RECEIPT"
+			refType := "PO_RECEIPT"
+			if receiptType == ReceiptTypeDirectCash {
+				movType = "DIRECT_PURCHASE"
+				refType = "DIRECT_PURCHASE"
+			} else if receiptType == ReceiptTypeDonation {
+				movType = "DONATION_RECEIPT"
+				refType = "DONATION_RECEIPT"
+			}
 			invOut, err := s.inventoryPort.ReceivePurchase(txCtx, procurement.StockReceiptInput{
 				StorageID:       *grn.StorageID,
 				ReferenceID:     grn.ID,
 				ReferenceNumber: grn.GRNNumber,
 				IdempotencyKey:  "grn:" + cleanKey,
+				MovementType:    movType,
+				ReferenceType:   refType,
 				Actor:           op,
 				Items:           stockInputs,
 			})
@@ -509,12 +809,34 @@ func (s *service) PostGRN(ctx context.Context, id string, idempotencyKey string,
 			}
 		}
 
-		// 3. Post jurnal GR-IR otomatis ke modul accounting
-		if len(debitByCOA) > 0 {
+		// 3. Post jurnal otomatis sesuai tipe penerimaan (skip jika nilai total == 0, mis. pure bonus atau hibah nilai 0)
+		if receiptType == ReceiptTypeDirectCash && grn.AdditionalCostAmount.IsPositive() && firstInventoryCOA != "" {
+			debitByCOA[firstInventoryCOA] = debitByCOA[firstInventoryCOA].Add(grn.AdditionalCostAmount.Round(2))
+		}
+		if len(debitByCOA) > 0 && sumAmounts(debitByCOA).IsPositive() {
+			creditCOA := grn.GRIRCOACode
+			desc := fmt.Sprintf("Penerimaan Barang %s (SJ: %s)", grn.GRNNumber, grn.DeliveryNoteNumber)
+			if receiptType == ReceiptTypeDirectCash {
+				creditCOA = defaultCashCOACode
+				if grn.CashCOACode != nil && strings.TrimSpace(*grn.CashCOACode) != "" {
+					creditCOA = strings.TrimSpace(*grn.CashCOACode)
+				}
+				desc = fmt.Sprintf("Pembelian Tunai %s (Nota: %s)", grn.GRNNumber, grn.DeliveryNoteNumber)
+			} else if receiptType == ReceiptTypeDonation {
+				creditCOA = defaultDonationCOACode
+				if grn.DonationCOACode != nil && strings.TrimSpace(*grn.DonationCOACode) != "" {
+					creditCOA = strings.TrimSpace(*grn.DonationCOACode)
+				}
+				donor := ""
+				if grn.DonorName != nil {
+					donor = *grn.DonorName
+				}
+				desc = fmt.Sprintf("Penerimaan Donasi/Hibah %s dari %s", grn.GRNNumber, donor)
+			}
 			jRes, err := s.postBalancedJournal(txCtx, grn.ReceivedDate,
-				fmt.Sprintf("Penerimaan Barang %s (SJ: %s)", grn.GRNNumber, grn.DeliveryNoteNumber),
+				desc,
 				grn.GRNNumber, "grn:"+cleanKey, "GOODS_RECEIPT:"+grn.ID,
-				debitByCOA, map[string]decimal.Decimal{grn.GRIRCOACode: sumAmounts(debitByCOA)}, op)
+				debitByCOA, map[string]decimal.Decimal{creditCOA: sumAmounts(debitByCOA)}, op)
 			if err != nil {
 				return err
 			}
@@ -622,7 +944,7 @@ func (s *service) CreateReturnDraft(ctx context.Context, req CreateReturnRequest
 	headerGRNID := trimPtr(req.GoodsReceiptID)
 	if headerGRNID != nil {
 		refGRN, err := s.repo.FindGRNByID(ctx, *headerGRNID)
-		if err != nil || refGRN.Status != DocStatusPosted || refGRN.SupplierID != cleanSupplierID {
+		if err != nil || refGRN.Status != DocStatusPosted || refGRN.SupplierID == nil || *refGRN.SupplierID != cleanSupplierID {
 			return nil, ErrReturnGRNInvalid
 		}
 	}
@@ -658,7 +980,7 @@ func (s *service) CreateReturnDraft(ctx context.Context, req CreateReturnRequest
 				return nil, ErrReturnGRNInvalid
 			}
 			parentGRN, err := s.repo.FindGRNByID(ctx, grnItem.GoodsReceiptID)
-			if err != nil || parentGRN.Status != DocStatusPosted || parentGRN.SupplierID != cleanSupplierID {
+			if err != nil || parentGRN.Status != DocStatusPosted || parentGRN.SupplierID == nil || *parentGRN.SupplierID != cleanSupplierID {
 				return nil, ErrReturnGRNInvalid
 			}
 			if headerGRNID != nil && parentGRN.ID != *headerGRNID {
@@ -830,7 +1152,9 @@ func (s *service) PostReturn(ctx context.Context, id string, idempotencyKey stri
 				if err != nil {
 					return err
 				}
-				poReturnMap[grnItem.POItemID] = poReturnMap[grnItem.POItemID].Add(ret.Items[i].ReturnQty)
+				if grnItem.POItemID != nil && strings.TrimSpace(*grnItem.POItemID) != "" {
+					poReturnMap[*grnItem.POItemID] = poReturnMap[*grnItem.POItemID].Add(ret.Items[i].ReturnQty)
+				}
 			}
 
 			catItem, err := s.catalogReader.GetPurchasableItem(txCtx, ret.Items[i].ItemID)
@@ -939,13 +1263,16 @@ func (s *service) GetGRNItemForMatch(ctx context.Context, grnItemID string) (*GR
 	if err != nil {
 		return nil, err
 	}
+	if grn.EffectiveReceiptType() != ReceiptTypePOReceipt || grn.SupplierID == nil || item.POItemID == nil {
+		return nil, ErrGRNNotMatchableForInvoice
+	}
 	return &GRNItemForMatch{
 		GRNItemID:        item.ID,
 		GRNID:            grn.ID,
 		GRNNumber:        grn.GRNNumber,
 		GRNStatus:        grn.Status,
-		SupplierID:       grn.SupplierID,
-		POItemID:         item.POItemID,
+		SupplierID:       *grn.SupplierID,
+		POItemID:         *item.POItemID,
 		ItemID:           item.ItemID,
 		ReceivedQty:      item.ReceivedQty,
 		InvoicedQty:      item.InvoicedQty,
@@ -1189,6 +1516,22 @@ func parseOptionalDate(s *string) (*time.Time, error) {
 		return nil, err
 	}
 	return &t, nil
+}
+
+func buildBonusBatchNumber(batch string) string {
+	const suffix = "-BONUS"
+	clean := strings.TrimSpace(batch)
+	if strings.HasSuffix(strings.ToUpper(clean), suffix) {
+		if len(clean) > 50 {
+			return clean[:50]
+		}
+		return clean
+	}
+	maxPrefix := 50 - len(suffix)
+	if len(clean) > maxPrefix {
+		clean = clean[:maxPrefix]
+	}
+	return clean + suffix
 }
 
 func normalizeActor(actor string) string {

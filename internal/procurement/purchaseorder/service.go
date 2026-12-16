@@ -28,10 +28,12 @@ type OrderItemForReceipt struct {
 	OrderedQty       decimal.Decimal
 	ReceivedQty      decimal.Decimal
 	RemainingQty     decimal.Decimal
+	IsBonus          bool
 	UnitHNA          decimal.Decimal
 	UnitPrice        decimal.Decimal
 	DiscountPercent  decimal.Decimal
 	DiscountAmount   decimal.Decimal
+	Discount2Amount  decimal.Decimal
 	TaxPercent       decimal.Decimal
 }
 
@@ -82,8 +84,11 @@ type ReceiptOrderPort interface {
 // Service mengelola workflow Purchase Order / Surat Pesanan (Jalur B).
 type Service interface {
 	ReceiptOrderPort
+	procurement.OpenOrderQtyReader
 	CreateDraft(ctx context.Context, req CreatePORequest, actor string) (*POResponse, error)
 	UpdateDraft(ctx context.Context, id string, req UpdatePORequest, actor string) (*POResponse, error)
+	CreateFromPRWorkbench(ctx context.Context, req CreatePOFromWorkbenchRequest, actor string) (*CreatePOFromWorkbenchResponse, error)
+	CloseAndNew(ctx context.Context, id string, req CloseAndNewPORequest, actor string) (*CloseAndNewPOResponse, error)
 	GetByID(ctx context.Context, id string) (*POResponse, error)
 	List(ctx context.Context, params ListParams) ([]POResponse, int64, error)
 	Submit(ctx context.Context, id string, actor string) (*POResponse, error)
@@ -112,9 +117,15 @@ func WithMakerChecker(enforce bool) ServiceOption {
 	return func(s *service) { s.enforceMakerChecker = enforce }
 }
 
+// WithSupplierPriceReader menyuntikkan pembaca katalog harga supplier untuk Close & New dan workbench.
+func WithSupplierPriceReader(reader supplier.ItemPriceReader) ServiceOption {
+	return func(s *service) { s.supplierPriceReader = reader }
+}
+
 type service struct {
 	repo                Repository
 	supplierReader      supplier.Reader
+	supplierPriceReader supplier.ItemPriceReader
 	prConversion        requisition.ConversionPort
 	catalogReader       procurement.CatalogItemReader
 	storageReader       procurement.StorageReader
@@ -187,7 +198,16 @@ func (s *service) CreateDraft(ctx context.Context, req CreatePORequest, actor st
 	if err != nil {
 		return nil, err
 	}
+	poExpDate, err := parseOptionalDate(req.ExpiredDate)
+	if err != nil {
+		return nil, err
+	}
 	expDate, err := parseOptionalDate(req.ExpectedDeliveryDate)
+	if err != nil {
+		return nil, err
+	}
+
+	purchaseType, deliveryTerm, err := normalizePOEnums(req.PurchaseType, req.DeliveryTerm, req.IsCito)
 	if err != nil {
 		return nil, err
 	}
@@ -200,10 +220,16 @@ func (s *service) CreateDraft(ctx context.Context, req CreatePORequest, actor st
 		termDays = *req.PaymentTermDays
 	}
 
-	items, subtotal, discTotal, taxTotal, grandTotal, prConsumes, err := s.buildItemsAndTotals(ctx, req.OrderCategory, req.Items)
+	addCosts, addCostTotal, err := buildAdditionalCosts(req.AdditionalCosts)
 	if err != nil {
 		return nil, err
 	}
+
+	items, subtotal, discTotal, taxTotal, itemsGrandTotal, prConsumes, err := s.buildItemsAndTotals(ctx, req.OrderCategory, req.Items)
+	if err != nil {
+		return nil, err
+	}
+	grandTotal := itemsGrandTotal.Add(addCostTotal)
 
 	op := normalizeActor(actor)
 	now := time.Now().UTC()
@@ -222,27 +248,39 @@ func (s *service) CreateDraft(ctx context.Context, req CreatePORequest, actor st
 		}
 
 		po = &PurchaseOrder{
-			PONumber:             poNum,
-			SupplierID:           sup.ID,
-			OrderCategory:        req.OrderCategory,
-			TargetStorageID:      trimPtr(req.TargetStorageID),
-			OrderDate:            orderDate,
-			ExpectedDeliveryDate: expDate,
-			PaymentTermDays:      termDays,
-			IsTaxCapitalized:     req.IsTaxCapitalized,
-			PharmacistName:       trimPtr(req.PharmacistName),
-			PharmacistSIPA:       trimPtr(req.PharmacistSIPA),
-			Status:               POStatusDraft,
-			Subtotal:             subtotal,
-			DiscountAmount:       discTotal,
-			TaxAmount:            taxTotal,
-			TotalAmount:          grandTotal,
-			Notes:                trimPtr(req.Notes),
-			CreatedAt:            now,
-			CreatedBy:            op,
-			UpdatedAt:            now,
-			UpdatedBy:            op,
-			Items:                items,
+			PONumber:                 poNum,
+			SupplierID:               sup.ID,
+			OrderCategory:            req.OrderCategory,
+			TargetStorageID:          trimPtr(req.TargetStorageID),
+			OrderDate:                orderDate,
+			ExpiredDate:              poExpDate,
+			ExpectedDeliveryDate:     expDate,
+			IsCito:                   req.IsCito || purchaseType == PurchaseTypeCito,
+			PurchaseType:             purchaseType,
+			ProductLineID:            trimPtr(req.ProductLineID),
+			CostCenterID:             trimPtr(req.CostCenterID),
+			DeliveryTerm:             deliveryTerm,
+			ReferenceNumber:          trimPtr(req.ReferenceNumber),
+			SecondaryReferenceNumber: trimPtr(req.SecondaryReferenceNumber),
+			PaymentTermDays:          termDays,
+			PaymentTermsNote:         trimPtr(req.PaymentTermsNote),
+			UseInstallmentTerms:      req.UseInstallmentTerms,
+			IsTaxCapitalized:         req.IsTaxCapitalized,
+			PharmacistName:           trimPtr(req.PharmacistName),
+			PharmacistSIPA:           trimPtr(req.PharmacistSIPA),
+			Status:                   POStatusDraft,
+			Subtotal:                 subtotal,
+			DiscountAmount:           discTotal,
+			TaxAmount:                taxTotal,
+			AdditionalCostAmount:     addCostTotal,
+			TotalAmount:              grandTotal,
+			Notes:                    trimPtr(req.Notes),
+			CreatedAt:                now,
+			CreatedBy:                op,
+			UpdatedAt:                now,
+			UpdatedBy:                op,
+			Items:                    items,
+			AdditionalCosts:          addCosts,
 		}
 		if err := s.repo.Create(txCtx, po); err != nil {
 			return err
@@ -270,7 +308,16 @@ func (s *service) UpdateDraft(ctx context.Context, id string, req UpdatePOReques
 	if err != nil {
 		return nil, err
 	}
+	poExpDate, err := parseOptionalDate(req.ExpiredDate)
+	if err != nil {
+		return nil, err
+	}
 	expDate, err := parseOptionalDate(req.ExpectedDeliveryDate)
+	if err != nil {
+		return nil, err
+	}
+
+	purchaseType, deliveryTerm, err := normalizePOEnums(req.PurchaseType, req.DeliveryTerm, req.IsCito)
 	if err != nil {
 		return nil, err
 	}
@@ -283,10 +330,16 @@ func (s *service) UpdateDraft(ctx context.Context, id string, req UpdatePOReques
 		termDays = *req.PaymentTermDays
 	}
 
-	items, subtotal, discTotal, taxTotal, grandTotal, prConsumes, err := s.buildItemsAndTotals(ctx, req.OrderCategory, req.Items)
+	addCosts, addCostTotal, err := buildAdditionalCosts(req.AdditionalCosts)
 	if err != nil {
 		return nil, err
 	}
+
+	items, subtotal, discTotal, taxTotal, itemsGrandTotal, prConsumes, err := s.buildItemsAndTotals(ctx, req.OrderCategory, req.Items)
+	if err != nil {
+		return nil, err
+	}
+	grandTotal := itemsGrandTotal.Add(addCostTotal)
 
 	op := normalizeActor(actor)
 	var updated *PurchaseOrder
@@ -324,17 +377,29 @@ func (s *service) UpdateDraft(ctx context.Context, id string, req UpdatePOReques
 		po.OrderCategory = req.OrderCategory
 		po.TargetStorageID = trimPtr(req.TargetStorageID)
 		po.OrderDate = orderDate
+		po.ExpiredDate = poExpDate
 		po.ExpectedDeliveryDate = expDate
+		po.IsCito = req.IsCito || purchaseType == PurchaseTypeCito
+		po.PurchaseType = purchaseType
+		po.ProductLineID = trimPtr(req.ProductLineID)
+		po.CostCenterID = trimPtr(req.CostCenterID)
+		po.DeliveryTerm = deliveryTerm
+		po.ReferenceNumber = trimPtr(req.ReferenceNumber)
+		po.SecondaryReferenceNumber = trimPtr(req.SecondaryReferenceNumber)
 		po.PaymentTermDays = termDays
+		po.PaymentTermsNote = trimPtr(req.PaymentTermsNote)
+		po.UseInstallmentTerms = req.UseInstallmentTerms
 		po.IsTaxCapitalized = req.IsTaxCapitalized
 		po.PharmacistName = trimPtr(req.PharmacistName)
 		po.PharmacistSIPA = trimPtr(req.PharmacistSIPA)
 		po.Subtotal = subtotal
 		po.DiscountAmount = discTotal
 		po.TaxAmount = taxTotal
+		po.AdditionalCostAmount = addCostTotal
 		po.TotalAmount = grandTotal
 		po.Notes = trimPtr(req.Notes)
 		po.Items = items
+		po.AdditionalCosts = addCosts
 		po.UpdatedAt = time.Now().UTC()
 		po.UpdatedBy = op
 
@@ -541,6 +606,395 @@ func (s *service) CloseShort(ctx context.Context, id string, reason string, acto
 	return &res, nil
 }
 
+// GetOpenPOQtyByItems mengembalikan total kuantitas PO terbuka (dalam base unit) per item ID untuk Smart Reorder & Cek Duplikasi.
+func (s *service) GetOpenPOQtyByItems(ctx context.Context, itemIDs []string, storageID *string) (map[string]decimal.Decimal, error) {
+	return s.repo.AggregateOpenPOQtyByItems(ctx, itemIDs, storageID)
+}
+
+// CreateFromPRWorkbench mengonversi kumpulan item PR disetujui menjadi 1 atau lebih Draft PO,
+// dipisahkan secara otomatis per (supplier_id, order_category) agar kepatuhan Surat Pesanan Narkotika/Psikotropika/Prekursor/OOT terjaga.
+func (s *service) CreateFromPRWorkbench(ctx context.Context, req CreatePOFromWorkbenchRequest, actor string) (*CreatePOFromWorkbenchResponse, error) {
+	if len(req.Items) == 0 {
+		return nil, ErrPOEmptyItems
+	}
+	if s.prConversion == nil {
+		return nil, errors.New("requisition conversion port belum tersedia")
+	}
+	if s.catalogReader == nil {
+		return nil, errors.New("catalog item reader belum tersedia")
+	}
+
+	orderDate, err := parseDate(req.OrderDate)
+	if err != nil {
+		return nil, err
+	}
+	expDate, err := parseOptionalDate(req.ExpectedDeliveryDate)
+	if err != nil {
+		return nil, err
+	}
+	purchaseType, deliveryTerm, err := normalizePOEnums(req.PurchaseType, req.DeliveryTerm, req.IsCito)
+	if err != nil {
+		return nil, err
+	}
+	if sid := trimPtr(req.TargetStorageID); sid != nil && s.storageReader != nil {
+		st, err := s.storageReader.GetStorageInfo(ctx, *sid)
+		if err != nil {
+			return nil, err
+		}
+		if !st.IsActive || st.Type == enums.StorageTypeVirtual {
+			return nil, procurement.ErrStorageNotReceivable
+		}
+	}
+
+	type groupKey struct {
+		SupplierID string
+		Category   procurement.OrderCategory
+	}
+	type groupedLines struct {
+		Key         groupKey
+		StorageID   *string
+		ProductLine *string
+		IsCito      bool
+		Requests    []POItemRequest
+	}
+
+	groups := make(map[groupKey]*groupedLines)
+	groupOrder := make([]groupKey, 0)
+	supplierCache := make(map[string]*supplier.SupplierSummary)
+
+	for _, line := range req.Items {
+		if !line.OrderQty.IsPositive() {
+			return nil, ErrInvalidQuantity
+		}
+		prInfo, err := s.prConversion.GetApprovedItemForPO(ctx, line.PRItemID)
+		if err != nil {
+			return nil, err
+		}
+		if line.OrderQty.GreaterThan(prInfo.RemainingQty) {
+			return nil, requisition.ErrPRQtyExceeded
+		}
+		supID := strings.TrimSpace(line.SupplierID)
+		sup, ok := supplierCache[supID]
+		if !ok {
+			sup, err = s.validateSupplierAndStorage(ctx, supID, nil)
+			if err != nil {
+				return nil, err
+			}
+			supplierCache[supID] = sup
+		}
+		catItem, err := s.catalogReader.GetPurchasableItem(ctx, prInfo.ItemID)
+		if err != nil {
+			return nil, err
+		}
+		orderCat := derivePOOrderCategory(catItem, prInfo.OrderCategory)
+
+		key := groupKey{SupplierID: sup.ID, Category: orderCat}
+		grp, exists := groups[key]
+		if !exists {
+			targetStor := trimPtr(req.TargetStorageID)
+			if targetStor == nil {
+				targetStor = prInfo.TargetStorageID
+			}
+			grp = &groupedLines{
+				Key:         key,
+				StorageID:   targetStor,
+				ProductLine: prInfo.ProductLineID,
+				IsCito:      req.IsCito || prInfo.IsCito,
+			}
+			groups[key] = grp
+			groupOrder = append(groupOrder, key)
+		} else if prInfo.IsCito {
+			grp.IsCito = true
+		}
+
+		prIDCopy := prInfo.PRItemID
+		uid := prInfo.UnitID
+		grp.Requests = append(grp.Requests, POItemRequest{
+			PRItemID:         &prIDCopy,
+			ItemID:           prInfo.ItemID,
+			UnitID:           uid,
+			OrderedQty:       line.OrderQty,
+			IsBonus:          line.IsBonus,
+			BudgetCategory:   BudgetCategoryRoutine,
+			UnitPrice:        line.UnitPrice,
+			DiscountPercent:  line.Discount1Percent,
+			Discount2Percent: line.Discount2Percent,
+			TaxPercent:       line.TaxPercent,
+			Specifications:   line.Specifications,
+		})
+	}
+
+	sort.Slice(groupOrder, func(i, j int) bool {
+		if groupOrder[i].SupplierID != groupOrder[j].SupplierID {
+			return groupOrder[i].SupplierID < groupOrder[j].SupplierID
+		}
+		return groupOrder[i].Category < groupOrder[j].Category
+	})
+
+	op := normalizeActor(actor)
+	now := time.Now().UTC()
+	created := make([]POResponse, 0, len(groupOrder))
+
+	if err := s.runInTx(ctx, func(txCtx context.Context) error {
+		for _, key := range groupOrder {
+			grp := groups[key]
+			items, subtotal, discTotal, taxTotal, grandTotal, prConsumes, err := s.buildItemsAndTotals(txCtx, key.Category, grp.Requests)
+			if err != nil {
+				return err
+			}
+			if len(prConsumes) > 0 {
+				if err := s.prConversion.ConsumeForPO(txCtx, prConsumes, op); err != nil {
+					return err
+				}
+			}
+			poNum, err := s.repo.NextNumber(txCtx, orderDate)
+			if err != nil {
+				return err
+			}
+			sup := supplierCache[key.SupplierID]
+			po := &PurchaseOrder{
+				PONumber:             poNum,
+				SupplierID:           sup.ID,
+				OrderCategory:        key.Category,
+				TargetStorageID:      grp.StorageID,
+				OrderDate:            orderDate,
+				ExpectedDeliveryDate: expDate,
+				IsCito:               grp.IsCito || purchaseType == PurchaseTypeCito,
+				PurchaseType:         purchaseType,
+				ProductLineID:        grp.ProductLine,
+				DeliveryTerm:         deliveryTerm,
+				PaymentTermDays:      sup.PaymentTermDays,
+				Status:               POStatusDraft,
+				Subtotal:             subtotal,
+				DiscountAmount:       discTotal,
+				TaxAmount:            taxTotal,
+				AdditionalCostAmount: decimal.Zero,
+				TotalAmount:          grandTotal,
+				Notes:                trimPtr(req.Notes),
+				CreatedAt:            now,
+				CreatedBy:            op,
+				UpdatedAt:            now,
+				UpdatedBy:            op,
+				Items:                items,
+			}
+			if err := s.repo.Create(txCtx, po); err != nil {
+				return err
+			}
+			loaded, _ := s.repo.FindByID(txCtx, po.ID)
+			if loaded != nil {
+				po = loaded
+			}
+			res := ToPOResponse(po)
+			created = append(created, res)
+			if err := s.writeAudit(txCtx, op, "PO_CREATE_FROM_WORKBENCH", po.ID, nil, res); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	return &CreatePOFromWorkbenchResponse{
+		CreatedPOs: created,
+		GroupCount: len(created),
+	}, nil
+}
+
+// CloseAndNew menutup PO berstatus ISSUED/PARTIALLY_RECEIVED dan secara atomik membuat Draft PO pengganti atas sisa item yang belum diterima.
+func (s *service) CloseAndNew(ctx context.Context, id string, req CloseAndNewPORequest, actor string) (*CloseAndNewPOResponse, error) {
+	if !req.CloseReasonCode.IsValid() {
+		return nil, ErrPOInvalidEnum
+	}
+	cleanReason := strings.TrimSpace(req.CloseReason)
+	if cleanReason == "" {
+		return nil, ErrPOReasonRequired
+	}
+
+	newOrderDate := time.Now().UTC()
+	newOrderDate = time.Date(newOrderDate.Year(), newOrderDate.Month(), newOrderDate.Day(), 0, 0, 0, 0, time.UTC)
+	if req.OrderDate != nil && strings.TrimSpace(*req.OrderDate) != "" {
+		parsed, err := parseDate(*req.OrderDate)
+		if err != nil {
+			return nil, err
+		}
+		newOrderDate = parsed
+	}
+
+	op := normalizeActor(actor)
+	var out *CloseAndNewPOResponse
+
+	if err := s.runInTx(ctx, func(txCtx context.Context) error {
+		oldPO, err := s.repo.FindByIDForUpdate(txCtx, id)
+		if err != nil {
+			return err
+		}
+		if oldPO.Status != POStatusIssued && oldPO.Status != POStatusPartiallyReceived {
+			return ErrPOInvalidTransition
+		}
+
+		targetSupID := oldPO.SupplierID
+		if req.NewSupplierID != nil && strings.TrimSpace(*req.NewSupplierID) != "" {
+			targetSupID = strings.TrimSpace(*req.NewSupplierID)
+		}
+		sup, err := s.validateSupplierAndStorage(txCtx, targetSupID, oldPO.TargetStorageID)
+		if err != nil {
+			return err
+		}
+
+		remItems := make([]PurchaseOrderItem, 0, len(oldPO.Items))
+		remItemIDs := make([]string, 0, len(oldPO.Items))
+		for i := range oldPO.Items {
+			it := &oldPO.Items[i]
+			if rem := it.RemainingQty(); rem.IsPositive() {
+				remItems = append(remItems, *it)
+				remItemIDs = append(remItemIDs, it.ItemID)
+			}
+		}
+		if len(remItems) == 0 {
+			return ErrPOEmptyItems
+		}
+
+		var quoteMap map[string]supplier.SupplierItemQuote
+		if req.UseLatestPrice && s.supplierPriceReader != nil {
+			quoteMap, err = s.supplierPriceReader.GetPreferredPricesByItems(txCtx, remItemIDs, &sup.ID)
+			if err != nil {
+				return err
+			}
+		}
+
+		itemReqs := make([]POItemRequest, len(remItems))
+		for i, it := range remItems {
+			rem := it.RemainingQty()
+			unitPrice := it.UnitPrice
+			disc1 := it.DiscountPercent
+			disc2 := it.Discount2Percent
+			supCode := it.SupplierItemCode
+			if !it.IsBonus && req.UseLatestPrice {
+				if q, ok := quoteMap[it.ItemID]; ok {
+					unitPrice = q.UnitPrice
+					disc1 = q.Discount1Percent
+					disc2 = q.Discount2Percent
+					if q.SupplierItemCode != nil {
+						supCode = q.SupplierItemCode
+					}
+				}
+			}
+			itemReqs[i] = POItemRequest{
+				ItemID:           it.ItemID,
+				UnitID:           it.UnitID,
+				OrderedQty:       rem,
+				IsBonus:          it.IsBonus,
+				SupplierItemCode: supCode,
+				BudgetCategory:   it.BudgetCategory,
+				UnitHNA:          it.UnitHNA,
+				UnitPrice:        unitPrice,
+				DiscountPercent:  disc1,
+				Discount2Percent: disc2,
+				TaxPercent:       it.TaxPercent,
+				Specifications:   it.Specifications,
+			}
+		}
+
+		newItems, subtotal, discTotal, taxTotal, grandTotal, _, err := s.buildItemsAndTotals(txCtx, oldPO.OrderCategory, itemReqs)
+		if err != nil {
+			return err
+		}
+
+		poNum, err := s.repo.NextNumber(txCtx, newOrderDate)
+		if err != nil {
+			return err
+		}
+
+		now := time.Now().UTC()
+		replacesID := oldPO.ID
+		notes := trimPtr(req.Notes)
+		if notes == nil {
+			autoNote := fmt.Sprintf("PO pengganti dari %s (%s)", oldPO.PONumber, cleanReason)
+			notes = &autoNote
+		}
+		purchaseType := oldPO.PurchaseType
+		if purchaseType == "" {
+			purchaseType = PurchaseTypeRoutine
+		}
+		deliveryTerm := oldPO.DeliveryTerm
+		if deliveryTerm == "" {
+			deliveryTerm = DeliveryTermBuyerWarehouse
+		}
+
+		newPO := &PurchaseOrder{
+			PONumber:                 poNum,
+			SupplierID:               sup.ID,
+			OrderCategory:            oldPO.OrderCategory,
+			TargetStorageID:          oldPO.TargetStorageID,
+			OrderDate:                newOrderDate,
+			ExpectedDeliveryDate:     oldPO.ExpectedDeliveryDate,
+			IsCito:                   oldPO.IsCito,
+			PurchaseType:             purchaseType,
+			ProductLineID:            oldPO.ProductLineID,
+			CostCenterID:             oldPO.CostCenterID,
+			DeliveryTerm:             deliveryTerm,
+			ReferenceNumber:          oldPO.ReferenceNumber,
+			SecondaryReferenceNumber: oldPO.SecondaryReferenceNumber,
+			PaymentTermDays:          sup.PaymentTermDays,
+			PaymentTermsNote:         oldPO.PaymentTermsNote,
+			UseInstallmentTerms:      oldPO.UseInstallmentTerms,
+			IsTaxCapitalized:         oldPO.IsTaxCapitalized,
+			PharmacistName:           oldPO.PharmacistName,
+			PharmacistSIPA:           oldPO.PharmacistSIPA,
+			Status:                   POStatusDraft,
+			Subtotal:                 subtotal,
+			DiscountAmount:           discTotal,
+			TaxAmount:                taxTotal,
+			AdditionalCostAmount:     decimal.Zero,
+			TotalAmount:              grandTotal,
+			ReplacesPOID:             &replacesID,
+			Notes:                    notes,
+			CreatedAt:                now,
+			CreatedBy:                op,
+			UpdatedAt:                now,
+			UpdatedBy:                op,
+			Items:                    newItems,
+		}
+		if err := s.repo.Create(txCtx, newPO); err != nil {
+			return err
+		}
+
+		beforeOld := ToPOResponse(oldPO)
+		reasonCode := req.CloseReasonCode
+		replacedByID := newPO.ID
+		oldPO.Status = POStatusClosed
+		oldPO.ClosedAt = &now
+		oldPO.ClosedBy = &op
+		oldPO.CloseReason = &cleanReason
+		oldPO.CloseReasonCode = &reasonCode
+		oldPO.ReplacedByPOID = &replacedByID
+		oldPO.UpdatedAt = now
+		oldPO.UpdatedBy = op
+		if err := s.repo.UpdateStatus(txCtx, oldPO); err != nil {
+			return err
+		}
+
+		closedResp := ToPOResponse(oldPO)
+		newResp := ToPOResponse(newPO)
+		if err := s.writeAudit(txCtx, op, "PO_CLOSE_AND_NEW_OLD", oldPO.ID, beforeOld, closedResp); err != nil {
+			return err
+		}
+		if err := s.writeAudit(txCtx, op, "PO_CLOSE_AND_NEW_CREATE", newPO.ID, nil, newResp); err != nil {
+			return err
+		}
+
+		out = &CloseAndNewPOResponse{
+			ClosedPO: closedResp,
+			NewPO:    newResp,
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (s *service) Cancel(ctx context.Context, id string, reason string, actor string) (*POResponse, error) {
 	cleanReason := strings.TrimSpace(reason)
 	op := normalizeActor(actor)
@@ -612,10 +1066,12 @@ func (s *service) GetOrderForReceipt(ctx context.Context, poID string) (*OrderFo
 			OrderedQty:       it.OrderedQty,
 			ReceivedQty:      it.ReceivedQty,
 			RemainingQty:     it.RemainingQty(),
+			IsBonus:          it.IsBonus,
 			UnitHNA:          it.UnitHNA,
 			UnitPrice:        it.UnitPrice,
 			DiscountPercent:  it.DiscountPercent,
 			DiscountAmount:   it.DiscountAmount,
+			Discount2Amount:  it.Discount2Amount,
 			TaxPercent:       it.TaxPercent,
 		}
 	}
@@ -812,11 +1268,20 @@ func (s *service) buildItemsAndTotals(
 		if !ri.OrderedQty.IsPositive() {
 			return nil, decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero, nil, ErrInvalidQuantity
 		}
-		if ri.UnitHNA.IsNegative() || ri.UnitPrice.IsNegative() ||
+		if !ri.IsBonus && (ri.UnitHNA.IsNegative() || ri.UnitPrice.IsNegative() ||
 			ri.DiscountPercent.IsNegative() || ri.DiscountPercent.GreaterThan(hundred) ||
 			ri.DiscountAmount.IsNegative() ||
-			ri.TaxPercent.IsNegative() || ri.TaxPercent.GreaterThan(hundred) {
+			ri.Discount2Percent.IsNegative() || ri.Discount2Percent.GreaterThan(hundred) ||
+			ri.Discount2Amount.IsNegative() ||
+			ri.TaxPercent.IsNegative() || ri.TaxPercent.GreaterThan(hundred)) {
 			return nil, decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero, nil, ErrPOInvalidPriceOrDiscount
+		}
+		budgetCat := ri.BudgetCategory
+		if budgetCat == "" {
+			budgetCat = BudgetCategoryRoutine
+		}
+		if !budgetCat.IsValid() {
+			return nil, decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero, nil, ErrPOInvalidEnum
 		}
 
 		itemID := strings.TrimSpace(ri.ItemID)
@@ -843,21 +1308,46 @@ func (s *service) buildItemsAndTotals(
 			return nil, decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero, nil, err
 		}
 
-		gross := ri.OrderedQty.Mul(ri.UnitPrice).Round(2)
-		discAmt := ri.DiscountAmount.Round(2)
-		if discAmt.IsZero() && ri.DiscountPercent.IsPositive() {
-			discAmt = gross.Mul(ri.DiscountPercent).Div(hundred).Round(2)
-		}
-		if discAmt.GreaterThan(gross) {
-			return nil, decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero, nil, ErrPOInvalidPriceOrDiscount
-		}
+		var gross, disc1Amt, disc2Amt, taxAmt, lineTotal decimal.Decimal
+		unitHNA := ri.UnitHNA.Round(2)
+		unitPrice := ri.UnitPrice.Round(2)
+		disc1Pct := ri.DiscountPercent.Round(2)
+		disc2Pct := ri.Discount2Percent.Round(2)
+		taxPct := ri.TaxPercent.Round(2)
 
-		net := gross.Sub(discAmt)
-		taxAmt := net.Mul(ri.TaxPercent).Div(hundred).Round(2)
-		lineTotal := net.Add(taxAmt)
+		if ri.IsBonus {
+			unitPrice = decimal.Zero
+			disc1Pct = decimal.Zero
+			disc1Amt = decimal.Zero
+			disc2Pct = decimal.Zero
+			disc2Amt = decimal.Zero
+			taxPct = decimal.Zero
+			taxAmt = decimal.Zero
+			lineTotal = decimal.Zero
+		} else {
+			gross = ri.OrderedQty.Mul(unitPrice).Round(2)
+			disc1Amt = ri.DiscountAmount.Round(2)
+			if disc1Amt.IsZero() && disc1Pct.IsPositive() {
+				disc1Amt = gross.Mul(disc1Pct).Div(hundred).Round(2)
+			}
+			if disc1Amt.GreaterThan(gross) {
+				return nil, decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero, nil, ErrPOInvalidPriceOrDiscount
+			}
+			afterDisc1 := gross.Sub(disc1Amt)
+			disc2Amt = ri.Discount2Amount.Round(2)
+			if disc2Amt.IsZero() && disc2Pct.IsPositive() {
+				disc2Amt = afterDisc1.Mul(disc2Pct).Div(hundred).Round(2)
+			}
+			if disc2Amt.GreaterThan(afterDisc1) {
+				return nil, decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero, nil, ErrPOInvalidPriceOrDiscount
+			}
+			net := afterDisc1.Sub(disc2Amt)
+			taxAmt = net.Mul(taxPct).Div(hundred).Round(2)
+			lineTotal = net.Add(taxAmt)
+		}
 
 		subtotal = subtotal.Add(gross)
-		discTotal = discTotal.Add(discAmt)
+		discTotal = discTotal.Add(disc1Amt).Add(disc2Amt)
 		taxTotal = taxTotal.Add(taxAmt)
 		grandTotal = grandTotal.Add(lineTotal)
 
@@ -889,18 +1379,90 @@ func (s *service) buildItemsAndTotals(
 			UnitName:         unit.UnitName,
 			ConversionFactor: unit.ConversionFactor,
 			OrderedQty:       ri.OrderedQty,
-			UnitHNA:          ri.UnitHNA.Round(2),
-			UnitPrice:        ri.UnitPrice.Round(2),
-			DiscountPercent:  ri.DiscountPercent.Round(2),
-			DiscountAmount:   discAmt,
-			TaxPercent:       ri.TaxPercent.Round(2),
+			IsBonus:          ri.IsBonus,
+			SupplierItemCode: trimPtr(ri.SupplierItemCode),
+			BudgetCategory:   budgetCat,
+			UnitHNA:          unitHNA,
+			UnitPrice:        unitPrice,
+			DiscountPercent:  disc1Pct,
+			DiscountAmount:   disc1Amt,
+			Discount2Percent: disc2Pct,
+			Discount2Amount:  disc2Amt,
+			TaxPercent:       taxPct,
 			TaxAmount:        taxAmt,
 			LineTotal:        lineTotal,
+			Specifications:   trimPtr(ri.Specifications),
 		})
 	}
 
 	prConsumes = sortedConsumeMapValues(prConsumeMap)
 	return items, subtotal, discTotal, taxTotal, grandTotal, prConsumes, nil
+}
+
+func normalizePOEnums(pt PurchaseType, dt DeliveryTerm, isCito bool) (PurchaseType, DeliveryTerm, error) {
+	if pt == "" {
+		if isCito {
+			pt = PurchaseTypeCito
+		} else {
+			pt = PurchaseTypeRoutine
+		}
+	}
+	if !pt.IsValid() {
+		return "", "", ErrPOInvalidEnum
+	}
+	if dt == "" {
+		dt = DeliveryTermBuyerWarehouse
+	}
+	if !dt.IsValid() {
+		return "", "", ErrPOInvalidEnum
+	}
+	return pt, dt, nil
+}
+
+func buildAdditionalCosts(reqs []POAdditionalCostRequest) ([]PurchaseOrderAdditionalCost, decimal.Decimal, error) {
+	out := make([]PurchaseOrderAdditionalCost, 0, len(reqs))
+	total := decimal.Zero
+	for _, r := range reqs {
+		ct := strings.TrimSpace(r.CostType)
+		desc := strings.TrimSpace(r.Description)
+		if ct == "" || desc == "" || r.Amount.IsNegative() {
+			return nil, decimal.Zero, ErrPOInvalidAdditionalCost
+		}
+		amt := r.Amount.Round(2)
+		total = total.Add(amt)
+		out = append(out, PurchaseOrderAdditionalCost{
+			CostType:    strings.ToUpper(ct),
+			Description: desc,
+			Amount:      amt,
+			COACode:     trimPtr(r.COACode),
+		})
+	}
+	return out, total, nil
+}
+
+func derivePOOrderCategory(cat *procurement.CatalogItemInfo, prCat *procurement.OrderCategory) procurement.OrderCategory {
+	if cat != nil && cat.MedicationType != nil {
+		switch *cat.MedicationType {
+		case enums.MedicationTypeNarkotika:
+			return procurement.OrderCategoryNarcotic
+		case enums.MedicationTypePsikotropika:
+			return procurement.OrderCategoryPsychotropic
+		case enums.MedicationTypePrekursor:
+			return procurement.OrderCategoryPrecursor
+		}
+	}
+	if prCat != nil && prCat.IsValid() {
+		return *prCat
+	}
+	if cat != nil {
+		switch cat.ItemType {
+		case enums.ItemTypeAsset:
+			return procurement.OrderCategoryAsset
+		case enums.ItemTypeGeneral:
+			return procurement.OrderCategoryNonMedical
+		}
+	}
+	return procurement.OrderCategoryRegular
 }
 
 func isSameMaker(po *PurchaseOrder, actor string) bool {

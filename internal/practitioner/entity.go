@@ -18,15 +18,15 @@ type Practitioner struct {
 	SIP                 string       `gorm:"column:sip;size:50" json:"sip,omitempty"`
 	SIPExpiryDate       *time.Time   `gorm:"column:sip_expiry_date" json:"sip_expiry_date,omitempty"`
 	STR                 string       `gorm:"column:str;size:50" json:"str,omitempty"` // str biasanya seumur hidup
-	ProfessionID        *string     `gorm:"index;size:36" json:"profession_id,omitempty"`
-	Profession          *Profession `gorm:"foreignKey:ProfessionID;references:ID" json:"profession,omitempty"`
-	SpecialtyID         *string     `gorm:"index;size:36" json:"specialty_id,omitempty"`
-	Specialty           *Specialty  `gorm:"foreignKey:SpecialtyID;references:ID" json:"specialty,omitempty"`
-	Phone               string      `gorm:"size:20" json:"phone"`
-	Email               string      `gorm:"size:100" json:"email"`
-	IhsPractitionerID   string      `gorm:"uniqueIndex:idx_practitioners_ihs,where:ihs_practitioner_id != '' AND ihs_practitioner_id IS NOT NULL AND deleted_at IS NULL;size:50" json:"ihs_practitioner_id,omitempty"`
-	IhsPractitionerName string      `gorm:"size:150" json:"ihs_practitioner_name,omitempty"`
-	IsActive            bool        `gorm:"default:true;index" json:"is_active"`
+	ProfessionID        *string      `gorm:"index;size:36" json:"profession_id,omitempty"`
+	Profession          *Profession  `gorm:"foreignKey:ProfessionID;references:ID" json:"profession,omitempty"`
+	SpecialtyID         *string      `gorm:"index;size:36" json:"specialty_id,omitempty"`
+	Specialty           *Specialty   `gorm:"foreignKey:SpecialtyID;references:ID" json:"specialty,omitempty"`
+	Phone               string       `gorm:"size:20" json:"phone"`
+	Email               string       `gorm:"size:100" json:"email"`
+	IhsPractitionerID   string       `gorm:"uniqueIndex:idx_practitioners_ihs,where:ihs_practitioner_id != '' AND ihs_practitioner_id IS NOT NULL AND deleted_at IS NULL;size:50" json:"ihs_practitioner_id,omitempty"`
+	IhsPractitionerName string       `gorm:"size:150" json:"ihs_practitioner_name,omitempty"`
+	IsActive            bool         `gorm:"default:true;index" json:"is_active"`
 
 	CreatedAt time.Time      `json:"created_at"`
 	CreatedBy string         `json:"created_by"`

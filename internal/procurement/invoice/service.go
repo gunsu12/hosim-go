@@ -126,6 +126,9 @@ func (s *service) CreateDraft(ctx context.Context, req CreateInvoiceRequest, act
 	if len(req.Items) == 0 {
 		return nil, ErrInvoiceEmptyItems
 	}
+	if req.AdditionalCostAmount.IsNegative() {
+		return nil, ErrInvalidInvoiceInput
+	}
 
 	sup, err := s.supplierReader.GetSupplierInfo(ctx, strings.TrimSpace(req.SupplierID))
 	if err != nil {
@@ -248,27 +251,28 @@ func (s *service) CreateDraft(ctx context.Context, req CreateInvoiceRequest, act
 			return err
 		}
 		inv = &PurchaseInvoice{
-			InvoiceNumber:       invNum,
-			VendorInvoiceNumber: vendorInvNo,
-			TaxInvoiceNumber:    trimPtr(req.TaxInvoiceNumber),
-			SupplierID:          sup.ID,
-			InvoiceDate:         invDate,
-			DueDate:             dueDate,
-			PayableCOACode:      sup.PayableCOACode,
-			GRIRCOACode:         grirCode,
-			Subtotal:            subtotal,
-			DiscountAmount:      discTotal,
-			TaxAmount:           taxTotal,
-			TotalAmount:         grandTotal,
-			PaidAmount:          decimal.Zero,
-			Status:              InvoiceStatusDraft,
-			PaymentStatus:       procurement.PayablePaymentStatusUnpaid,
-			Notes:               trimPtr(req.Notes),
-			CreatedAt:           now,
-			CreatedBy:           op,
-			UpdatedAt:           now,
-			UpdatedBy:           op,
-			Items:               items,
+			InvoiceNumber:        invNum,
+			VendorInvoiceNumber:  vendorInvNo,
+			TaxInvoiceNumber:     trimPtr(req.TaxInvoiceNumber),
+			SupplierID:           sup.ID,
+			InvoiceDate:          invDate,
+			DueDate:              dueDate,
+			PayableCOACode:       sup.PayableCOACode,
+			GRIRCOACode:          grirCode,
+			Subtotal:             subtotal,
+			DiscountAmount:       discTotal,
+			TaxAmount:            taxTotal,
+			AdditionalCostAmount: req.AdditionalCostAmount.Round(2),
+			TotalAmount:          grandTotal.Add(req.AdditionalCostAmount.Round(2)),
+			PaidAmount:           decimal.Zero,
+			Status:               InvoiceStatusDraft,
+			PaymentStatus:        procurement.PayablePaymentStatusUnpaid,
+			Notes:                trimPtr(req.Notes),
+			CreatedAt:            now,
+			CreatedBy:            op,
+			UpdatedAt:            now,
+			UpdatedBy:            op,
+			Items:                items,
 		}
 		if err := s.repo.Create(txCtx, inv); err != nil {
 			if procurement.IsUniqueViolation(err) {
@@ -446,6 +450,24 @@ func (s *service) PostInvoice(ctx context.Context, id string, idempotencyKey str
 					EntryPosition: pos,
 					Amount:        varianceTotal.Abs(),
 					Memo:          &memo,
+				})
+			}
+
+			if inv.AdditionalCostAmount.IsPositive() {
+				addCostCOA := inv.GRIRCOACode
+				if mappedCode, err := s.resolveVarianceCOACode(txCtx, inv.Items); err == nil && strings.TrimSpace(mappedCode) != "" {
+					addCostCOA = mappedCode
+				}
+				addAcc, err := s.accountVerifier.ResolvePostableAccountByCode(txCtx, addCostCOA)
+				if err != nil {
+					return err
+				}
+				addMemo := fmt.Sprintf("Biaya Tambahan %s", memo)
+				lines = append(lines, procurement.ProcurementJournalLine{
+					AccountID:     addAcc.ID,
+					EntryPosition: procurement.JournalEntryPositionDebit,
+					Amount:        inv.AdditionalCostAmount.Round(2),
+					Memo:          &addMemo,
 				})
 			}
 

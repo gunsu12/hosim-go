@@ -3,6 +3,7 @@ package inventory
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 	"uuid"
 
@@ -14,6 +15,16 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// StockBalanceAggregateRow merepresentasikan agregasi saldo lokasi vs seluruh lokasi per item.
+type StockBalanceAggregateRow struct {
+	ItemID           string
+	OnHandAll        decimal.Decimal
+	OnHandLocation   decimal.Decimal
+	ReservedLocation decimal.Decimal
+	MinStock         decimal.Decimal
+	MaxStock         decimal.Decimal
+}
+
 // Repository adalah port persistence untuk saldo stok, batch FEFO, dan kartu stok.
 type Repository interface {
 	FindOrCreateBalanceForUpdate(ctx context.Context, storageID, itemID, actor string) (*StockBalance, error)
@@ -24,6 +35,9 @@ type Repository interface {
 	FindBalanceByStorageItem(ctx context.Context, storageID, itemID string) (*StockBalance, error)
 	ListBalances(ctx context.Context, params ListBalanceParams) ([]StockBalance, int64, error)
 	ListLowStock(ctx context.Context, query LowStockQuery) ([]StockBalance, int64, error)
+	ListBalancesForReplenishment(ctx context.Context, query ReplenishmentQuery) ([]StockBalance, error)
+	AggregateBalancesByItems(ctx context.Context, storageID string, itemIDs []string) ([]StockBalanceAggregateRow, error)
+	AggregateDispenseUsageByItems(ctx context.Context, storageID string, itemIDs []string, since time.Time) (map[string]decimal.Decimal, error)
 	UpdateBalance(ctx context.Context, balance *StockBalance) error
 
 	FindOrCreateBatchForUpdate(ctx context.Context, balanceID, batchNumber string, expiredDate time.Time, hna, purchasePrice decimal.Decimal, actor string) (*StockBatch, bool, error)
@@ -201,6 +215,93 @@ func (r *gormRepository) ListLowStock(ctx context.Context, query LowStockQuery) 
 		return nil, 0, err
 	}
 	return rows, total, nil
+}
+
+func (r *gormRepository) ListBalancesForReplenishment(ctx context.Context, query ReplenishmentQuery) ([]StockBalance, error) {
+	limit := query.Limit
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 500 {
+		limit = 500
+	}
+
+	q := r.conn(ctx).Model(&StockBalance{})
+	if sid := strings.TrimSpace(query.StorageID); sid != "" {
+		q = q.Where("storage_id = ?", sid)
+	}
+	if len(query.ItemIDs) > 0 {
+		q = q.Where("item_id IN ?", query.ItemIDs)
+	}
+	if query.OnlyBelow {
+		if strings.EqualFold(strings.TrimSpace(query.Target), "MIN") {
+			q = q.Where("min_stock > 0 AND (quantity - reserved_quantity) < min_stock")
+		} else {
+			q = q.Where("(max_stock > 0 AND (quantity - reserved_quantity) < max_stock) OR (max_stock = 0 AND min_stock > 0 AND (quantity - reserved_quantity) < min_stock)")
+		}
+	}
+
+	var rows []StockBalance
+	err := q.Order("(CASE WHEN min_stock > 0 THEN min_stock - (quantity - reserved_quantity) ELSE max_stock - (quantity - reserved_quantity) END) DESC, updated_at DESC").
+		Limit(limit).
+		Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func (r *gormRepository) AggregateBalancesByItems(ctx context.Context, storageID string, itemIDs []string) ([]StockBalanceAggregateRow, error) {
+	if len(itemIDs) == 0 {
+		return nil, nil
+	}
+	sid := strings.TrimSpace(storageID)
+	var rows []StockBalanceAggregateRow
+	err := r.conn(ctx).
+		Model(&StockBalance{}).
+		Select(
+			"item_id, "+
+				"COALESCE(SUM(quantity - reserved_quantity), 0) AS on_hand_all, "+
+				"COALESCE(SUM(CASE WHEN storage_id = ? THEN (quantity - reserved_quantity) ELSE 0 END), 0) AS on_hand_location, "+
+				"COALESCE(SUM(CASE WHEN storage_id = ? THEN reserved_quantity ELSE 0 END), 0) AS reserved_location, "+
+				"COALESCE(MAX(CASE WHEN storage_id = ? THEN min_stock ELSE 0 END), 0) AS min_stock, "+
+				"COALESCE(MAX(CASE WHEN storage_id = ? THEN max_stock ELSE 0 END), 0) AS max_stock",
+			sid, sid, sid, sid,
+		).
+		Where("item_id IN ?", itemIDs).
+		Group("item_id").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func (r *gormRepository) AggregateDispenseUsageByItems(ctx context.Context, storageID string, itemIDs []string, since time.Time) (map[string]decimal.Decimal, error) {
+	out := make(map[string]decimal.Decimal, len(itemIDs))
+	if len(itemIDs) == 0 {
+		return out, nil
+	}
+	type usageRow struct {
+		ItemID     string
+		TotalUsage decimal.Decimal
+	}
+	q := r.conn(ctx).
+		Table("stock_movements sm").
+		Select("sb.item_id, COALESCE(SUM(ABS(sm.quantity)), 0) AS total_usage").
+		Joins("JOIN stock_balances sb ON sb.id = sm.stock_balance_id").
+		Where("sb.item_id IN ? AND sm.movement_type IN ? AND sm.created_at >= ?", itemIDs, []MovementType{MovementTypeDispense, MovementTypeTransferOut}, since)
+	if sid := strings.TrimSpace(storageID); sid != "" {
+		q = q.Where("sb.storage_id = ?", sid)
+	}
+	var rows []usageRow
+	if err := q.Group("sb.item_id").Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.ItemID] = row.TotalUsage
+	}
+	return out, nil
 }
 
 func (r *gormRepository) UpdateBalance(ctx context.Context, balance *StockBalance) error {

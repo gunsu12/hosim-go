@@ -9,6 +9,7 @@ import (
 	"hosim-go/internal/database"
 	"hosim-go/internal/procurement"
 
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -26,6 +27,8 @@ type Repository interface {
 	UpdateItemQuantities(ctx context.Context, item *PurchaseOrderItem) error
 	CountUnreceivedItems(ctx context.Context, poID string) (int64, error)
 	HasActiveBySupplier(ctx context.Context, supplierID string) (bool, error)
+	AggregateOpenPOQtyByItems(ctx context.Context, itemIDs []string, storageID *string) (map[string]decimal.Decimal, error)
+	GetOpenPOQtyByItems(ctx context.Context, itemIDs []string, storageID *string) (map[string]decimal.Decimal, error)
 }
 
 type gormRepository struct {
@@ -59,13 +62,27 @@ func (r *gormRepository) UpdateDraft(ctx context.Context, po *PurchaseOrder) err
 			return err
 		}
 	}
+	if err := tx.Where("purchase_order_id = ?", po.ID).Delete(&PurchaseOrderAdditionalCost{}).Error; err != nil {
+		return err
+	}
+	if len(po.AdditionalCosts) > 0 {
+		for i := range po.AdditionalCosts {
+			po.AdditionalCosts[i].PurchaseOrderID = po.ID
+		}
+		if err := tx.Create(&po.AdditionalCosts).Error; err != nil {
+			return err
+		}
+	}
 	return tx.Model(&PurchaseOrder{}).
 		Where("id = ? AND status = ?", po.ID, POStatusDraft).
 		Select(
 			"supplier_id", "order_category", "target_storage_id",
-			"order_date", "expected_delivery_date", "payment_term_days",
+			"order_date", "expired_date", "expected_delivery_date",
+			"is_cito", "purchase_type", "product_line_id", "cost_center_id", "delivery_term",
+			"reference_number", "secondary_reference_number",
+			"payment_term_days", "payment_terms_note", "use_installment_terms",
 			"is_tax_capitalized", "pharmacist_name", "pharmacist_sipa",
-			"subtotal", "discount_amount", "tax_amount", "total_amount",
+			"subtotal", "discount_amount", "tax_amount", "additional_cost_amount", "total_amount",
 			"notes", "updated_at", "updated_by",
 		).
 		Updates(po).Error
@@ -79,7 +96,7 @@ func (r *gormRepository) UpdateStatus(ctx context.Context, po *PurchaseOrder) er
 			"status", "submitted_at", "submitted_by",
 			"approved_at", "approved_by",
 			"issued_at", "issued_by",
-			"closed_at", "closed_by", "close_reason",
+			"closed_at", "closed_by", "close_reason", "close_reason_code", "replaced_by_po_id",
 			"cancelled_at", "cancelled_by", "cancel_reason",
 			"updated_at", "updated_by",
 		).
@@ -88,7 +105,7 @@ func (r *gormRepository) UpdateStatus(ctx context.Context, po *PurchaseOrder) er
 
 func (r *gormRepository) FindByID(ctx context.Context, id string) (*PurchaseOrder, error) {
 	var po PurchaseOrder
-	err := r.conn(ctx).Preload("Items").First(&po, "id = ?", id).Error
+	err := r.conn(ctx).Preload("Items").Preload("AdditionalCosts").First(&po, "id = ?", id).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrPONotFound
@@ -121,6 +138,15 @@ func (r *gormRepository) FindByIDForUpdate(ctx context.Context, id string) (*Pur
 		return nil, err
 	}
 	po.Items = items
+
+	var addCosts []PurchaseOrderAdditionalCost
+	if err := r.conn(ctx).
+		Where("purchase_order_id = ?", id).
+		Find(&addCosts).Error; err != nil {
+		return nil, err
+	}
+	po.AdditionalCosts = addCosts
+
 	if err := r.hydratePRNumbers(ctx, po.Items); err != nil {
 		return nil, err
 	}
@@ -207,6 +233,40 @@ func (r *gormRepository) HasActiveBySupplier(ctx context.Context, supplierID str
 		return false, err
 	}
 	return count > 0, nil
+}
+
+func (r *gormRepository) AggregateOpenPOQtyByItems(ctx context.Context, itemIDs []string, storageID *string) (map[string]decimal.Decimal, error) {
+	out := make(map[string]decimal.Decimal, len(itemIDs))
+	if len(itemIDs) == 0 {
+		return out, nil
+	}
+	type qtyRow struct {
+		ItemID  string
+		OpenQty decimal.Decimal
+	}
+	q := r.conn(ctx).
+		Table("purchase_order_items poi").
+		Select("poi.item_id, COALESCE(SUM(GREATEST(poi.ordered_qty - poi.received_qty, 0) * poi.conversion_factor), 0) AS open_qty").
+		Joins("JOIN purchase_orders po ON po.id = poi.purchase_order_id AND po.deleted_at IS NULL").
+		Where("poi.item_id IN ? AND po.status IN ?",
+			itemIDs,
+			[]POStatus{POStatusDraft, POStatusSubmitted, POStatusApproved, POStatusIssued, POStatusPartiallyReceived},
+		)
+	if storageID != nil && strings.TrimSpace(*storageID) != "" {
+		q = q.Where("po.target_storage_id = ?", strings.TrimSpace(*storageID))
+	}
+	var rows []qtyRow
+	if err := q.Group("poi.item_id").Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.ItemID] = row.OpenQty
+	}
+	return out, nil
+}
+
+func (r *gormRepository) GetOpenPOQtyByItems(ctx context.Context, itemIDs []string, storageID *string) (map[string]decimal.Decimal, error) {
+	return r.AggregateOpenPOQtyByItems(ctx, itemIDs, storageID)
 }
 
 func (r *gormRepository) hydratePRNumbers(ctx context.Context, items []PurchaseOrderItem) error {

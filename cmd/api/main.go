@@ -292,6 +292,7 @@ func main() {
 		supplier.WithTransactionManager(txManager),
 		supplier.WithAuditWriter(auditWriter),
 		supplier.WithActivePOChecker(poRepo),
+		supplier.WithCatalogReader(procCatalogAdapter),
 	)
 	supplierHandler := supplier.NewHandler(supplierService)
 
@@ -305,6 +306,8 @@ func main() {
 		requisition.WithTransactionManager(txManager),
 		requisition.WithAuditWriter(auditWriter),
 		requisition.WithMakerChecker(cfg.AccountingEnforceMakerChecker),
+		requisition.WithOpenOrderQtyReader(poRepo),
+		requisition.WithSupplierPriceReader(supplierService),
 	)
 	requisitionHandler := requisition.NewHandler(requisitionService)
 
@@ -317,6 +320,7 @@ func main() {
 		purchaseorder.WithTransactionManager(txManager),
 		purchaseorder.WithAuditWriter(auditWriter),
 		purchaseorder.WithMakerChecker(cfg.AccountingEnforceMakerChecker),
+		purchaseorder.WithSupplierPriceReader(supplierService),
 	)
 	poHandler := purchaseorder.NewHandler(poService)
 

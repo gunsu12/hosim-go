@@ -14,7 +14,7 @@ type CreatePricePlanRequest struct {
 	Name               string   `json:"name" binding:"required"`
 	Description        *string  `json:"description"`
 	EffectiveFrom      string   `json:"effective_from" binding:"required"` // Format: YYYY-MM-DD
-	EffectiveTo        *string  `json:"effective_to"`                     // Format: YYYY-MM-DD (opsional)
+	EffectiveTo        *string  `json:"effective_to"`                      // Format: YYYY-MM-DD (opsional)
 	IsDefault          bool     `json:"is_default"`
 	CustomerID         *string  `json:"customer_id"`
 	DefaultCitoPercent *float64 `json:"default_cito_percent"`
@@ -25,7 +25,7 @@ type UpdatePricePlanRequest struct {
 	Name               string   `json:"name" binding:"required"`
 	Description        *string  `json:"description"`
 	EffectiveFrom      string   `json:"effective_from" binding:"required"` // Format: YYYY-MM-DD
-	EffectiveTo        *string  `json:"effective_to"`                     // Format: YYYY-MM-DD (opsional)
+	EffectiveTo        *string  `json:"effective_to"`                      // Format: YYYY-MM-DD (opsional)
 	IsDefault          bool     `json:"is_default"`
 	CustomerID         *string  `json:"customer_id"`
 	DefaultCitoPercent *float64 `json:"default_cito_percent"`

@@ -55,12 +55,15 @@ func (h *Handler) RegisterRoutes(router *gin.RouterGroup) {
 	{
 		g.GET("", middleware.RequirePermission("procurement:po:read"), h.List)
 		g.POST("", middleware.RequirePermission("procurement:po:create"), h.CreateDraft)
+		g.GET("/open-qty", middleware.RequireAnyPermission("procurement:po:read", "procurement:requisition:read", "inventory:read"), h.GetOpenPOQty)
+		g.POST("/from-pr-workbench", middleware.RequirePermission("procurement:po:create"), h.CreateFromPRWorkbench)
 		g.GET("/:id", middleware.RequirePermission("procurement:po:read"), h.GetByID)
 		g.PUT("/:id", middleware.RequirePermission("procurement:po:update"), h.UpdateDraft)
 		g.POST("/:id/submit", middleware.RequirePermission("procurement:po:submit"), h.Submit)
 		g.POST("/:id/approve", middleware.RequirePermission("procurement:po:approve"), h.Approve)
 		g.POST("/:id/issue", middleware.RequirePermission("procurement:po:issue"), h.Issue)
 		g.POST("/:id/close", middleware.RequirePermission("procurement:po:close"), h.CloseShort)
+		g.POST("/:id/close-and-new", middleware.RequirePermission("procurement:po:close"), h.CloseAndNew)
 		g.POST("/:id/cancel", middleware.RequirePermission("procurement:po:cancel"), h.Cancel)
 	}
 }
@@ -214,9 +217,68 @@ func (h *Handler) Cancel(c *gin.Context) {
 	response.Success(c, http.StatusOK, "PO berhasil dibatalkan", res)
 }
 
+// GetOpenPOQty mengembalikan agregasi qty PO terbuka (base unit) per item untuk cek duplikasi order & smart reorder.
+func (h *Handler) GetOpenPOQty(c *gin.Context) {
+	var itemIDs []string
+	for _, q := range c.QueryArray("item_ids") {
+		for _, part := range strings.Split(q, ",") {
+			if t := strings.TrimSpace(part); t != "" {
+				itemIDs = append(itemIDs, t)
+			}
+		}
+	}
+	if single := strings.TrimSpace(c.Query("item_id")); single != "" {
+		itemIDs = append(itemIDs, single)
+	}
+	if len(itemIDs) > 200 {
+		response.Error(c, http.StatusBadRequest, "Maksimal 200 item per permintaan", nil)
+		return
+	}
+	var storagePtr *string
+	if sid := strings.TrimSpace(c.Query("storage_id")); sid != "" {
+		storagePtr = &sid
+	}
+	res, err := h.service.GetOpenPOQtyByItems(c.Request.Context(), itemIDs, storagePtr)
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, "Kuantitas PO terbuka berhasil diambil", res)
+}
+
+// CreateFromPRWorkbench mengonversi item PR disetujui menjadi beberapa Draft PO terpisah per supplier & kategori SP BPOM.
+func (h *Handler) CreateFromPRWorkbench(c *gin.Context) {
+	var req CreatePOFromWorkbenchRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Format request konversi workbench PR tidak valid", nil)
+		return
+	}
+	res, err := h.service.CreateFromPRWorkbench(enrichAuditContext(c), req, getOperator(c))
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	response.Success(c, http.StatusCreated, "Draft PO dari workbench PR berhasil dibuat", res)
+}
+
+// CloseAndNew menutup PO lama dan membuat Draft PO pengganti atas sisa kuantitas secara atomik.
+func (h *Handler) CloseAndNew(c *gin.Context) {
+	var req CloseAndNewPORequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Format request Close & New PO tidak valid", nil)
+		return
+	}
+	res, err := h.service.CloseAndNew(enrichAuditContext(c), c.Param("id"), req, getOperator(c))
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, "PO lama ditutup dan Draft PO pengganti berhasil dibuat", res)
+}
+
 func (h *Handler) handleError(c *gin.Context, err error) {
 	switch {
-	case errors.Is(err, ErrPONotFound), errors.Is(err, ErrPOItemNotFound), errors.Is(err, supplier.ErrSupplierNotFound):
+	case errors.Is(err, ErrPONotFound), errors.Is(err, ErrPOItemNotFound), errors.Is(err, supplier.ErrSupplierNotFound), errors.Is(err, requisition.ErrPRItemNotFound):
 		response.Error(c, http.StatusNotFound, err.Error(), nil)
 	case errors.Is(err, ErrPOMakerCheckerViolation):
 		response.Error(c, http.StatusForbidden, err.Error(), nil)
@@ -244,6 +306,8 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		errors.Is(err, ErrPOEmptyItems),
 		errors.Is(err, ErrPOInvalidCategory),
 		errors.Is(err, ErrPOInvalidPriceOrDiscount),
+		errors.Is(err, ErrPOInvalidAdditionalCost),
+		errors.Is(err, ErrPOInvalidEnum),
 		errors.Is(err, ErrPOReasonRequired),
 		errors.Is(err, supplier.ErrInvalidPaymentTerm),
 		errors.Is(err, procurement.ErrInvalidConversionFactor):

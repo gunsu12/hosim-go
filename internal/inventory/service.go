@@ -356,6 +356,21 @@ func (s *service) ReceivePurchase(ctx context.Context, cmd ReceivePurchaseComman
 		}
 	}
 
+	movType := MovementTypePurchaseReceipt
+	if cmd.MovementType != "" {
+		if !cmd.MovementType.IsValid() {
+			return nil, ErrInvalidReference
+		}
+		movType = cmd.MovementType
+	}
+	refType := ReferenceTypePOReceipt
+	if cmd.ReferenceType != "" {
+		if !cmd.ReferenceType.IsValid() {
+			return nil, ErrInvalidReference
+		}
+		refType = cmd.ReferenceType
+	}
+
 	actor := normalizeActor(cmd.Actor)
 	var result *ReceivePurchaseResult
 
@@ -459,12 +474,12 @@ func (s *service) ReceivePurchase(ctx context.Context, cmd ReceivePurchaseComman
 				ID:                uuid.NewV7().String(),
 				StockBalanceID:    bal.ID,
 				StockBatchID:      &batch.ID,
-				MovementType:      MovementTypePurchaseReceipt,
+				MovementType:      movType,
 				Quantity:          item.Quantity,
 				BalanceBefore:     balBefore,
 				BalanceAfter:      bal.Quantity,
 				UnitPurchasePrice: item.PurchasePrice.Round(4),
-				ReferenceType:     ReferenceTypePOReceipt,
+				ReferenceType:     refType,
 				ReferenceID:       cmd.ReferenceID,
 				Notes:             notesPtr,
 				CreatedAt:         now,
@@ -918,6 +933,101 @@ func (s *service) ListLowStock(ctx context.Context, query LowStockQuery) ([]Stoc
 		}
 	}
 	return out, total, nil
+}
+
+// GetStockIntelligence menghitung ringkasan on-hand lokasi, on-hand seluruh RS, min/maks, dan rata-rata pemakaian harian.
+func (s *service) GetStockIntelligence(ctx context.Context, storageID string, itemIDs []string, usageWindowDays int) (map[string]ItemStockIntelligence, error) {
+	if usageWindowDays <= 0 {
+		usageWindowDays = 30
+	}
+	if usageWindowDays > 365 {
+		usageWindowDays = 365
+	}
+
+	seen := make(map[string]struct{}, len(itemIDs))
+	cleanIDs := make([]string, 0, len(itemIDs))
+	for _, raw := range itemIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleanIDs = append(cleanIDs, id)
+	}
+
+	sid := strings.TrimSpace(storageID)
+	out := make(map[string]ItemStockIntelligence, len(cleanIDs))
+	for _, id := range cleanIDs {
+		out[id] = ItemStockIntelligence{
+			ItemID:            id,
+			StorageID:         sid,
+			OnHandLocation:    decimal.Zero,
+			OnHandAll:         decimal.Zero,
+			ReservedLocation:  decimal.Zero,
+			AvailableLocation: decimal.Zero,
+			MinStock:          decimal.Zero,
+			MaxStock:          decimal.Zero,
+			AvgDailyUsage:     decimal.Zero,
+		}
+	}
+	if len(cleanIDs) == 0 {
+		return out, nil
+	}
+
+	aggRows, err := s.repo.AggregateBalancesByItems(ctx, sid, cleanIDs)
+	if err != nil {
+		return nil, err
+	}
+	since := time.Now().UTC().AddDate(0, 0, -usageWindowDays)
+	usageMap, err := s.repo.AggregateDispenseUsageByItems(ctx, sid, cleanIDs, since)
+	if err != nil {
+		return nil, err
+	}
+
+	windowDec := decimal.NewFromInt(int64(usageWindowDays))
+	for _, row := range aggRows {
+		info := out[row.ItemID]
+		info.OnHandAll = row.OnHandAll
+		info.OnHandLocation = row.OnHandLocation
+		info.ReservedLocation = row.ReservedLocation
+		info.AvailableLocation = row.OnHandLocation
+		info.MinStock = row.MinStock
+		info.MaxStock = row.MaxStock
+		out[row.ItemID] = info
+	}
+	for itemID, totalUsage := range usageMap {
+		if info, ok := out[itemID]; ok {
+			info.AvgDailyUsage = totalUsage.Div(windowDec).Round(2)
+			out[itemID] = info
+		}
+	}
+	return out, nil
+}
+
+// ListBalancesForReplenishment membaca daftar saldo stok untuk kebutuhan perhitungan smart reorder.
+func (s *service) ListBalancesForReplenishment(ctx context.Context, query ReplenishmentQuery) ([]StockAvailability, error) {
+	rows, err := s.repo.ListBalancesForReplenishment(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]StockAvailability, len(rows))
+	for i := range rows {
+		b := &rows[i]
+		out[i] = StockAvailability{
+			StockBalanceID:    b.ID,
+			StorageID:         b.StorageID,
+			ItemID:            b.ItemID,
+			PhysicalQuantity:  b.Quantity,
+			ReservedQuantity:  b.ReservedQuantity,
+			AvailableQuantity: b.AvailableQuantity(),
+			MinStock:          b.MinStock,
+			MaxStock:          b.MaxStock,
+		}
+	}
+	return out, nil
 }
 
 // GetBalanceByID mengembalikan detail saldo stok beserta rincian batch aktifnya.

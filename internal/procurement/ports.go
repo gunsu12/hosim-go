@@ -91,14 +91,17 @@ type CatalogProductLineCOA struct {
 
 // CatalogItemInfo adalah snapshot item dari modul catalog untuk validasi dan kalkulasi pengadaan.
 type CatalogItemInfo struct {
-	ItemID         string
-	Code           string
-	Name           string
-	ItemType       enums.ItemType
-	MedicationType *enums.MedicationType
-	IsActive       bool
-	Units          []CatalogUnitInfo
-	ProductLineCOA *CatalogProductLineCOA
+	ItemID          string
+	Code            string
+	Name            string
+	ItemType        enums.ItemType
+	MedicationType  *enums.MedicationType
+	CategoryID      *string
+	ProductLineID   *string
+	ProductLineName *string
+	IsActive        bool
+	Units           []CatalogUnitInfo
+	ProductLineCOA  *CatalogProductLineCOA
 }
 
 // CatalogItemReader adalah outbound port untuk membaca master item dan UOM dari modul catalog.
@@ -142,6 +145,8 @@ type StockReceiptInput struct {
 	ReferenceID     string
 	ReferenceNumber string
 	IdempotencyKey  string
+	MovementType    string
+	ReferenceType   string
 	Actor           string
 	Items           []StockReceiptLineInput
 }
@@ -223,11 +228,45 @@ type LowStockSnapshot struct {
 	MaxStock          decimal.Decimal
 }
 
+// StockIntelligenceSnapshot merepresentasikan kondisi on-hand lokasi, seluruh RS, dan pemakaian harian.
+type StockIntelligenceSnapshot struct {
+	ItemID            string
+	StorageID         string
+	OnHandLocation    decimal.Decimal
+	OnHandAll         decimal.Decimal
+	ReservedLocation  decimal.Decimal
+	AvailableLocation decimal.Decimal
+	MinStock          decimal.Decimal
+	MaxStock          decimal.Decimal
+	AvgDailyUsage     decimal.Decimal
+}
+
+// ReplenishmentFilter memuat parameter filter kandidat smart reorder dari inventory.
+type ReplenishmentFilter struct {
+	StorageID string
+	ItemIDs   []string
+	OnlyBelow bool
+	Target    string
+	Limit     int
+}
+
 // InventoryStockPort adalah outbound port milik procurement untuk berinteraksi dengan modul inventory.
 type InventoryStockPort interface {
 	ReceivePurchase(ctx context.Context, input StockReceiptInput) (*StockReceiptOutput, error)
 	ReturnPurchase(ctx context.Context, input StockReturnInput) (*StockReturnOutput, error)
 	ListLowStock(ctx context.Context, filter LowStockFilter) ([]LowStockSnapshot, int64, error)
+	GetStockIntelligence(ctx context.Context, storageID string, itemIDs []string, usageWindowDays int) (map[string]StockIntelligenceSnapshot, error)
+	ListBalancesForReplenishment(ctx context.Context, filter ReplenishmentFilter) ([]LowStockSnapshot, error)
+}
+
+// OpenRequisitionQtyReader membaca agregasi qty sedang diminta (open PR) per item untuk smart reorder.
+type OpenRequisitionQtyReader interface {
+	GetOpenPRQtyByItems(ctx context.Context, itemIDs []string, storageID *string) (map[string]decimal.Decimal, error)
+}
+
+// OpenOrderQtyReader membaca agregasi qty sedang dipesan (open PO) per item untuk smart reorder & PO check.
+type OpenOrderQtyReader interface {
+	GetOpenPOQtyByItems(ctx context.Context, itemIDs []string, storageID *string) (map[string]decimal.Decimal, error)
 }
 
 // ProcurementJournalLine merepresentasikan satu baris jurnal otomatis yang dihasilkan transaksi procurement.

@@ -53,6 +53,7 @@ func (h *Handler) RegisterRoutes(router *gin.RouterGroup) {
 		inv.GET("/balances", middleware.RequirePermission("inventory:read"), h.ListBalances)
 		inv.GET("/balances/:id", middleware.RequirePermission("inventory:read"), h.GetBalanceByID)
 		inv.GET("/balances/:id/movements", middleware.RequirePermission("inventory:read"), h.ListMovements)
+		inv.GET("/stock-intelligence", middleware.RequireAnyPermission("inventory:read", "procurement:requisition:read", "procurement:po:read"), h.GetStockIntelligence)
 		inv.PUT("/balances/:id/threshold", middleware.RequirePermission("inventory:manage"), h.UpdateThreshold)
 		inv.POST("/transfers", middleware.RequirePermission("inventory:manage"), h.TransferStock)
 	}
@@ -83,6 +84,35 @@ func (h *Handler) ListBalances(c *gin.Context) {
 	}
 
 	response.SuccessWithMeta(c, http.StatusOK, "Daftar saldo stok berhasil diambil", rows, buildPagination(page, limit, total))
+}
+
+// GetStockIntelligence mengembalikan snapshot on-hand lokasi, on-hand RS, min/maks, dan rata-rata pemakaian harian.
+func (h *Handler) GetStockIntelligence(c *gin.Context) {
+	storageID := strings.TrimSpace(c.Query("storage_id"))
+	usageDays, _ := strconv.Atoi(c.DefaultQuery("usage_window_days", "30"))
+
+	var itemIDs []string
+	for _, q := range c.QueryArray("item_ids") {
+		for _, part := range strings.Split(q, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				itemIDs = append(itemIDs, trimmed)
+			}
+		}
+	}
+	if single := strings.TrimSpace(c.Query("item_id")); single != "" {
+		itemIDs = append(itemIDs, single)
+	}
+	if len(itemIDs) > 200 {
+		response.Error(c, http.StatusBadRequest, "Maksimal 200 item per permintaan stock intelligence", nil)
+		return
+	}
+
+	intel, err := h.service.GetStockIntelligence(c.Request.Context(), storageID, itemIDs, usageDays)
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, "Informasi stok item berhasil diambil", intel)
 }
 
 // GetBalanceByID mengembalikan detail saldo stok beserta batch aktif FEFO.

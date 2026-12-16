@@ -102,6 +102,8 @@ Sistem menyertakan data awal (*seeder*) bagan akun rumah sakit lengkap pada [see
 │   │   ├── 4110 - Pendapatan Rawat Jalan (Level 3, Postable)
 │   │   ├── 4120 - Pendapatan Rawat Inap (Level 3, Postable)
 │   │   └── 4130 - Pendapatan Tindakan IGD (Level 3, Postable)
+│   └── 4300 - Pendapatan Lain-Lain & Hibah/Donasi (Level 2, Non-Postable)
+│       └── 4301 - Pendapatan Hibah / Donasi Barang & Program Pemerintah (Level 3, Postable)
 └── 5000 - BEBAN (Level 1, Non-Postable)
     ├── 5100 - Beban Pelayanan & BHP (Level 2, Non-Postable)
     └── 5200 - Beban Gaji & Operasional (Level 2, Non-Postable)

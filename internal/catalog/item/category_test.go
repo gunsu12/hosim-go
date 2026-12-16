@@ -11,12 +11,12 @@ import (
 
 type mockCategoryProductLineRepo struct {
 	item.Repository
-	findCategoryByCodeFn    func(ctx context.Context, code string) (*item.ItemCategory, error)
-	createCategoryFn        func(ctx context.Context, cat *item.ItemCategory) error
-	findCategoryByIDFn      func(ctx context.Context, id string) (*item.ItemCategory, error)
-	updateCategoryFn        func(ctx context.Context, cat *item.ItemCategory) error
-	deleteCategoryFn        func(ctx context.Context, id string, deletedBy string) error
-	findAllCategoriesFn     func(ctx context.Context, params item.CategoryListParams) ([]item.ItemCategory, int64, error)
+	findCategoryByCodeFn func(ctx context.Context, code string) (*item.ItemCategory, error)
+	createCategoryFn     func(ctx context.Context, cat *item.ItemCategory) error
+	findCategoryByIDFn   func(ctx context.Context, id string) (*item.ItemCategory, error)
+	updateCategoryFn     func(ctx context.Context, cat *item.ItemCategory) error
+	deleteCategoryFn     func(ctx context.Context, id string, deletedBy string) error
+	findAllCategoriesFn  func(ctx context.Context, params item.CategoryListParams) ([]item.ItemCategory, int64, error)
 
 	findProductLineByCodeFn func(ctx context.Context, code string) (*item.ItemProductLine, error)
 	createProductLineFn     func(ctx context.Context, pl *item.ItemProductLine) error

@@ -819,4 +819,3 @@ func TestPriceSchema_BasePricePlanIntegration(t *testing.T) {
 		t.Fatalf("expected base_price_plan_id to be cleared, got %v", clearRes.BasePricePlanID)
 	}
 }
-

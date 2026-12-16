@@ -138,6 +138,38 @@ func (f *fakePORepo) HasActiveBySupplier(_ context.Context, supplierID string) (
 	return false, nil
 }
 
+func (f *fakePORepo) AggregateOpenPOQtyByItems(_ context.Context, itemIDs []string, storageID *string) (map[string]decimal.Decimal, error) {
+	want := make(map[string]struct{}, len(itemIDs))
+	for _, id := range itemIDs {
+		want[id] = struct{}{}
+	}
+	out := make(map[string]decimal.Decimal)
+	for _, it := range f.items {
+		if _, ok := want[it.ItemID]; !ok {
+			continue
+		}
+		po, ok := f.pos[it.PurchaseOrderID]
+		if !ok {
+			continue
+		}
+		if po.Status != POStatusDraft && po.Status != POStatusSubmitted && po.Status != POStatusApproved && po.Status != POStatusIssued && po.Status != POStatusPartiallyReceived {
+			continue
+		}
+		if storageID != nil && *storageID != "" && (po.TargetStorageID == nil || *po.TargetStorageID != *storageID) {
+			continue
+		}
+		rem := it.RemainingQty()
+		if rem.IsPositive() {
+			out[it.ItemID] = out[it.ItemID].Add(rem.Mul(it.ConversionFactor))
+		}
+	}
+	return out, nil
+}
+
+func (f *fakePORepo) GetOpenPOQtyByItems(ctx context.Context, itemIDs []string, storageID *string) (map[string]decimal.Decimal, error) {
+	return f.AggregateOpenPOQtyByItems(ctx, itemIDs, storageID)
+}
+
 type fakeSupplierReader struct{}
 
 func (fakeSupplierReader) GetSupplierInfo(_ context.Context, id string) (*supplier.SupplierSummary, error) {
@@ -173,6 +205,7 @@ func (fakeStorageReader) GetStorageInfo(_ context.Context, id string) (*procurem
 type fakePRConversion struct {
 	consumed []requisition.ConsumeItem
 	released []requisition.ConsumeItem
+	approved map[string]*requisition.ApprovedPRItemInfo
 }
 
 func (f *fakePRConversion) ConsumeForPO(_ context.Context, items []requisition.ConsumeItem, _ string) error {
@@ -183,6 +216,23 @@ func (f *fakePRConversion) ConsumeForPO(_ context.Context, items []requisition.C
 func (f *fakePRConversion) ReleaseForPO(_ context.Context, items []requisition.ConsumeItem, _ string) error {
 	f.released = append(f.released, items...)
 	return nil
+}
+
+func (f *fakePRConversion) GetApprovedItemForPO(_ context.Context, prItemID string) (*requisition.ApprovedPRItemInfo, error) {
+	if f.approved != nil {
+		if it, ok := f.approved[prItemID]; ok {
+			return it, nil
+		}
+	}
+	return nil, requisition.ErrPRItemNotFound
+}
+
+type fakeSupplierPriceReader struct {
+	quotes map[string]supplier.SupplierItemQuote
+}
+
+func (f *fakeSupplierPriceReader) GetPreferredPricesByItems(_ context.Context, _ []string, _ *string) (map[string]supplier.SupplierItemQuote, error) {
+	return f.quotes, nil
 }
 
 func TestPO_NarcoticCategoryAndPharmacistRules(t *testing.T) {
@@ -448,5 +498,112 @@ func TestPO_PRDiffReleaseDiscountBoundsAndReturnQty(t *testing.T) {
 	}
 	if err := svc.ApplyReturnQuantities(ctx, []ReturnLineAllocation{{POItemID: po2ItemID, ReturnedQty: decimal.NewFromInt(2)}}, "gudang"); err != nil {
 		t.Fatalf("ApplyReturnQuantities failed: %v", err)
+	}
+}
+
+func TestPO_TieredDiscountBonusAdditionalCostsWorkbenchAndCloseAndNew(t *testing.T) {
+	repo := newFakePORepo()
+	narkotika := enums.MedicationTypeNarkotika
+	cat := &fakeCatalogReader{
+		items: map[string]*procurement.CatalogItemInfo{
+			"amox": {
+				ItemID:   "amox",
+				Code:     "AMX",
+				Name:     "Amoxicillin",
+				ItemType: enums.ItemTypeMedication,
+				IsActive: true,
+				Units:    []procurement.CatalogUnitInfo{{UnitID: "u-box", UnitName: "Box", ConversionFactor: decimal.NewFromInt(10), IsPurchaseUnit: true}},
+			},
+			"morphin": {
+				ItemID:         "morphin",
+				Code:           "MRP",
+				Name:           "Morphine",
+				ItemType:       enums.ItemTypeMedication,
+				MedicationType: &narkotika,
+				IsActive:       true,
+				Units:          []procurement.CatalogUnitInfo{{UnitID: "u-amp", UnitName: "Ampul", ConversionFactor: decimal.NewFromInt(1), IsPurchaseUnit: true}},
+			},
+		},
+	}
+	prConv := &fakePRConversion{
+		approved: map[string]*requisition.ApprovedPRItemInfo{
+			"pri-1": {PRItemID: "pri-1", PRID: "pr-1", PRNumber: "PR/01", ItemID: "amox", UnitID: "u-box", UnitName: "Box", ConversionFactor: decimal.NewFromInt(10), RemainingQty: decimal.NewFromInt(10)},
+			"pri-2": {PRItemID: "pri-2", PRID: "pr-1", PRNumber: "PR/01", ItemID: "morphin", UnitID: "u-amp", UnitName: "Ampul", ConversionFactor: decimal.NewFromInt(1), RemainingQty: decimal.NewFromInt(5)},
+		},
+	}
+	prices := &fakeSupplierPriceReader{
+		quotes: map[string]supplier.SupplierItemQuote{
+			"amox": {SupplierID: "sup-2", ItemID: "amox", UnitPrice: decimal.NewFromInt(9000), Discount1Percent: decimal.NewFromInt(5)},
+		},
+	}
+	svc := NewService(repo, fakeSupplierReader{}, prConv, cat, fakeStorageReader{}, WithSupplierPriceReader(prices))
+	ctx := context.Background()
+
+	// 1. Tiered discount + bonus + additional costs:
+	// 2 box @ 10000 = 20000 -> disc1 10% (2000) -> 18000 -> disc2 5% (900) -> 17100 + tax 10% (1710) = 18810
+	// + bonus 1 box (forced 0) + ongkir 5000 => total 23810
+	po, err := svc.CreateDraft(ctx, CreatePORequest{
+		SupplierID:    "sup-1",
+		OrderCategory: procurement.OrderCategoryRegular,
+		OrderDate:     "2026-12-15",
+		DeliveryTerm:  DeliveryTermBuyerWarehouse,
+		Items: []POItemRequest{
+			{ItemID: "amox", OrderedQty: decimal.NewFromInt(2), UnitPrice: decimal.NewFromInt(10000), DiscountPercent: decimal.NewFromInt(10), Discount2Percent: decimal.NewFromInt(5), TaxPercent: decimal.NewFromInt(10)},
+			{ItemID: "amox", OrderedQty: decimal.NewFromInt(1), UnitPrice: decimal.NewFromInt(10000), IsBonus: true},
+		},
+		AdditionalCosts: []POAdditionalCostRequest{
+			{CostType: "ONGKIR", Description: "Ongkos Kirim Ekspedisi", Amount: decimal.NewFromInt(5000)},
+		},
+	}, "staff-1")
+	if err != nil {
+		t.Fatalf("CreateDraft failed: %v", err)
+	}
+	if !po.DiscountAmount.Equal(decimal.NewFromInt(2900)) || !po.AdditionalCostAmount.Equal(decimal.NewFromInt(5000)) || !po.TotalAmount.Equal(decimal.NewFromInt(23810)) {
+		t.Fatalf("unexpected tiered/bonus/cost totals: disc=%s add=%s total=%s", po.DiscountAmount, po.AdditionalCostAmount, po.TotalAmount)
+	}
+	if !po.Items[1].LineTotal.IsZero() || !po.Items[1].IsBonus {
+		t.Fatalf("expected bonus line to have LineTotal=0, got %+v", po.Items[1])
+	}
+
+	// 2. Workbench auto-split: regular item + narcotic item -> 2 distinct Draft POs
+	wbRes, err := svc.CreateFromPRWorkbench(ctx, CreatePOFromWorkbenchRequest{
+		OrderDate: "2026-12-15",
+		Items: []WorkbenchConvertItemRequest{
+			{PRItemID: "pri-1", SupplierID: "sup-1", OrderQty: decimal.NewFromInt(4), UnitPrice: decimal.NewFromInt(10000)},
+			{PRItemID: "pri-2", SupplierID: "sup-1", OrderQty: decimal.NewFromInt(2), UnitPrice: decimal.NewFromInt(25000)},
+		},
+	}, "staff-1")
+	if err != nil || wbRes.GroupCount != 2 {
+		t.Fatalf("expected 2 auto-split POs from workbench, got err=%v count=%v", err, wbRes)
+	}
+
+	// 3. Close & New PO on issued partial PO
+	_, _ = svc.Submit(ctx, po.ID, "staff-1")
+	_, _ = svc.Approve(ctx, po.ID, "approver-1")
+	_, _ = svc.Issue(ctx, po.ID, "staff-1")
+	newSup := "sup-2"
+	cRes, err := svc.CloseAndNew(ctx, po.ID, CloseAndNewPORequest{
+		CloseReasonCode: POCloseReasonSupplierDelay,
+		CloseReason:     "Supplier terlambat mengirim barang",
+		NewSupplierID:   &newSup,
+		UseLatestPrice:  true,
+	}, "staff-2")
+	if err != nil {
+		t.Fatalf("CloseAndNew failed: %v", err)
+	}
+	if cRes.ClosedPO.Status != POStatusClosed || cRes.ClosedPO.ReplacedByPOID == nil || *cRes.ClosedPO.ReplacedByPOID != cRes.NewPO.ID {
+		t.Fatalf("unexpected closed PO link: %+v", cRes.ClosedPO)
+	}
+	if cRes.NewPO.Status != POStatusDraft || cRes.NewPO.SupplierID != "sup-2" {
+		t.Fatalf("expected Draft replacement PO with sup-2, got %+v", cRes.NewPO)
+	}
+	foundPaidLatest := false
+	for _, it := range cRes.NewPO.Items {
+		if !it.IsBonus && it.UnitPrice.Equal(decimal.NewFromInt(9000)) {
+			foundPaidLatest = true
+		}
+	}
+	if !foundPaidLatest {
+		t.Fatalf("expected non-bonus item in replacement PO with latest price 9000, got %+v", cRes.NewPO.Items)
 	}
 }

@@ -99,6 +99,103 @@ func (f *fakeRepo) ListLowStock(_ context.Context, query LowStockQuery) ([]Stock
 	return out, int64(len(out)), nil
 }
 
+func (f *fakeRepo) ListBalancesForReplenishment(_ context.Context, query ReplenishmentQuery) ([]StockBalance, error) {
+	itemSet := make(map[string]struct{}, len(query.ItemIDs))
+	for _, id := range query.ItemIDs {
+		itemSet[id] = struct{}{}
+	}
+	out := make([]StockBalance, 0)
+	for _, b := range f.balances {
+		if query.StorageID != "" && b.StorageID != query.StorageID {
+			continue
+		}
+		if len(itemSet) > 0 {
+			if _, ok := itemSet[b.ItemID]; !ok {
+				continue
+			}
+		}
+		if query.OnlyBelow {
+			avail := b.AvailableQuantity()
+			if query.Target == "MIN" {
+				if !b.MinStock.IsPositive() || !avail.LessThan(b.MinStock) {
+					continue
+				}
+			} else {
+				belowMax := b.MaxStock.IsPositive() && avail.LessThan(b.MaxStock)
+				belowMin := !b.MaxStock.IsPositive() && b.MinStock.IsPositive() && avail.LessThan(b.MinStock)
+				if !belowMax && !belowMin {
+					continue
+				}
+			}
+		}
+		out = append(out, *b)
+	}
+	return out, nil
+}
+
+func (f *fakeRepo) AggregateBalancesByItems(_ context.Context, storageID string, itemIDs []string) ([]StockBalanceAggregateRow, error) {
+	itemSet := make(map[string]struct{}, len(itemIDs))
+	for _, id := range itemIDs {
+		itemSet[id] = struct{}{}
+	}
+	agg := make(map[string]*StockBalanceAggregateRow)
+	for _, b := range f.balances {
+		if _, ok := itemSet[b.ItemID]; !ok {
+			continue
+		}
+		row, exists := agg[b.ItemID]
+		if !exists {
+			row = &StockBalanceAggregateRow{ItemID: b.ItemID}
+			agg[b.ItemID] = row
+		}
+		avail := b.AvailableQuantity()
+		row.OnHandAll = row.OnHandAll.Add(avail)
+		if b.StorageID == storageID {
+			row.OnHandLocation = row.OnHandLocation.Add(avail)
+			row.ReservedLocation = row.ReservedLocation.Add(b.ReservedQuantity)
+			if b.MinStock.GreaterThan(row.MinStock) {
+				row.MinStock = b.MinStock
+			}
+			if b.MaxStock.GreaterThan(row.MaxStock) {
+				row.MaxStock = b.MaxStock
+			}
+		}
+	}
+	out := make([]StockBalanceAggregateRow, 0, len(agg))
+	for _, row := range agg {
+		out = append(out, *row)
+	}
+	return out, nil
+}
+
+func (f *fakeRepo) AggregateDispenseUsageByItems(_ context.Context, storageID string, itemIDs []string, since time.Time) (map[string]decimal.Decimal, error) {
+	itemSet := make(map[string]struct{}, len(itemIDs))
+	for _, id := range itemIDs {
+		itemSet[id] = struct{}{}
+	}
+	out := make(map[string]decimal.Decimal)
+	for _, m := range f.movements {
+		if m.CreatedAt.Before(since) {
+			continue
+		}
+		if m.MovementType != MovementTypeDispense && m.MovementType != MovementTypeTransferOut {
+			continue
+		}
+		bal, ok := f.balances[m.StockBalanceID]
+		if !ok {
+			continue
+		}
+		if storageID != "" && bal.StorageID != storageID {
+			continue
+		}
+		if _, wanted := itemSet[bal.ItemID]; !wanted {
+			continue
+		}
+		out[bal.ItemID] = out[bal.ItemID].Add(m.Quantity.Abs())
+	}
+	return out, nil
+}
+
 func (f *fakeRepo) UpdateBalance(_ context.Context, balance *StockBalance) error {
 	f.balances[balance.ID] = balance
 	return nil
@@ -490,5 +587,81 @@ func TestService_IdempotencyIsolationNullPayloadAndThresholdError(t *testing.T) 
 		MaxStock: decimal.NewFromInt(10),
 	}, "staff"); !errors.Is(err, ErrInvalidThreshold) {
 		t.Fatalf("expected ErrInvalidThreshold, got %v", err)
+	}
+}
+
+func TestService_StockIntelligenceAndDonationMovement(t *testing.T) {
+	repo := newFakeRepo()
+	svc := NewService(repo)
+	ctx := context.Background()
+	exp := time.Date(2028, time.June, 1, 0, 0, 0, 0, time.UTC)
+
+	resMain, err := svc.ReceivePurchase(ctx, ReceivePurchaseCommand{
+		StorageID:      "gudang-medis",
+		ReferenceID:    "don-1",
+		IdempotencyKey: "don-key-1",
+		MovementType:   MovementTypeDonationReceipt,
+		ReferenceType:  ReferenceTypeDonationReceipt,
+		Items: []ReceivePurchaseItem{
+			{ItemID: "obat-1", BatchNumber: "DON-01", ExpiredDate: exp, Quantity: decimal.NewFromInt(60), PurchasePrice: decimal.Zero},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ReceivePurchase donation failed: %v", err)
+	}
+	if _, err := svc.UpdateThreshold(ctx, resMain.Lines[0].StockBalanceID, UpdateThresholdRequest{
+		MinStock: decimal.NewFromInt(20),
+		MaxStock: decimal.NewFromInt(100),
+	}, "staff"); err != nil {
+		t.Fatalf("UpdateThreshold failed: %v", err)
+	}
+	_, err = svc.ReceivePurchase(ctx, ReceivePurchaseCommand{
+		StorageID:      "depo-rajal",
+		ReferenceID:    "grn-2",
+		IdempotencyKey: "grn-2-key",
+		Items: []ReceivePurchaseItem{
+			{ItemID: "obat-1", BatchNumber: "B2", ExpiredDate: exp, Quantity: decimal.NewFromInt(25), PurchasePrice: decimal.NewFromInt(500)},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ReceivePurchase second storage failed: %v", err)
+	}
+	if err := svc.ReserveStock(ctx, ReserveStockCommand{
+		StorageID:      "gudang-medis",
+		ItemID:         "obat-1",
+		Quantity:       decimal.NewFromInt(30),
+		ReferenceType:  ReferenceTypeDispensing,
+		ReferenceID:    "rx-intel-1",
+		IdempotencyKey: "rx-intel-reserve-1",
+	}); err != nil {
+		t.Fatalf("ReserveStock failed: %v", err)
+	}
+	if _, err := svc.DispenseStock(ctx, DispenseStockCommand{
+		StorageID:      "gudang-medis",
+		ItemID:         "obat-1",
+		Quantity:       decimal.NewFromInt(30),
+		ReferenceType:  ReferenceTypeDispensing,
+		ReferenceID:    "rx-intel-1",
+		IdempotencyKey: "rx-intel-key-1",
+	}); err != nil {
+		t.Fatalf("DispenseStock failed: %v", err)
+	}
+
+	intel, err := svc.GetStockIntelligence(ctx, "gudang-medis", []string{"obat-1", "obat-none"}, 30)
+	if err != nil {
+		t.Fatalf("GetStockIntelligence failed: %v", err)
+	}
+	got := intel["obat-1"]
+	if !got.OnHandLocation.Equal(decimal.NewFromInt(30)) {
+		t.Fatalf("expected OnHandLocation=30, got %s", got.OnHandLocation)
+	}
+	if !got.OnHandAll.Equal(decimal.NewFromInt(55)) {
+		t.Fatalf("expected OnHandAll=55, got %s", got.OnHandAll)
+	}
+	if !got.AvgDailyUsage.Equal(decimal.NewFromInt(1)) {
+		t.Fatalf("expected AvgDailyUsage=1, got %s", got.AvgDailyUsage)
+	}
+	if repo.movements[0].MovementType != MovementTypeDonationReceipt || repo.movements[0].ReferenceType != ReferenceTypeDonationReceipt {
+		t.Fatalf("expected DONATION_RECEIPT movement & reference type, got %s / %s", repo.movements[0].MovementType, repo.movements[0].ReferenceType)
 	}
 }

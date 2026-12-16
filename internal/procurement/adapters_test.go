@@ -47,6 +47,14 @@ func (f *fakeAvailabilityReader) ListLowStock(_ context.Context, query inventory
 	return f.rows, f.total, f.err
 }
 
+func (f *fakeAvailabilityReader) GetStockIntelligence(_ context.Context, _ string, _ []string, _ int) (map[string]inventory.ItemStockIntelligence, error) {
+	return map[string]inventory.ItemStockIntelligence{}, f.err
+}
+
+func (f *fakeAvailabilityReader) ListBalancesForReplenishment(_ context.Context, _ inventory.ReplenishmentQuery) ([]inventory.StockAvailability, error) {
+	return f.rows, f.err
+}
+
 func TestInventoryAdapter_ReceivePurchase(t *testing.T) {
 	expDate := time.Date(2028, time.June, 30, 0, 0, 0, 0, time.UTC)
 	fakePort := &fakePurchaseStockPort{

@@ -41,17 +41,17 @@ func (c *ItemCategory) BeforeCreate(tx *gorm.DB) error {
 
 // ItemProductLine merepresentasikan lini produk persediaan dan pemetaan COA persediaan/HPP/aset
 type ItemProductLine struct {
-	ID                             string         `gorm:"primaryKey;size:36" json:"id"`
-	Code                           string         `gorm:"uniqueIndex:idx_item_product_lines_code,where:deleted_at IS NULL;size:50;not null" json:"code"`
-	Name                           string         `gorm:"size:150;not null" json:"name"`
-	InventoryCOACode               *string        `gorm:"size:50" json:"inventory_coa_code,omitempty"`
-	CogsCOACode                    *string        `gorm:"size:50" json:"cogs_coa_code,omitempty"`
-	PurchaseDiscountCOACode        *string        `gorm:"size:50" json:"purchase_discount_coa_code,omitempty"`
-	PurchaseTaxCOACode             *string        `gorm:"size:50" json:"purchase_tax_coa_code,omitempty"`
-	AssetCOACode                   *string        `gorm:"size:50" json:"asset_coa_code,omitempty"`
-	AssetAccumulationCOACode       *string        `gorm:"size:50" json:"asset_accumulation_coa_code,omitempty"`
-	AssetDepreciationExpenseCOACode *string        `gorm:"size:50" json:"asset_depreciation_expense_coa_code,omitempty"`
-	IsActive                       bool           `gorm:"default:true;not null" json:"is_active"`
+	ID                              string  `gorm:"primaryKey;size:36" json:"id"`
+	Code                            string  `gorm:"uniqueIndex:idx_item_product_lines_code,where:deleted_at IS NULL;size:50;not null" json:"code"`
+	Name                            string  `gorm:"size:150;not null" json:"name"`
+	InventoryCOACode                *string `gorm:"size:50" json:"inventory_coa_code,omitempty"`
+	CogsCOACode                     *string `gorm:"size:50" json:"cogs_coa_code,omitempty"`
+	PurchaseDiscountCOACode         *string `gorm:"size:50" json:"purchase_discount_coa_code,omitempty"`
+	PurchaseTaxCOACode              *string `gorm:"size:50" json:"purchase_tax_coa_code,omitempty"`
+	AssetCOACode                    *string `gorm:"size:50" json:"asset_coa_code,omitempty"`
+	AssetAccumulationCOACode        *string `gorm:"size:50" json:"asset_accumulation_coa_code,omitempty"`
+	AssetDepreciationExpenseCOACode *string `gorm:"size:50" json:"asset_depreciation_expense_coa_code,omitempty"`
+	IsActive                        bool    `gorm:"default:true;not null" json:"is_active"`
 
 	CreatedAt time.Time      `json:"created_at"`
 	CreatedBy string         `json:"created_by"`
@@ -200,13 +200,13 @@ func (ItemTariff) TableName() string {
 
 // ItemUnit merepresentasikan multi-satuan ukur (UOM) dan rasio konversi terhadap base unit (1:N ke items)
 type ItemUnit struct {
-	ID               string    `gorm:"primaryKey;size:36" json:"id"`
-	ItemID           string    `gorm:"index:idx_item_units_item;size:36;not null" json:"item_id"`
-	UnitName         string    `gorm:"size:50;not null" json:"unit_name"`
-	ConversionFactor float64   `gorm:"type:numeric(12,4);not null;default:1" json:"conversion_factor"`
-	IsBaseUnit       bool      `gorm:"default:false;not null" json:"is_base_unit"`
-	IsPurchaseUnit   bool      `gorm:"default:false;not null" json:"is_purchase_unit"`
-	IsDispenseUnit   bool      `gorm:"default:false;not null" json:"is_dispense_unit"`
+	ID               string  `gorm:"primaryKey;size:36" json:"id"`
+	ItemID           string  `gorm:"index:idx_item_units_item;size:36;not null" json:"item_id"`
+	UnitName         string  `gorm:"size:50;not null" json:"unit_name"`
+	ConversionFactor float64 `gorm:"type:numeric(12,4);not null;default:1" json:"conversion_factor"`
+	IsBaseUnit       bool    `gorm:"default:false;not null" json:"is_base_unit"`
+	IsPurchaseUnit   bool    `gorm:"default:false;not null" json:"is_purchase_unit"`
+	IsDispenseUnit   bool    `gorm:"default:false;not null" json:"is_dispense_unit"`
 
 	CreatedAt time.Time `json:"created_at"`
 	CreatedBy string    `json:"created_by"`

@@ -54,10 +54,13 @@ func (h *Handler) RegisterRoutes(router *gin.RouterGroup) {
 		g.GET("", middleware.RequirePermission("procurement:requisition:read"), h.List)
 		g.POST("", middleware.RequirePermission("procurement:requisition:create"), h.CreateDraft)
 		g.GET("/low-stock-suggestions", middleware.RequirePermission("procurement:requisition:read"), h.SuggestLowStock)
+		g.GET("/reorder-suggestions", middleware.RequirePermission("procurement:requisition:read"), h.SuggestSmartReorder)
+		g.GET("/approved-items", middleware.RequireAnyPermission("procurement:po:create", "procurement:requisition:read"), h.ListApprovedItemsForWorkbench)
 		g.GET("/:id", middleware.RequirePermission("procurement:requisition:read"), h.GetByID)
 		g.PUT("/:id", middleware.RequirePermission("procurement:requisition:update"), h.UpdateDraft)
 		g.POST("/:id/submit", middleware.RequirePermission("procurement:requisition:submit"), h.Submit)
 		g.POST("/:id/approve", middleware.RequirePermission("procurement:requisition:approve"), h.Approve)
+		g.POST("/:id/items/:item_id/close", middleware.RequirePermission("procurement:requisition:approve"), h.CloseItem)
 		g.POST("/:id/reject", middleware.RequirePermission("procurement:requisition:approve"), h.Reject)
 		g.POST("/:id/cancel", middleware.RequirePermission("procurement:requisition:cancel"), h.Cancel)
 	}
@@ -169,14 +172,81 @@ func (h *Handler) Submit(c *gin.Context) {
 	response.Success(c, http.StatusOK, "PR berhasil diajukan", res)
 }
 
-// Approve menyetujui PR.
+// Approve menyetujui PR keseluruhan atau per baris item.
 func (h *Handler) Approve(c *gin.Context) {
-	res, err := h.service.Approve(enrichAuditContext(c), c.Param("id"), getOperator(c))
+	var req ApprovePRRequest
+	if c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&req); err != nil {
+			response.Error(c, http.StatusBadRequest, "Format request persetujuan PR tidak valid", nil)
+			return
+		}
+	}
+	res, err := h.service.ApproveWithDecisions(enrichAuditContext(c), c.Param("id"), req, getOperator(c))
 	if err != nil {
 		h.handleError(c, err)
 		return
 	}
-	response.Success(c, http.StatusOK, "PR berhasil disetujui", res)
+	response.Success(c, http.StatusOK, "Persetujuan PR berhasil diproses", res)
+}
+
+// SuggestSmartReorder mengembalikan rekomendasi Re-Order Permintaan Pembelian sesuai formula MIN/MAKS & open PR/PO.
+func (h *Handler) SuggestSmartReorder(c *gin.Context) {
+	usageDays, _ := strconv.Atoi(c.DefaultQuery("usage_window_days", "30"))
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "200"))
+	rows, err := h.service.SuggestSmartReorder(c.Request.Context(), SmartReorderQuery{
+		StorageID:       strings.TrimSpace(c.Query("storage_id")),
+		ProductLineID:   strings.TrimSpace(c.Query("product_line_id")),
+		OrderCategory:   strings.TrimSpace(c.Query("order_category")),
+		SupplierID:      strings.TrimSpace(c.Query("supplier_id")),
+		Target:          strings.TrimSpace(c.DefaultQuery("target", "MAKS")),
+		OnHandScope:     strings.TrimSpace(c.DefaultQuery("on_hand_scope", "LOCATION")),
+		ShowMode:        strings.TrimSpace(c.DefaultQuery("show_mode", "NEEDED_ONLY")),
+		UsageWindowDays: usageDays,
+		Limit:           limit,
+	})
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, "Rekomendasi re-order PR berhasil dihitung", rows)
+}
+
+// ListApprovedItemsForWorkbench mengembalikan antrian item PR disetujui untuk konversi menjadi Draft PO.
+func (h *Handler) ListApprovedItemsForWorkbench(c *gin.Context) {
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
+	sortOnHand, _ := strconv.ParseBool(c.DefaultQuery("sort_by_on_hand", "true"))
+	rows, total, err := h.service.ListApprovedItemsForWorkbench(c.Request.Context(), WorkbenchPRItemFilter{
+		StorageID:     strings.TrimSpace(c.Query("storage_id")),
+		ProductLineID: strings.TrimSpace(c.Query("product_line_id")),
+		OrderCategory: strings.TrimSpace(c.Query("order_category")),
+		PRNumber:      strings.TrimSpace(c.Query("pr_number")),
+		SortByOnHand:  sortOnHand,
+		Page:          page,
+		Limit:         limit,
+	})
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	response.SuccessWithMeta(c, http.StatusOK, "Daftar item PR disetujui berhasil diambil", rows, paginationMeta(page, limit, total))
+}
+
+// CloseItem menutup sisa item PR yang tidak akan dilanjutkan ke PO.
+func (h *Handler) CloseItem(c *gin.Context) {
+	var req ClosePRItemRequest
+	if c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&req); err != nil {
+			response.Error(c, http.StatusBadRequest, "Format request tutup item PR tidak valid", nil)
+			return
+		}
+	}
+	res, err := h.service.CloseItem(enrichAuditContext(c), c.Param("id"), c.Param("item_id"), req, getOperator(c))
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, "Baris item PR berhasil ditutup", res)
 }
 
 // Reject menolak PR dengan alasan wajib.
@@ -220,6 +290,7 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		errors.Is(err, ErrPRQtyExceeded),
 		errors.Is(err, ErrPRNotApproved),
 		errors.Is(err, ErrPRItemMismatch),
+		errors.Is(err, ErrPRItemNotCloseable),
 		errors.Is(err, procurement.ErrItemNotFound),
 		errors.Is(err, procurement.ErrItemInactive),
 		errors.Is(err, procurement.ErrItemNotPurchasable),
@@ -229,6 +300,9 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		errors.Is(err, procurement.ErrDepartmentNotFound):
 		response.Error(c, http.StatusUnprocessableEntity, err.Error(), nil)
 	case errors.Is(err, ErrInvalidPriority),
+		errors.Is(err, ErrInvalidOrderCategory),
+		errors.Is(err, ErrInvalidDiscountPercent),
+		errors.Is(err, ErrInvalidApprovalDecisions),
 		errors.Is(err, ErrInvalidQuantity),
 		errors.Is(err, ErrPREmptyItems),
 		errors.Is(err, ErrPRReasonRequired),

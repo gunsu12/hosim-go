@@ -14,6 +14,8 @@ type MovementType string
 const (
 	MovementTypeDispense         MovementType = "DISPENSE"
 	MovementTypePurchaseReceipt  MovementType = "PURCHASE_RECEIPT"
+	MovementTypeDirectPurchase   MovementType = "DIRECT_PURCHASE"
+	MovementTypeDonationReceipt  MovementType = "DONATION_RECEIPT"
 	MovementTypePurchaseReturn   MovementType = "PURCHASE_RETURN"
 	MovementTypeTransferIn       MovementType = "TRANSFER_IN"
 	MovementTypeTransferOut      MovementType = "TRANSFER_OUT"
@@ -25,6 +27,8 @@ func (m MovementType) IsValid() bool {
 	switch m {
 	case MovementTypeDispense,
 		MovementTypePurchaseReceipt,
+		MovementTypeDirectPurchase,
+		MovementTypeDonationReceipt,
 		MovementTypePurchaseReturn,
 		MovementTypeTransferIn,
 		MovementTypeTransferOut,
@@ -39,11 +43,13 @@ func (m MovementType) IsValid() bool {
 type ReferenceType string
 
 const (
-	ReferenceTypeDispensing ReferenceType = "DISPENSING"
-	ReferenceTypePOReceipt  ReferenceType = "PO_RECEIPT"
-	ReferenceTypePOReturn   ReferenceType = "PO_RETURN"
-	ReferenceTypeTransfer   ReferenceType = "TRANSFER"
-	ReferenceTypeOpname     ReferenceType = "OPNAME"
+	ReferenceTypeDispensing      ReferenceType = "DISPENSING"
+	ReferenceTypePOReceipt       ReferenceType = "PO_RECEIPT"
+	ReferenceTypeDirectPurchase  ReferenceType = "DIRECT_PURCHASE"
+	ReferenceTypeDonationReceipt ReferenceType = "DONATION_RECEIPT"
+	ReferenceTypePOReturn        ReferenceType = "PO_RETURN"
+	ReferenceTypeTransfer        ReferenceType = "TRANSFER"
+	ReferenceTypeOpname          ReferenceType = "OPNAME"
 )
 
 // IsValid memeriksa apakah nilai ReferenceType valid.
@@ -51,6 +57,8 @@ func (r ReferenceType) IsValid() bool {
 	switch r {
 	case ReferenceTypeDispensing,
 		ReferenceTypePOReceipt,
+		ReferenceTypeDirectPurchase,
+		ReferenceTypeDonationReceipt,
 		ReferenceTypePOReturn,
 		ReferenceTypeTransfer,
 		ReferenceTypeOpname:
@@ -87,12 +95,14 @@ type ReceivePurchaseItem struct {
 	Notes         string
 }
 
-// ReceivePurchaseCommand adalah perintah penerimaan stok hasil pengadaan (Goods Receipt).
+// ReceivePurchaseCommand adalah perintah penerimaan stok hasil pengadaan (Goods Receipt, Tunai Langsung, atau Donasi).
 type ReceivePurchaseCommand struct {
 	StorageID       string
 	ReferenceID     string
 	ReferenceNumber string
 	IdempotencyKey  string
+	MovementType    MovementType
+	ReferenceType   ReferenceType
 	Actor           string
 	Items           []ReceivePurchaseItem
 }
@@ -276,10 +286,34 @@ type StockTransferPort interface {
 	TransferStock(ctx context.Context, cmd TransferStockCommand) (*TransferStockResult, error)
 }
 
-// StockAvailabilityReader adalah kontrak query read-only ketersediaan stok dan item di bawah min_stock.
+// ItemStockIntelligence merangkum kondisi stok lokasi, stok RS, min/maks, dan rata-rata pemakaian harian.
+type ItemStockIntelligence struct {
+	ItemID            string          `json:"item_id"`
+	StorageID         string          `json:"storage_id"`
+	OnHandLocation    decimal.Decimal `json:"on_hand_location"`
+	OnHandAll         decimal.Decimal `json:"on_hand_all"`
+	ReservedLocation  decimal.Decimal `json:"reserved_location"`
+	AvailableLocation decimal.Decimal `json:"available_location"`
+	MinStock          decimal.Decimal `json:"min_stock"`
+	MaxStock          decimal.Decimal `json:"max_stock"`
+	AvgDailyUsage     decimal.Decimal `json:"avg_daily_usage"`
+}
+
+// ReplenishmentQuery memuat filter untuk membaca kandidat pengisian ulang (smart reorder).
+type ReplenishmentQuery struct {
+	StorageID string
+	ItemIDs   []string
+	OnlyBelow bool
+	Target    string // "MIN" atau "MAKS"
+	Limit     int
+}
+
+// StockAvailabilityReader adalah kontrak query read-only ketersediaan stok, stok minimum, dan stock intelligence.
 type StockAvailabilityReader interface {
 	GetAvailability(ctx context.Context, storageID, itemID string) (*StockAvailability, error)
 	ListLowStock(ctx context.Context, query LowStockQuery) ([]StockAvailability, int64, error)
+	GetStockIntelligence(ctx context.Context, storageID string, itemIDs []string, usageWindowDays int) (map[string]ItemStockIntelligence, error)
+	ListBalancesForReplenishment(ctx context.Context, query ReplenishmentQuery) ([]StockAvailability, error)
 }
 
 // StockService menggabungkan seluruh port layanan inventory bagi modul eksternal.

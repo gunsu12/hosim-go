@@ -275,6 +275,12 @@ func (f *fakeInvPort) ReturnPurchase(_ context.Context, input procurement.StockR
 func (f *fakeInvPort) ListLowStock(_ context.Context, _ procurement.LowStockFilter) ([]procurement.LowStockSnapshot, int64, error) {
 	return nil, 0, nil
 }
+func (f *fakeInvPort) GetStockIntelligence(_ context.Context, _ string, _ []string, _ int) (map[string]procurement.StockIntelligenceSnapshot, error) {
+	return map[string]procurement.StockIntelligenceSnapshot{}, nil
+}
+func (f *fakeInvPort) ListBalancesForReplenishment(_ context.Context, _ procurement.ReplenishmentFilter) ([]procurement.LowStockSnapshot, error) {
+	return nil, nil
+}
 
 type fakeJournalPort struct {
 	lastInput *procurement.ProcurementJournalInput
@@ -307,6 +313,8 @@ func (fakeAccountVerifier) ResolvePostableAccountByCode(_ context.Context, code 
 	accType := enums.AccountTypeAsset
 	if strings.HasPrefix(code, "2") {
 		accType = enums.AccountTypeLiability
+	} else if strings.HasPrefix(code, "4") {
+		accType = enums.AccountTypeRevenue
 	}
 	return &procurement.COAAccountInfo{ID: "acc-" + code, Code: code, Name: "Akun " + code, AccountType: accType, IsActive: true, IsPostable: true}, nil
 }
@@ -575,5 +583,135 @@ func TestGRN_FlatDiscountProRataDupOverReceiveAndReturnGRNValidation(t *testing.
 	}
 	if len(poPort.returnCalls) != 1 || !poPort.returnCalls[0].ReturnedQty.Equal(decimal.NewFromInt(2)) {
 		t.Fatalf("expected PO ApplyReturnQuantities call with qty 2, got %+v", poPort.returnCalls)
+	}
+}
+
+func TestGRN_BonusHPPZeroDirectCashAndDonationModes(t *testing.T) {
+	repo := newFakeReceiptRepo()
+	invPort := &fakeInvPort{}
+	journalPort := &fakeJournalPort{}
+
+	cat := &fakeCatalogReader{
+		items: map[string]*procurement.CatalogItemInfo{
+			"obat-1": {
+				ItemID:   "obat-1",
+				Code:     "OBT01",
+				ItemType: enums.ItemTypeMedication,
+				IsActive: true,
+				Units:    []procurement.CatalogUnitInfo{{UnitID: "u-box", UnitName: "Box", ConversionFactor: decimal.NewFromInt(10), IsPurchaseUnit: true}},
+				ProductLineCOA: &procurement.CatalogProductLineCOA{
+					InventoryCOACode:   strPtr("1141"),
+					PurchaseTaxCOACode: strPtr("1151"),
+				},
+			},
+		},
+	}
+
+	poPort := &fakePOPort{
+		order: &purchaseorder.OrderForReceipt{
+			POID:            "po-bonus",
+			PONumber:        "PO/202612/00099",
+			SupplierID:      "sup-1",
+			TargetStorageID: strPtr("gudang-1"),
+			Status:          purchaseorder.POStatusIssued,
+			Items: []purchaseorder.OrderItemForReceipt{
+				{
+					POItemID:         "poi-bonus",
+					ItemID:           "obat-1",
+					UnitID:           "u-box",
+					UnitName:         "Box",
+					ConversionFactor: decimal.NewFromInt(10),
+					OrderedQty:       decimal.NewFromInt(2),
+					RemainingQty:     decimal.NewFromInt(2),
+					IsBonus:          true,
+					UnitPrice:        decimal.NewFromInt(50000),
+				},
+			},
+		},
+	}
+
+	svc := NewService(repo, poPort, fakeSupplierReader{}, cat, fakeStorageReader{}, invPort, journalPort, fakeAccountVerifier{})
+	ctx := context.Background()
+
+	// 1. Bonus item GRN -> base_hpp = 0, batch ends with -BONUS, no journal posted for value 0
+	bonusGRN, err := svc.CreateGRNDraft(ctx, CreateGRNRequest{
+		PurchaseOrderID:    "po-bonus",
+		DeliveryNoteNumber: "SJ-BONUS",
+		ReceivedDate:       "2026-12-15",
+		Items: []GRNItemRequest{
+			{POItemID: "poi-bonus", ReceivedQty: decimal.NewFromInt(2), BatchNumber: strPtr("B100"), ExpiredDate: strPtr("2028-12-31")},
+		},
+	}, "gudang")
+	if err != nil {
+		t.Fatalf("CreateGRNDraft bonus failed: %v", err)
+	}
+	if !bonusGRN.Items[0].IsBonus || !bonusGRN.Items[0].BaseHPP.IsZero() || !bonusGRN.TotalAmount.IsZero() {
+		t.Fatalf("expected HPP=0 & Total=0 on bonus GRN, got %+v", bonusGRN)
+	}
+	postedBonus, err := svc.PostGRN(ctx, bonusGRN.ID, "bonus-idem-1", "gudang")
+	if err != nil {
+		t.Fatalf("PostGRN bonus failed: %v", err)
+	}
+	if postedBonus.JournalEntryID != nil {
+		t.Fatalf("expected nil journal entry for 0-value bonus GRN")
+	}
+
+	// 2. Direct Cash Purchase -> posts Kas (1112) balanced journal + rejected from 3-way match
+	cashGRN, err := svc.CreateDirectCashGRNDraft(ctx, CreateDirectCashGRNRequest{
+		StorageID:            "gudang-1",
+		DeliveryNoteNumber:   "NOTA-CASH-01",
+		ReceivedDate:         "2026-12-15",
+		AdditionalCostAmount: decimal.NewFromInt(5000),
+		Items: []DirectReceiptItemRequest{
+			{ItemID: "obat-1", ReceivedQty: decimal.NewFromInt(2), UnitPrice: decimal.NewFromInt(10000), BatchNumber: strPtr("C01"), ExpiredDate: strPtr("2028-12-31")},
+		},
+	}, "kasir")
+	if err != nil {
+		t.Fatalf("CreateDirectCashGRNDraft failed: %v", err)
+	}
+	postedCash, err := svc.PostGRN(ctx, cashGRN.ID, "cash-idem-1", "gudang")
+	if err != nil || postedCash.JournalEntryID == nil {
+		t.Fatalf("PostGRN direct cash failed: err=%v, res=%+v", err, postedCash)
+	}
+	if _, err := svc.GetGRNItemForMatch(ctx, postedCash.Items[0].ID); !errors.Is(err, ErrGRNNotMatchableForInvoice) {
+		t.Fatalf("expected ErrGRNNotMatchableForInvoice on direct cash GRN, got %v", err)
+	}
+
+	// 3. Donation GRN with fair value > 0 -> posts balanced journal vs 4301
+	journalPort.lastInput = nil
+	donValGRN, err := svc.CreateDonationGRNDraft(ctx, CreateDonationGRNRequest{
+		DonorName:          "Kemenkes RI",
+		StorageID:          "gudang-1",
+		DeliveryNoteNumber: "BAST-HIBAH-01",
+		ReceivedDate:       "2026-12-15",
+		Items: []DirectReceiptItemRequest{
+			{ItemID: "obat-1", ReceivedQty: decimal.NewFromInt(5), UnitPrice: decimal.NewFromInt(10000), BatchNumber: strPtr("HIB-01"), ExpiredDate: strPtr("2028-12-31")},
+		},
+	}, "gudang")
+	if err != nil {
+		t.Fatalf("CreateDonationGRNDraft failed: %v", err)
+	}
+	postedDon, err := svc.PostGRN(ctx, donValGRN.ID, "don-val-idem-1", "gudang")
+	if err != nil || postedDon.JournalEntryID == nil || journalPort.lastInput == nil {
+		t.Fatalf("expected journal posted for donation with fair value > 0")
+	}
+
+	// 4. Donation GRN with fair value == 0 -> stock enters at HPP 0, NO journal posted
+	journalPort.lastInput = nil
+	donZeroGRN, err := svc.CreateDonationGRNDraft(ctx, CreateDonationGRNRequest{
+		DonorName:          "Dinkes Provinsi",
+		StorageID:          "gudang-1",
+		DeliveryNoteNumber: "BAST-HIBAH-02",
+		ReceivedDate:       "2026-12-15",
+		Items: []DirectReceiptItemRequest{
+			{ItemID: "obat-1", ReceivedQty: decimal.NewFromInt(3), UnitPrice: decimal.Zero, BatchNumber: strPtr("HIB-02"), ExpiredDate: strPtr("2028-12-31")},
+		},
+	}, "gudang")
+	if err != nil {
+		t.Fatalf("CreateDonationGRNDraft zero failed: %v", err)
+	}
+	postedZeroDon, err := svc.PostGRN(ctx, donZeroGRN.ID, "don-zero-idem-1", "gudang")
+	if err != nil || postedZeroDon.JournalEntryID != nil || journalPort.lastInput != nil {
+		t.Fatalf("expected NO journal posted for 0-value donation, got err=%v journal=%+v", err, postedZeroDon.JournalEntryID)
 	}
 }

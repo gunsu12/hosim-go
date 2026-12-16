@@ -132,23 +132,23 @@ func (p *TariffPricePlan) IsEffectiveOn(targetDate time.Time) bool {
 
 // TariffPricePlanItem merepresentasikan tarif per item tindakan/layanan pada kelas tarif tertentu
 type TariffPricePlanItem struct {
-	ID             string         `gorm:"size:36;primaryKey" json:"id"`
-	PricePlanID    string         `gorm:"size:36;not null;index" json:"price_plan_id"`
-	ItemID         string         `gorm:"size:36;not null;index" json:"item_id"`
-	ItemName       string         `gorm:"->" json:"item_name,omitempty"`
-	ItemCode       string         `gorm:"->" json:"item_code,omitempty"`
-	TariffClassID  string         `gorm:"size:36;not null;index" json:"tariff_class_id"`
-	TariffClassCode string        `gorm:"->" json:"tariff_class_code,omitempty"`
-	TariffClassName string        `gorm:"->" json:"tariff_class_name,omitempty"`
-	TotalBasePrice float64        `gorm:"type:numeric(15,2);default:0.00;not null" json:"total_base_price"`
-	TotalCitoPrice *float64       `gorm:"type:numeric(15,2)" json:"total_cito_price,omitempty"`
-	IsActive       bool           `gorm:"default:true;not null" json:"is_active"`
-	CreatedAt      time.Time      `gorm:"default:CURRENT_TIMESTAMP" json:"created_at"`
-	UpdatedAt      time.Time      `gorm:"default:CURRENT_TIMESTAMP;OnUpdate:CURRENT_TIMESTAMP" json:"updated_at"`
-	DeletedAt      gorm.DeletedAt `gorm:"index" json:"-"`
-	CreatedBy      string         `gorm:"default:'SYSTEM'" json:"created_by"`
-	UpdatedBy      string         `gorm:"default:'SYSTEM'" json:"updated_by"`
-	DeletedBy      *string        `json:"deleted_by,omitempty"`
+	ID              string         `gorm:"size:36;primaryKey" json:"id"`
+	PricePlanID     string         `gorm:"size:36;not null;index" json:"price_plan_id"`
+	ItemID          string         `gorm:"size:36;not null;index" json:"item_id"`
+	ItemName        string         `gorm:"->" json:"item_name,omitempty"`
+	ItemCode        string         `gorm:"->" json:"item_code,omitempty"`
+	TariffClassID   string         `gorm:"size:36;not null;index" json:"tariff_class_id"`
+	TariffClassCode string         `gorm:"->" json:"tariff_class_code,omitempty"`
+	TariffClassName string         `gorm:"->" json:"tariff_class_name,omitempty"`
+	TotalBasePrice  float64        `gorm:"type:numeric(15,2);default:0.00;not null" json:"total_base_price"`
+	TotalCitoPrice  *float64       `gorm:"type:numeric(15,2)" json:"total_cito_price,omitempty"`
+	IsActive        bool           `gorm:"default:true;not null" json:"is_active"`
+	CreatedAt       time.Time      `gorm:"default:CURRENT_TIMESTAMP" json:"created_at"`
+	UpdatedAt       time.Time      `gorm:"default:CURRENT_TIMESTAMP;OnUpdate:CURRENT_TIMESTAMP" json:"updated_at"`
+	DeletedAt       gorm.DeletedAt `gorm:"index" json:"-"`
+	CreatedBy       string         `gorm:"default:'SYSTEM'" json:"created_by"`
+	UpdatedBy       string         `gorm:"default:'SYSTEM'" json:"updated_by"`
+	DeletedBy       *string        `json:"deleted_by,omitempty"`
 
 	Components []TariffPricePlanItemComponent `gorm:"foreignKey:PlanItemID" json:"components,omitempty"`
 }

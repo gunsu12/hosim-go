@@ -199,6 +199,16 @@ var DefaultHeadAccounts = []SeedCOAItem{
 		Currency:    "IDR",
 		Description: new("Kelompok pendapatan dari penjualan obat dan BMHP"),
 	},
+	{
+		Code:        "4300",
+		ParentCode:  "4000",
+		Name:        "Pendapatan Lain-Lain & Hibah/Donasi",
+		Type:        enums.AccountTypeRevenue,
+		Position:    enums.AccountPositionCredit,
+		IsPostable:  false,
+		Currency:    "IDR",
+		Description: new("Kelompok pendapatan hibah, donasi, dan program bantuan"),
+	},
 
 	// ==========================================
 	// LEVEL 3: SUB-KELOMPOK HEADER
@@ -442,6 +452,16 @@ var DefaultDetailAccounts = []SeedCOAItem{
 		IsPostable:  true,
 		Currency:    "IDR",
 		Description: new("Pendapatan paket obat dan BMHP pasien ranap"),
+	},
+	{
+		Code:        "4301",
+		ParentCode:  "4300",
+		Name:        "Pendapatan Hibah / Donasi Barang & Program Pemerintah",
+		Type:        enums.AccountTypeRevenue,
+		Position:    enums.AccountPositionCredit,
+		IsPostable:  true,
+		Currency:    "IDR",
+		Description: new("Akun pendapatan kredit untuk penerimaan barang donasi/hibah bernilai wajar"),
 	},
 
 	// Level 4 Kas & Setara Kas (Treasury Accounts)

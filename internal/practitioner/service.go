@@ -14,26 +14,26 @@ import (
 )
 
 var (
-	ErrPractitionerNotFound         = errors.New("tenaga medis tidak ditemukan")
-	ErrNIKAlreadyExists             = errors.New("tenaga medis dengan NIK tersebut sudah terdaftar")
-	ErrNIPAlreadyExists             = errors.New("tenaga medis dengan NIP tersebut sudah terdaftar")
-	ErrIhsAlreadyExists             = errors.New("tenaga medis dengan IHS ID tersebut sudah terdaftar")
-	ErrInvalidNIKFormat             = errors.New("NIK harus berjumlah 16 digit angka")
-	ErrInvalidGender                = errors.New("jenis kelamin tidak valid (gunakan 'L' / 'P' atau 'male' / 'female')")
-	ErrInvalidEmail                 = errors.New("format email tidak valid")
-	ErrInvalidSIPExpiryDateFormat   = errors.New("format tanggal masa berlaku SIP tidak valid (gunakan format YYYY-MM-DD)")
+	ErrPractitionerNotFound       = errors.New("tenaga medis tidak ditemukan")
+	ErrNIKAlreadyExists           = errors.New("tenaga medis dengan NIK tersebut sudah terdaftar")
+	ErrNIPAlreadyExists           = errors.New("tenaga medis dengan NIP tersebut sudah terdaftar")
+	ErrIhsAlreadyExists           = errors.New("tenaga medis dengan IHS ID tersebut sudah terdaftar")
+	ErrInvalidNIKFormat           = errors.New("NIK harus berjumlah 16 digit angka")
+	ErrInvalidGender              = errors.New("jenis kelamin tidak valid (gunakan 'L' / 'P' atau 'male' / 'female')")
+	ErrInvalidEmail               = errors.New("format email tidak valid")
+	ErrInvalidSIPExpiryDateFormat = errors.New("format tanggal masa berlaku SIP tidak valid (gunakan format YYYY-MM-DD)")
 )
 
 type CreatePractitionerRequest struct {
-	NIK                 string  `json:"nik"`                   // Opsional: boleh kosong (misal WNA / belum sync)
-	NIP                 string  `json:"nip"`                   // Opsional: No Induk Pegawai
+	NIK                 string  `json:"nik"` // Opsional: boleh kosong (misal WNA / belum sync)
+	NIP                 string  `json:"nip"` // Opsional: No Induk Pegawai
 	Name                string  `json:"name" binding:"required"`
 	Gender              string  `json:"gender" binding:"required"` // 'L'/'P' atau 'male'/'female'
-	SIP                 string  `json:"sip"`                   // Surat Izin Praktik
-	SIPExpiryDate       *string `json:"sip_expiry_date"`       // Format: YYYY-MM-DD (opsional)
-	STR                 string  `json:"str"`                   // Surat Tanda Registrasi
-	ProfessionID        *string `json:"profession_id"`         // UUID relasi ke Profession (opsional)
-	SpecialtyID         *string `json:"specialty_id"`          // UUID relasi ke Specialty (opsional)
+	SIP                 string  `json:"sip"`                       // Surat Izin Praktik
+	SIPExpiryDate       *string `json:"sip_expiry_date"`           // Format: YYYY-MM-DD (opsional)
+	STR                 string  `json:"str"`                       // Surat Tanda Registrasi
+	ProfessionID        *string `json:"profession_id"`             // UUID relasi ke Profession (opsional)
+	SpecialtyID         *string `json:"specialty_id"`              // UUID relasi ke Specialty (opsional)
 	Phone               string  `json:"phone"`
 	Email               string  `json:"email"`
 	IhsPractitionerID   string  `json:"ihs_practitioner_id"`   // SatuSehat Practitioner ID (opsional)

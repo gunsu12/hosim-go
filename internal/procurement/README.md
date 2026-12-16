@@ -8,18 +8,25 @@ Panduan developer & coding agent untuk domain **Pengadaan Rumah Sakit (Supplier/
 
 | Package | Jalur (`AGENTS.md`) | Tanggung Jawab Utama |
 |---|---|---|
-| `supplier` | **Jalur A** | Master pemasok & PBF, izin CDOB, akun hutang `LIABILITY`, cek PO aktif via `ActivePOChecker`. |
-| `requisition` | **Jalur B** | Usulan pengadaan (PR), saran stok menipis, approval maker-checker, & alokasi/pelepasan kuota PO. |
-| `purchaseorder` | **Jalur B** | PO & Surat Pesanan reguler/khusus (Narkotika/Psikotropika/Prekursor), tracking `received_qty` & `returned_qty`. |
-| `receipt` | **Jalur B** | GRN (masuk stok FEFO / BAST aset + jurnal GR-IR) dan Retur Pembelian (keluar stok batch + jurnal pembalik). |
-| `invoice` | **Jalur B** | Faktur PBF, *3-Way Matching* (PO vs GRN vs Faktur), pengakuan Hutang Usaha, & Void dengan journal reversal. |
+| `supplier` | **Jalur A** | Master pemasok & PBF, izin CDOB, katalog harga kontrak `supplier_items` (`ItemPriceReader`), akun hutang `LIABILITY`, cek PO aktif via `ActivePOChecker`. |
+| `requisition` | **Jalur B** | Usulan pengadaan (PR), Smart Reorder (`ItemStockIntelligence`), approval per-item maker-checker, tutup item, workbench `approved-items`, & alokasi/pelepasan kuota PO. |
+| `purchaseorder` | **Jalur B** | PO & Surat Pesanan reguler/khusus, diskon bertingkat & bonus, biaya tambahan, workbench auto-split PR-to-PO, *Close & New PO*, serta tracking `received_qty` & `returned_qty`. |
+| `receipt` | **Jalur B** | GRN reguler (`PO_RECEIPT`), Pembelian Tunai (`DIRECT_CASH`), Donasi/Hibah (`DONATION`), batch terpisah `*-BONUS` (`HPP = 0`), & Retur Pembelian ke PBF. |
+| `invoice` | **Jalur B** | Faktur PBF, *3-Way Matching* (PO vs GRN `PO_RECEIPT` vs Faktur), biaya tambahan faktur, pengakuan Hutang Usaha, & Void dengan journal reversal. |
 
 ---
 
 ## 2. Wiring & Batas Antar-Modul (`cmd/api/main.go`)
 
 - Seluruh adapter eksternal (Catalog, Storage, Department, Inventory, AccountVerifier, Journal) didefinisikan sebagai port di [ports.go](ports.go) dan diimplementasikan di [adapters.go](adapters.go).
-- Untuk menghindari *circular dependency* maupun query lintas-tabel di `supplier`, composition root [`cmd/api/main.go`](../../cmd/api/main.go) menginstansiasi `poRepo := purchaseorder.NewRepository(db)` lalu menyuntikkannya ke `supplier.NewService(..., supplier.WithActivePOChecker(poRepo))`.
+- Untuk menghindari *circular dependency* maupun query lintas-tabel di `supplier`, `requisition`, dan `purchaseorder`, composition root [`cmd/api/main.go`](../../cmd/api/main.go) menyuntikkan:
+  - `poRepo` sebagai `supplier.WithActivePOChecker(poRepo)` dan `requisition.WithOpenOrderQtyReader(poRepo)`.
+  - `catalogAdapter` sebagai `requisition.WithCatalogReader(...)`.
+  - `supplierService` sebagai `requisition.WithSupplierPriceReader(...)` dan `purchaseorder.WithSupplierPriceReader(...)`.
+- Kebijakan Akuntansi & Stok Khusus (`00023`):
+  - **Item Bonus (`is_bonus = true`)**: Masuk ke batch FEFO terpisah `*-BONUS` (maks 50 karakter) dengan `HPP = 0` dan `LineTotal = 0`, sehingga HPP batch berbayar tidak tercemar.
+  - **Pembelian Tunai (`DIRECT_CASH`)**: Tanpa PO, movement `DIRECT_PURCHASE`, mengkredit COA Kas/Bank (default `1112`), dikecualikan dari 3-way AP matching.
+  - **Donasi/Hibah (`DONATION`)**: Movement `DONATION_RECEIPT`. Jika nilai wajar > 0 → jurnal Debit Persediaan vs Kredit Pendapatan Hibah (default `4301`); jika nilai wajar = 0 → masuk stok dengan `HPP = 0` tanpa jurnal nol.
 - Seluruh layanan menggunakan `database.TransactionManager.WithTx` dan `audit.AuditWriter` di dalam transaksi yang sama untuk menjaga konsistensi status, stok, jurnal akuntansi, dan audit trail.
 
 ---
@@ -41,6 +48,6 @@ Panduan developer & coding agent untuk domain **Pengadaan Rumah Sakit (Supplier/
 # Unit test seluruh paket procurement
 go test -v ./internal/procurement/...
 
-# Verifikasi skema tag GORM terhadap migrasi SQL 00021 & 00022
+# Verifikasi skema tag GORM terhadap migrasi SQL 00021, 00022, & 00023
 go test -v ./internal/procurement -run TestSchema
 ```

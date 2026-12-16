@@ -28,7 +28,7 @@ type Config struct {
 	JWTRefreshDuration time.Duration
 
 	// Konfigurasi Zona Waktu & Akuntansi
-	AppTimezone                 string
+	AppTimezone                   string
 	AccountingEnforceMakerChecker bool
 }
 
@@ -58,20 +58,20 @@ func LoadConfig() *Config {
 	}
 
 	return &Config{
-		AppName:                     getEnv("APP_NAME", "HOSIM-GO"),
-		AppEnv:                      appEnv,
-		AppPort:                     getEnv("APP_PORT", "8080"),
-		DBDriver:                    getEnv("DB_DRIVER", "postgres"),
-		DBName:                      getEnv("DB_NAME", "hosim_go"),
-		DBHost:                      getEnv("DB_HOST", "localhost"),
-		DBPort:                      getEnv("DB_PORT", "5432"),
-		DBUser:                      getEnv("DB_USER", "postgres"),
-		DBPassword:                  getEnv("DB_PASSWORD", "postgres"),
-		DBSSLMode:                   getEnv("DB_SSLMODE", "disable"),
-		JWTSecret:                   getEnv("JWT_SECRET", "hosim-secret-key-change-this-in-production-12345678"),
-		JWTAccessDuration:           getEnvDuration("JWT_ACCESS_DURATION", 15*time.Minute),
-		JWTRefreshDuration:          getEnvDuration("JWT_REFRESH_DURATION", 7*24*time.Hour),
-		AppTimezone:                 getEnv("APP_TIMEZONE", "Asia/Jakarta"),
+		AppName:                       getEnv("APP_NAME", "HOSIM-GO"),
+		AppEnv:                        appEnv,
+		AppPort:                       getEnv("APP_PORT", "8080"),
+		DBDriver:                      getEnv("DB_DRIVER", "postgres"),
+		DBName:                        getEnv("DB_NAME", "hosim_go"),
+		DBHost:                        getEnv("DB_HOST", "localhost"),
+		DBPort:                        getEnv("DB_PORT", "5432"),
+		DBUser:                        getEnv("DB_USER", "postgres"),
+		DBPassword:                    getEnv("DB_PASSWORD", "postgres"),
+		DBSSLMode:                     getEnv("DB_SSLMODE", "disable"),
+		JWTSecret:                     getEnv("JWT_SECRET", "hosim-secret-key-change-this-in-production-12345678"),
+		JWTAccessDuration:             getEnvDuration("JWT_ACCESS_DURATION", 15*time.Minute),
+		JWTRefreshDuration:            getEnvDuration("JWT_REFRESH_DURATION", 7*24*time.Hour),
+		AppTimezone:                   getEnv("APP_TIMEZONE", "Asia/Jakarta"),
 		AccountingEnforceMakerChecker: enforceMakerChecker,
 	}
 }

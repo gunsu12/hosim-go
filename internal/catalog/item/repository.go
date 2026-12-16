@@ -12,11 +12,11 @@ import (
 )
 
 var (
-	ErrItemNotFound            = errors.New("item tidak ditemukan")
-	ErrCodeAlreadyExists       = errors.New("kode item sudah digunakan")
-	ErrCategoryNotFound        = errors.New("kategori item tidak ditemukan")
-	ErrProductLineNotFound     = errors.New("lini produk item tidak ditemukan")
-	ErrUnitNotFound            = errors.New("satuan item tidak ditemukan")
+	ErrItemNotFound                 = errors.New("item tidak ditemukan")
+	ErrCodeAlreadyExists            = errors.New("kode item sudah digunakan")
+	ErrCategoryNotFound             = errors.New("kategori item tidak ditemukan")
+	ErrProductLineNotFound          = errors.New("lini produk item tidak ditemukan")
+	ErrUnitNotFound                 = errors.New("satuan item tidak ditemukan")
 	ErrDuplicateUnitName            = errors.New("nama satuan sudah terdaftar untuk item ini")
 	ErrBaseUnitAlreadyExists        = errors.New("item sudah memiliki base unit")
 	ErrBaseUnitRequired             = errors.New("base unit wajib diisi")

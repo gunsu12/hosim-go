@@ -12,15 +12,15 @@ import (
 )
 
 type Handler struct {
-	createPlanUC  CreatePricePlanUseCase
-	updatePlanUC  UpdatePricePlanUseCase
-	clonePlanUC   ClonePricePlanUseCase
-	submitPlanUC  SubmitPricePlanUseCase
-	approvePlanUC ApprovePricePlanUseCase
+	createPlanUC   CreatePricePlanUseCase
+	updatePlanUC   UpdatePricePlanUseCase
+	clonePlanUC    ClonePricePlanUseCase
+	submitPlanUC   SubmitPricePlanUseCase
+	approvePlanUC  ApprovePricePlanUseCase
 	activatePlanUC ActivatePricePlanUseCase
-	archivePlanUC ArchivePricePlanUseCase
-	getPlanUC     GetPricePlanUseCase
-	manageItemsUC ManageItemsUseCase
+	archivePlanUC  ArchivePricePlanUseCase
+	getPlanUC      GetPricePlanUseCase
+	manageItemsUC  ManageItemsUseCase
 	lookupTariffUC LookupTariffUseCase
 }
 

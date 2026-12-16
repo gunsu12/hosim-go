@@ -1,2 +1,2 @@
-﻿// Package diagnosticreport mengelola laporan hasil diagnostik radiologi, laboratorium, dan patologi (FHIR DiagnosticReport).
+// Package diagnosticreport mengelola laporan hasil diagnostik radiologi, laboratorium, dan patologi (FHIR DiagnosticReport).
 package diagnosticreport
