@@ -21,6 +21,7 @@
   import { auth } from '$lib/stores/auth.svelte';
   import { confirmDialog } from '$lib/stores/confirm.svelte';
   import M3Button from '$lib/components/m3/M3Button.svelte';
+  import M3DatePicker from '$lib/components/m3/M3DatePicker.svelte';
   import {
     PO_CATEGORY_LABEL,
     PURCHASE_TYPE_LABEL,
@@ -240,7 +241,7 @@
         <RefreshCw class="w-4 h-4 {isLoading ? 'animate-spin' : ''}" />
         <span>Refresh</span>
       </M3Button>
-      {#if auth.hasPermission('procurement:po:write')}
+      {#if auth.hasPermission('procurement:po:create')}
         <M3Button size="sm" onclick={handleProcessToPO} disabled={isProcessing || selectedRows.length === 0}>
           <ArrowRightCircle class="w-4 h-4" />
           <span>{isProcessing ? 'Memproses...' : `Proses ke PO (${selectedRows.length} item → ${estimatedPOGroupCount} PO)`}</span>
@@ -327,11 +328,11 @@
       </div>
       <div>
         <label for="wb-odate" class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">Tanggal Pesan PO <span class="text-rose-600">*</span></label>
-        <input id="wb-odate" type="date" bind:value={formOrderDate} class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738]" />
+        <M3DatePicker id="wb-odate" bind:value={formOrderDate} required placeholder="Pilih tanggal pesan PO" />
       </div>
       <div>
         <label for="wb-edate" class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">Tgl Dibutuhkan / Kirim</label>
-        <input id="wb-edate" type="date" bind:value={formExpectedDeliveryDate} class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738]" />
+        <M3DatePicker id="wb-edate" bind:value={formExpectedDeliveryDate} placeholder="Pilih tgl dibutuhkan" />
       </div>
       <div>
         <label for="wb-ptype" class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">Jenis Pembelian</label>

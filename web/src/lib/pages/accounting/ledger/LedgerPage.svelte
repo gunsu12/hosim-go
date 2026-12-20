@@ -18,6 +18,7 @@
     Layers,
   } from "@lucide/svelte";
   import M3Button from "$lib/components/m3/M3Button.svelte";
+  import M3DatePicker from "$lib/components/m3/M3DatePicker.svelte";
   import {
     getAccounts,
     getPostableAccounts,
@@ -613,11 +614,11 @@
               >
                 Dari Tanggal
               </label>
-              <input
+              <M3DatePicker
                 id="start-date"
-                type="date"
                 bind:value={startDate}
-                class="w-full bg-surface-container border border-outline-variant rounded-xl px-2.5 py-2 text-sm text-on-surface focus:ring-2 focus:ring-indigo-500 focus:outline-none transition"
+                placeholder="Dari tanggal"
+                inputClass="h-10"
               />
             </div>
             <div class="space-y-1">
@@ -627,11 +628,11 @@
               >
                 Sampai Tanggal
               </label>
-              <input
+              <M3DatePicker
                 id="end-date"
-                type="date"
                 bind:value={endDate}
-                class="w-full bg-surface-container border border-outline-variant rounded-xl px-2.5 py-2 text-sm text-on-surface focus:ring-2 focus:ring-indigo-500 focus:outline-none transition"
+                placeholder="Sampai tanggal"
+                inputClass="h-10"
               />
             </div>
           </div>

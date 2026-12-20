@@ -36,6 +36,7 @@
     disabled?: boolean;
     preferredType?: AccountType | 'ALL';
     helperText?: string;
+    allowManual?: boolean;
     onChange?: (code: string, account?: AccountRecord) => void;
   }
 
@@ -48,6 +49,7 @@
     disabled = false,
     preferredType = 'ALL',
     helperText = '',
+    allowManual = true,
     onChange
   }: Props = $props();
 
@@ -166,13 +168,15 @@
   }
 
   function handleKeyDown(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && isOpen) {
+      e.preventDefault();
+      e.stopPropagation();
       isOpen = false;
     } else if (e.key === 'Enter' && isOpen) {
       e.preventDefault();
       if (filteredAccounts.length > 0) {
         handleSelect(filteredAccounts[0]);
-      } else if (searchQuery.trim()) {
+      } else if (allowManual && searchQuery.trim()) {
         handleManualApply();
       }
     }
@@ -298,7 +302,7 @@
           <div class="p-3 text-center text-[#747775] flex flex-col items-center gap-1.5">
             <BookOpen class="w-5 h-5 text-[#b0b8c4]" />
             <span class="text-xs font-medium">Tidak ada akun COA yang cocok</span>
-            {#if searchQuery.trim()}
+            {#if allowManual && searchQuery.trim()}
               <button
                 type="button"
                 onclick={handleManualApply}

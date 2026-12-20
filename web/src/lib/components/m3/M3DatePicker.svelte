@@ -20,6 +20,7 @@
     max?: string; // Format: YYYY-MM-DD
     class?: string;
     inputClass?: string;
+    onchange?: (value: string) => void;
   }
 
   let {
@@ -33,7 +34,8 @@
     min = '',
     max = '',
     class: className = '',
-    inputClass = ''
+    inputClass = '',
+    onchange
   }: Props = $props();
 
   const MONTH_NAMES = [
@@ -115,24 +117,45 @@
     tempSelectedDate = `${viewYear}-${mStr}-${dStr}`;
   }
 
+  function getTodayISO(): string {
+    const now = new Date();
+    const mStr = String(now.getMonth() + 1).padStart(2, '0');
+    const dStr = String(now.getDate()).padStart(2, '0');
+    return `${now.getFullYear()}-${mStr}-${dStr}`;
+  }
+
+  let isTodayAllowed = $derived.by(() => {
+    const todayStr = getTodayISO();
+    if (min && todayStr < min) return false;
+    if (max && todayStr > max) return false;
+    return true;
+  });
+
   function handleConfirm() {
+    if (required && !tempSelectedDate) return;
+    const prev = value;
     value = tempSelectedDate;
     isOpen = false;
+    if (value !== prev) {
+      onchange?.(value);
+    }
   }
 
   function handleSelectToday() {
     const now = new Date();
     viewYear = now.getFullYear();
     viewMonth = now.getMonth();
-    const mStr = String(now.getMonth() + 1).padStart(2, '0');
-    const dStr = String(now.getDate()).padStart(2, '0');
-    tempSelectedDate = `${now.getFullYear()}-${mStr}-${dStr}`;
+    const todayStr = getTodayISO();
+    if ((!min || todayStr >= min) && (!max || todayStr <= max)) {
+      tempSelectedDate = todayStr;
+    }
   }
 
   function handleClear(e: MouseEvent) {
     e.stopPropagation();
     value = '';
     tempSelectedDate = '';
+    onchange?.('');
   }
 
   function prevMonth() {
@@ -248,16 +271,19 @@
 
   function handleKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape' && isOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
       closePicker();
     }
   }
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<svelte:window onkeydowncapture={handleKeydown} />
 
 <div class="relative flex flex-col {className}">
   {#if label}
-    <label for={id} class="block font-semibold text-[#444746] dark:text-[#c4c7c5] mb-1 text-xs">
+    <label for={id || undefined} class="block font-semibold text-[#444746] dark:text-[#c4c7c5] mb-1 text-xs">
       {label}
     </label>
   {/if}
@@ -265,11 +291,11 @@
   <!-- Trigger Field: M3 Outlined Container Style -->
   <div class="relative w-full">
     <button
-      {id}
+      id={id || undefined}
       type="button"
       {disabled}
       onclick={openPicker}
-      class="flex items-center justify-between w-full h-9 px-3 pr-8 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-xs transition-all duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed hover:border-[#0b57d0] dark:hover:border-[#a8c7fa] focus:border-[#0b57d0] dark:focus:border-[#a8c7fa] focus:outline-hidden {inputClass}"
+      class="flex items-center justify-between w-full {/(?:^|\s)h-/.test(inputClass) ? '' : 'h-9'} px-3 pr-8 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-xs transition-all duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed hover:border-[#0b57d0] dark:hover:border-[#a8c7fa] focus:border-[#0b57d0] dark:focus:border-[#a8c7fa] focus:outline-hidden {inputClass}"
       aria-haspopup="dialog"
       aria-expanded={isOpen}
     >
@@ -297,11 +323,29 @@
         <X class="w-3.5 h-3.5" />
       </button>
     {/if}
+    {#if required && !disabled}
+      <input
+        type="text"
+        tabindex="-1"
+        aria-label={label || placeholder}
+        {value}
+        required
+        oninput={(e) => {
+          (e.currentTarget as HTMLInputElement).value = value;
+        }}
+        onkeydown={(e) => {
+          if (e.key === 'Tab' || e.key === 'Escape') return;
+          e.preventDefault();
+          if (e.key === 'Enter' || e.key === ' ') openPicker();
+        }}
+        class="opacity-0 pointer-events-none absolute inset-x-0 bottom-0 h-px w-full"
+      />
+    {/if}
   </div>
 
-  <!-- Hidden native input to support native form validations & bindings if needed -->
+  <!-- Hidden native input to support form submission if name is provided -->
   {#if name}
-    <input type="hidden" {name} {value} {required} />
+    <input type="hidden" {name} {value} />
   {/if}
 </div>
 
@@ -309,7 +353,7 @@
 {#if isOpen}
   <!-- Backdrop Overlay -->
   <div
-    class="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-200"
+    class="fixed inset-0 z-[70] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-200"
     role="presentation"
     onclick={closePicker}
   >
@@ -395,6 +439,7 @@
                   type="button"
                   disabled={cd.isDisabled}
                   onclick={() => handleSelectDate(cd.day)}
+                  ondblclick={() => { handleSelectDate(cd.day); handleConfirm(); }}
                   class="w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center text-xs sm:text-sm font-medium transition-all duration-150 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed
                     {cd.isSelected
                       ? 'bg-[#0b57d0] text-white dark:bg-[#a8c7fa] dark:text-[#062e6f] font-bold shadow-sm scale-105'
@@ -435,8 +480,9 @@
       <div class="px-4 py-3 bg-[#f8fafd] dark:bg-[#18191a] border-t border-[#e1e5ea] dark:border-[#2e3032] flex items-center justify-between">
         <button
           type="button"
+          disabled={!isTodayAllowed}
           onclick={handleSelectToday}
-          class="px-3 py-1.5 rounded-full text-xs font-semibold text-[#0b57d0] dark:text-[#a8c7fa] hover:bg-[#e9eef6] dark:hover:bg-[#28292a] transition-colors cursor-pointer"
+          class="px-3 py-1.5 rounded-full text-xs font-semibold text-[#0b57d0] dark:text-[#a8c7fa] hover:bg-[#e9eef6] dark:hover:bg-[#28292a] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
         >
           Hari Ini
         </button>
@@ -451,8 +497,9 @@
           </button>
           <button
             type="button"
+            disabled={required && !tempSelectedDate}
             onclick={handleConfirm}
-            class="px-4 py-1.5 rounded-full text-xs font-semibold bg-[#0b57d0] text-white hover:bg-[#0842a0] dark:bg-[#a8c7fa] dark:text-[#062e6f] dark:hover:bg-[#8ab4f8] shadow-xs transition-colors cursor-pointer"
+            class="px-4 py-1.5 rounded-full text-xs font-semibold bg-[#0b57d0] text-white hover:bg-[#0842a0] dark:bg-[#a8c7fa] dark:text-[#062e6f] dark:hover:bg-[#8ab4f8] shadow-xs transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             Pilih
           </button>

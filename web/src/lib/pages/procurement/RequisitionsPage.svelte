@@ -37,6 +37,7 @@
   import { confirmDialog } from "$lib/stores/confirm.svelte";
   import M3Button from "$lib/components/m3/M3Button.svelte";
   import M3Modal from "$lib/components/m3/M3Modal.svelte";
+  import M3DatePicker from "$lib/components/m3/M3DatePicker.svelte";
   import QuickPicksItemModal from "$lib/components/procurement/QuickPicksItemModal.svelte";
   import { PO_CATEGORY_LABEL } from "$lib/components/procurement/poHelpers";
   import { localTodayISO, formatIDR } from "$lib/components/procurement/utils";
@@ -969,12 +970,11 @@
         >
           Tanggal Usulan <span class="text-rose-600">*</span>
         </label>
-        <input
+        <M3DatePicker
           id="pr-date"
-          type="date"
           bind:value={formReqDate}
           required
-          class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]"
+          placeholder="Pilih tanggal usulan"
         />
       </div>
       <div>
@@ -984,11 +984,10 @@
         >
           Tanggal Dibutuhkan (Opsional)
         </label>
-        <input
+        <M3DatePicker
           id="pr-needed-date"
-          type="date"
           bind:value={formNeededDate}
-          class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]"
+          placeholder="Pilih tanggal dibutuhkan"
         />
       </div>
       <div>

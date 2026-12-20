@@ -12,6 +12,7 @@ import {
   Boxes,
   ClipboardList,
   ShoppingCart,
+  PackageCheck,
   FileSpreadsheet,
 } from "@lucide/svelte";
 
@@ -312,10 +313,10 @@ export const navigationStructure: MenuItem[] = [
     ],
   },
   {
-    id: "procurement-planning",
-    label: "Master & Usulan",
-    shortLabel: "Master & PR",
-    icon: ClipboardList,
+    id: "procurement-master",
+    label: "Master Data & Katalog",
+    shortLabel: "Master",
+    icon: Database,
     children: [
       {
         id: "procurement-suppliers",
@@ -329,6 +330,14 @@ export const navigationStructure: MenuItem[] = [
         badge: null,
         permission: "procurement:supplier:read",
       },
+    ],
+  },
+  {
+    id: "procurement-requisition",
+    label: "Permintaan Pembelian",
+    shortLabel: "Permintaan",
+    icon: ClipboardList,
+    children: [
       {
         id: "procurement-reorder",
         label: "Re-order Pembelian (PR)",
@@ -351,14 +360,14 @@ export const navigationStructure: MenuItem[] = [
         id: "procurement-pr-to-po",
         label: "Daftar PR to PO",
         badge: null,
-        permission: "procurement:po:write",
+        permission: "procurement:po:create",
       },
     ],
   },
   {
     id: "procurement-order",
-    label: "Pemesanan & Gudang",
-    shortLabel: "PO & GRN",
+    label: "Pemesanan Barang",
+    shortLabel: "Pemesanan",
     icon: ShoppingCart,
     children: [
       {
@@ -368,22 +377,30 @@ export const navigationStructure: MenuItem[] = [
         permission: "procurement:po:read",
       },
       {
+        id: "procurement-direct-cash",
+        label: "Pembelian Tunai (Cash)",
+        badge: null,
+        permission: "procurement:receipt:read",
+      },
+    ],
+  },
+  {
+    id: "procurement-receiving",
+    label: "Penerimaan & Retur",
+    shortLabel: "Penerimaan",
+    icon: PackageCheck,
+    children: [
+      {
         id: "procurement-goods-receipts",
         label: "Penerimaan Barang (GRN)",
         badge: "GRN",
         permission: "procurement:receipt:read",
       },
       {
-        id: "procurement-direct-cash",
-        label: "Pembelian Tunai (Cash)",
-        badge: null,
-        permission: "procurement:receipt:write",
-      },
-      {
         id: "procurement-donations",
         label: "Penerimaan Donasi / Hibah",
         badge: null,
-        permission: "procurement:receipt:write",
+        permission: "procurement:receipt:read",
       },
       {
         id: "procurement-returns",

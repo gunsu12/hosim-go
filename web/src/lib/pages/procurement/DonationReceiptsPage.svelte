@@ -28,6 +28,7 @@
   import { confirmDialog } from '$lib/stores/confirm.svelte';
   import M3Button from '$lib/components/m3/M3Button.svelte';
   import M3Modal from '$lib/components/m3/M3Modal.svelte';
+  import M3DatePicker from '$lib/components/m3/M3DatePicker.svelte';
   import CoaLookupInput from '$lib/components/CoaLookupInput.svelte';
   import {
     createIdempotencyKey,
@@ -304,7 +305,7 @@
         <RefreshCw class="w-4 h-4 {isLoading ? 'animate-spin' : ''}" />
         <span>Refresh</span>
       </M3Button>
-      {#if auth.hasPermission('procurement:receipt:write')}
+      {#if auth.hasPermission('procurement:receipt:create')}
         <M3Button size="sm" onclick={openCreate}>
           <Plus class="w-4 h-4" />
           <span>Input Penerimaan Donasi</span>
@@ -436,7 +437,7 @@
       </div>
       <div>
         <label for="f-dn-date" class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">Tanggal Terima <span class="text-rose-600">*</span></label>
-        <input id="f-dn-date" type="date" bind:value={formReceivedDate} required class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738]" />
+        <M3DatePicker id="f-dn-date" bind:value={formReceivedDate} required placeholder="Pilih tanggal terima" />
       </div>
       <div>
         <label for="f-dn-store" class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">Gudang Penerima <span class="text-rose-600">*</span></label>
@@ -505,7 +506,7 @@
           </div>
           <div class="sm:col-span-2">
             <label for="dn-ed-{idx}" class="block font-semibold mb-1">Expired Date</label>
-            <input id="dn-ed-{idx}" type="date" bind:value={l.expired_date} class="w-full h-8 px-2 rounded-lg bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738]" />
+            <M3DatePicker id="dn-ed-{idx}" bind:value={l.expired_date} inputClass="h-8 rounded-lg px-2" placeholder="Pilih ED" />
           </div>
           <div class="sm:col-span-2">
             <label for="dn-sn-{idx}" class="block font-semibold mb-1">Serial Number (Aset)</label>
@@ -587,7 +588,7 @@
   {#snippet footer()}
     <M3Button variant="text" onclick={() => (detailOpen = false)}>Tutup</M3Button>
     {#if selectedGRN?.status === 'DRAFT'}
-      {#if auth.hasPermission('procurement:receipt:write')}
+      {#if auth.hasPermission('procurement:receipt:cancel')}
         <M3Button variant="outlined" onclick={handleCancelGRN} disabled={isProcessing}>
           <XCircle class="w-4 h-4" />
           <span>Batalkan</span>

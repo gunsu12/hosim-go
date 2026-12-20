@@ -53,11 +53,11 @@ func enrichAuditContext(c *gin.Context) context.Context {
 func (h *Handler) RegisterRoutes(router *gin.RouterGroup) {
 	g := router.Group("/procurement/purchase-orders")
 	{
-		g.GET("", middleware.RequirePermission("procurement:po:read"), h.List)
+		g.GET("", middleware.RequireAnyPermission("procurement:po:read", "procurement:receipt:create", "procurement:receipt:read"), h.List)
 		g.POST("", middleware.RequirePermission("procurement:po:create"), h.CreateDraft)
 		g.GET("/open-qty", middleware.RequireAnyPermission("procurement:po:read", "procurement:requisition:read", "inventory:read"), h.GetOpenPOQty)
 		g.POST("/from-pr-workbench", middleware.RequirePermission("procurement:po:create"), h.CreateFromPRWorkbench)
-		g.GET("/:id", middleware.RequirePermission("procurement:po:read"), h.GetByID)
+		g.GET("/:id", middleware.RequireAnyPermission("procurement:po:read", "procurement:receipt:create", "procurement:receipt:read"), h.GetByID)
 		g.PUT("/:id", middleware.RequirePermission("procurement:po:update"), h.UpdateDraft)
 		g.POST("/:id/submit", middleware.RequirePermission("procurement:po:submit"), h.Submit)
 		g.POST("/:id/approve", middleware.RequirePermission("procurement:po:approve"), h.Approve)
@@ -94,10 +94,26 @@ func (h *Handler) List(c *gin.Context) {
 			params.OrderCategory = &oc
 		}
 	}
-	if st := strings.TrimSpace(c.Query("status")); st != "" {
-		s := POStatus(strings.ToUpper(st))
-		if s.IsValid() {
-			params.Status = &s
+	if rawStatuses := c.QueryArray("status"); len(rawStatuses) > 0 {
+		seen := make(map[POStatus]struct{})
+		var valid []POStatus
+		for _, raw := range rawStatuses {
+			for _, part := range strings.Split(raw, ",") {
+				s := POStatus(strings.ToUpper(strings.TrimSpace(part)))
+				if !s.IsValid() {
+					continue
+				}
+				if _, exists := seen[s]; exists {
+					continue
+				}
+				seen[s] = struct{}{}
+				valid = append(valid, s)
+			}
+		}
+		if len(valid) == 1 {
+			params.Status = &valid[0]
+		} else if len(valid) > 1 {
+			params.Statuses = valid
 		}
 	}
 

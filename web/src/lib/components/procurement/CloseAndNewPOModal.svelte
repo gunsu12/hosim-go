@@ -2,6 +2,7 @@
   import { RefreshCw, AlertTriangle } from '@lucide/svelte';
   import M3Modal from '$lib/components/m3/M3Modal.svelte';
   import M3Button from '$lib/components/m3/M3Button.svelte';
+  import M3DatePicker from '$lib/components/m3/M3DatePicker.svelte';
   import { closeAndNewPurchaseOrder } from '$lib/api/procurement';
   import { PO_CLOSE_REASON_OPTIONS } from './poHelpers';
   import { localTodayISO } from './utils';
@@ -141,11 +142,10 @@
 
         <div>
           <label for="cn-order-date" class="label text-xs font-medium text-slate-600">Tanggal PO Baru</label>
-          <input
+          <M3DatePicker
             id="cn-order-date"
-            type="date"
             bind:value={orderDate}
-            class="input input-bordered input-sm w-full"
+            placeholder="Pilih tanggal PO baru"
           />
         </div>
       </div>

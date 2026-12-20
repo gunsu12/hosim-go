@@ -14,6 +14,7 @@ type ListParams struct {
 	SupplierID    string
 	OrderCategory *procurement.OrderCategory
 	Status        *POStatus
+	Statuses      []POStatus
 	Page          int
 	Limit         int
 }

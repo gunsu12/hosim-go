@@ -23,6 +23,7 @@
   import type { ItemSummaryRecord } from '$lib/types/master/item';
   import { simulatePriceSchemaTariff } from '$lib/api/finance/price_schema';
   import { getPricePlans } from '$lib/api/finance/price_plan';
+  import M3DatePicker from '$lib/components/m3/M3DatePicker.svelte';
 
   interface Props {
     priceSchemaId: string;
@@ -250,10 +251,11 @@
 
       <div class="flex items-center gap-1.5 text-on-surface-variant">
         <span>Tanggal:</span>
-        <input
-          type="date"
+        <M3DatePicker
           bind:value={serviceDate}
-          class="px-2 py-1 rounded-lg border border-outline-variant bg-surface text-xs font-mono"
+          placeholder="Pilih tanggal"
+          class="w-40"
+          inputClass="h-8 rounded-lg"
         />
       </div>
     </div>

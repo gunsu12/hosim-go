@@ -22,6 +22,7 @@
   } from "@lucide/svelte";
   import M3Button from "$lib/components/m3/M3Button.svelte";
   import M3ConfirmDialog from "$lib/components/m3/M3ConfirmDialog.svelte";
+  import M3DatePicker from "$lib/components/m3/M3DatePicker.svelte";
   import { auth } from "$lib/stores/auth.svelte";
   import {
     listJournals,
@@ -624,26 +625,26 @@
 
         <!-- Date Range Filter -->
         <div class="flex items-center gap-1.5 text-xs">
-          <input
-            type="date"
+          <M3DatePicker
             bind:value={startDate}
-            title="Tanggal Mulai"
+            placeholder="Tgl Mulai"
+            class="w-36"
+            inputClass="h-8 rounded-xl"
             onchange={() => {
               currentPage = 1;
               fetchJournals();
             }}
-            class="text-xs px-2.5 py-1.5 rounded-xl bg-surface border border-outline-variant focus:border-primary outline-none text-on-surface"
           />
           <span class="text-on-surface-variant font-mono">-</span>
-          <input
-            type="date"
+          <M3DatePicker
             bind:value={endDate}
-            title="Tanggal Akhir"
+            placeholder="Tgl Akhir"
+            class="w-36"
+            inputClass="h-8 rounded-xl"
             onchange={() => {
               currentPage = 1;
               fetchJournals();
             }}
-            class="text-xs px-2.5 py-1.5 rounded-xl bg-surface border border-outline-variant focus:border-primary outline-none text-on-surface"
           />
         </div>
 

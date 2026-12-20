@@ -179,3 +179,128 @@ func TestProductLineService_CreateSuccessAndDuplicate(t *testing.T) {
 		t.Errorf("expected code NEW-PL, got %s", res.Code)
 	}
 }
+
+type stubProductLineCOAValidator struct {
+	validateFn func(ctx context.Context, code string) error
+	calls      []string
+}
+
+func (s *stubProductLineCOAValidator) ValidatePostableCOA(ctx context.Context, code string) error {
+	s.calls = append(s.calls, code)
+	if s.validateFn != nil {
+		return s.validateFn(ctx, code)
+	}
+	return nil
+}
+
+func TestProductLineService_COAValidation(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+
+	t.Run("normalizes whitespace COA to nil and trims valid COA on create", func(t *testing.T) {
+		validator := &stubProductLineCOAValidator{}
+		mockRepo := &mockCategoryProductLineRepo{}
+		service := item.NewProductLineService(mockRepo, item.WithCOAValidator(validator))
+
+		res, err := service.Create(context.Background(), item.CreateProductLineRequest{
+			Code:                            "PL-NORM",
+			Name:                            "Normalisasi COA",
+			InventoryCOACode:                strPtr("  1141  "),
+			CogsCOACode:                     strPtr("   "),
+			PurchaseTaxCOACode:              strPtr(" 1141 "),
+			PurchaseDiscountCOACode:         strPtr(""),
+			AssetCOACode:                    strPtr("1211"),
+			AssetAccumulationCOACode:        strPtr("   "),
+			AssetDepreciationExpenseCOACode: strPtr(" 6211 "),
+		}, "tester")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.InventoryCOACode == nil || *res.InventoryCOACode != "1141" {
+			t.Fatalf("InventoryCOACode = %v, want 1141", res.InventoryCOACode)
+		}
+		if res.CogsCOACode != nil || res.PurchaseDiscountCOACode != nil || res.AssetAccumulationCOACode != nil {
+			t.Fatalf("expected whitespace/empty COA codes to normalize to nil, got %+v", res)
+		}
+		if res.AssetCOACode == nil || *res.AssetCOACode != "1211" {
+			t.Fatalf("AssetCOACode = %v, want 1211", res.AssetCOACode)
+		}
+		if len(validator.calls) != 3 {
+			t.Fatalf("validator calls = %v, want 3 unique codes", validator.calls)
+		}
+	})
+
+	t.Run("rejects COA longer than 50 chars", func(t *testing.T) {
+		tooLong := "123456789012345678901234567890123456789012345678901" // 51 chars
+		validator := &stubProductLineCOAValidator{}
+		mockRepo := &mockCategoryProductLineRepo{}
+		service := item.NewProductLineService(mockRepo, item.WithCOAValidator(validator))
+
+		_, err := service.Create(context.Background(), item.CreateProductLineRequest{
+			Code:             "PL-LONG",
+			Name:             "COA Terlalu Panjang",
+			InventoryCOACode: strPtr(tooLong),
+		}, "tester")
+		if !errors.Is(err, item.ErrInvalidProductLineCOA) {
+			t.Fatalf("expected ErrInvalidProductLineCOA, got %v", err)
+		}
+		if len(validator.calls) != 0 {
+			t.Fatalf("expected validator not to be called for overlong code, got %v", validator.calls)
+		}
+	})
+
+	t.Run("rejects invalid COA on create and update", func(t *testing.T) {
+		validator := &stubProductLineCOAValidator{
+			validateFn: func(_ context.Context, code string) error {
+				if code == "9999" {
+					return errors.New("akun COA tidak ditemukan")
+				}
+				if code == "1100" {
+					return errors.New("akun COA merupakan akun header (tidak postable)")
+				}
+				if code == "1199" {
+					return errors.New("akun COA berstatus non-aktif")
+				}
+				return nil
+			},
+		}
+		mockRepo := &mockCategoryProductLineRepo{
+			findProductLineByIDFn: func(_ context.Context, id string) (*item.ItemProductLine, error) {
+				return &item.ItemProductLine{ID: id, Code: "PL-1", Name: "Existing", IsActive: true}, nil
+			},
+		}
+		service := item.NewProductLineService(mockRepo, item.WithCOAValidator(validator))
+
+		for _, bad := range []string{"9999", "1100", "1199"} {
+			_, err := service.Create(context.Background(), item.CreateProductLineRequest{
+				Code:               "PL-BAD",
+				Name:               "Bad Create",
+				PurchaseTaxCOACode: strPtr(bad),
+			}, "tester")
+			if !errors.Is(err, item.ErrInvalidProductLineCOA) {
+				t.Fatalf("create with COA %s: expected ErrInvalidProductLineCOA, got %v", bad, err)
+			}
+
+			_, err = service.Update(context.Background(), "pl-1", item.UpdateProductLineRequest{
+				Code:         "PL-1",
+				Name:         "Bad Update",
+				AssetCOACode: strPtr(bad),
+			}, "tester")
+			if !errors.Is(err, item.ErrInvalidProductLineCOA) {
+				t.Fatalf("update with COA %s: expected ErrInvalidProductLineCOA, got %v", bad, err)
+			}
+		}
+
+		res, err := service.Update(context.Background(), "pl-1", item.UpdateProductLineRequest{
+			Code:               "PL-1",
+			Name:               "Good Update",
+			PurchaseTaxCOACode: strPtr("1151"),
+			AssetCOACode:       strPtr("1211"),
+		}, "tester")
+		if err != nil {
+			t.Fatalf("unexpected error on valid update: %v", err)
+		}
+		if res.PurchaseTaxCOACode == nil || *res.PurchaseTaxCOACode != "1151" {
+			t.Fatalf("PurchaseTaxCOACode = %v, want 1151", res.PurchaseTaxCOACode)
+		}
+	})
+}

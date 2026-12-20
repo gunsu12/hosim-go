@@ -25,6 +25,7 @@
   import { confirmDialog } from '$lib/stores/confirm.svelte';
   import M3Button from '$lib/components/m3/M3Button.svelte';
   import M3Modal from '$lib/components/m3/M3Modal.svelte';
+  import M3DatePicker from '$lib/components/m3/M3DatePicker.svelte';
   import { formatIDR, localTodayISO } from '$lib/components/procurement/utils';
   import type {
     SupplierRecord,
@@ -567,7 +568,7 @@
 
     <div>
       <label for="f-si-date" class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">Tanggal Penawaran Terakhir</label>
-      <input id="f-si-date" type="date" bind:value={formLastQuotedDate} class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738]" />
+      <M3DatePicker id="f-si-date" bind:value={formLastQuotedDate} placeholder="Pilih tanggal penawaran" />
     </div>
 
     <div class="flex flex-col justify-end gap-2 pb-1">

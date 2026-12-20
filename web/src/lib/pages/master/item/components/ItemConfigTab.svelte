@@ -52,7 +52,13 @@
   let plFormName = $state("");
   let plFormInventoryCoa = $state("");
   let plFormCogsCoa = $state("");
+  let plFormPurchaseTaxCoa = $state("");
+  let plFormPurchaseDiscountCoa = $state("");
+  let plFormAssetCoa = $state("");
+  let plFormAssetAccumulationCoa = $state("");
+  let plFormAssetDepreciationExpenseCoa = $state("");
   let plFormIsActive = $state(true);
+  let plModalError = $state("");
 
   // ==========================================
   // CATEGORY ACTIONS
@@ -147,7 +153,13 @@
     plFormName = "";
     plFormInventoryCoa = "";
     plFormCogsCoa = "";
+    plFormPurchaseTaxCoa = "";
+    plFormPurchaseDiscountCoa = "";
+    plFormAssetCoa = "";
+    plFormAssetAccumulationCoa = "";
+    plFormAssetDepreciationExpenseCoa = "";
     plFormIsActive = true;
+    plModalError = "";
     showProductLineModal = true;
   }
 
@@ -158,24 +170,41 @@
     plFormName = pl.name;
     plFormInventoryCoa = pl.inventory_coa_code || "";
     plFormCogsCoa = pl.cogs_coa_code || "";
+    plFormPurchaseTaxCoa = pl.purchase_tax_coa_code || "";
+    plFormPurchaseDiscountCoa = pl.purchase_discount_coa_code || "";
+    plFormAssetCoa = pl.asset_coa_code || "";
+    plFormAssetAccumulationCoa = pl.asset_accumulation_coa_code || "";
+    plFormAssetDepreciationExpenseCoa = pl.asset_depreciation_expense_coa_code || "";
     plFormIsActive = pl.is_active;
+    plModalError = "";
     showProductLineModal = true;
   }
 
   async function handleSaveProductLine() {
+    plModalError = "";
     if (!plFormCode.trim() || !plFormName.trim()) {
-      showToast("Kode dan nama lini produk wajib diisi", true);
+      plModalError = "Kode dan nama lini produk wajib diisi";
       return;
     }
 
     isActionLoading = true;
     try {
+      const coaPayload = {
+        inventory_coa_code: plFormInventoryCoa.trim() || undefined,
+        cogs_coa_code: plFormCogsCoa.trim() || undefined,
+        purchase_tax_coa_code: plFormPurchaseTaxCoa.trim() || undefined,
+        purchase_discount_coa_code: plFormPurchaseDiscountCoa.trim() || undefined,
+        asset_coa_code: plFormAssetCoa.trim() || undefined,
+        asset_accumulation_coa_code: plFormAssetAccumulationCoa.trim() || undefined,
+        asset_depreciation_expense_coa_code:
+          plFormAssetDepreciationExpenseCoa.trim() || undefined,
+      };
+
       if (plModalMode === "CREATE") {
         await createProductLine({
           code: plFormCode.trim(),
           name: plFormName.trim(),
-          inventory_coa_code: plFormInventoryCoa.trim() || undefined,
-          cogs_coa_code: plFormCogsCoa.trim() || undefined,
+          ...coaPayload,
           is_active: true,
         });
         showToast(`Lini produk ${plFormName} berhasil ditambahkan`);
@@ -183,8 +212,7 @@
         await updateProductLine(editingPlId, {
           code: plFormCode.trim(),
           name: plFormName.trim(),
-          inventory_coa_code: plFormInventoryCoa.trim() || undefined,
-          cogs_coa_code: plFormCogsCoa.trim() || undefined,
+          ...coaPayload,
           is_active: plFormIsActive,
         });
         showToast(`Lini produk ${plFormName} berhasil diperbarui`);
@@ -193,7 +221,7 @@
       showProductLineModal = false;
       onRefresh();
     } catch (err: any) {
-      showToast(err.message || "Gagal menyimpan lini produk", true);
+      plModalError = err?.message || "Gagal menyimpan lini produk";
     } finally {
       isActionLoading = false;
     }
@@ -345,16 +373,47 @@
               {/if}
             </div>
             <div
-              class="flex items-center gap-2 mt-1 text-[11px] text-[#747775] dark:text-[#c4c7c5] flex-wrap"
+              class="flex items-center gap-1.5 mt-1.5 text-[11px] text-[#747775] dark:text-[#c4c7c5] flex-wrap"
             >
               {#if pl.inventory_coa_code}
-                <span>
+                <span
+                  class="px-1.5 py-0.5 rounded bg-[#f0f4f9] dark:bg-[#2b2b2b] border border-[#e1e5ea] dark:border-[#444746]"
+                >
                   Persediaan: <strong class="font-mono text-[#1f1f1f] dark:text-[#e3e3e3]">{pl.inventory_coa_code}</strong>
                 </span>
               {/if}
               {#if pl.cogs_coa_code}
-                <span>
-                  • HPP: <strong class="font-mono text-[#1f1f1f] dark:text-[#e3e3e3]">{pl.cogs_coa_code}</strong>
+                <span
+                  class="px-1.5 py-0.5 rounded bg-[#f0f4f9] dark:bg-[#2b2b2b] border border-[#e1e5ea] dark:border-[#444746]"
+                >
+                  HPP: <strong class="font-mono text-[#1f1f1f] dark:text-[#e3e3e3]">{pl.cogs_coa_code}</strong>
+                </span>
+              {/if}
+              {#if pl.purchase_tax_coa_code}
+                <span
+                  class="px-1.5 py-0.5 rounded bg-[#f0f4f9] dark:bg-[#2b2b2b] border border-[#e1e5ea] dark:border-[#444746]"
+                >
+                  PPN Masukan: <strong class="font-mono text-[#1f1f1f] dark:text-[#e3e3e3]">{pl.purchase_tax_coa_code}</strong>
+                </span>
+              {:else}
+                <span
+                  class="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800"
+                >
+                  PPN Masukan: Belum diatur
+                </span>
+              {/if}
+              {#if pl.purchase_discount_coa_code}
+                <span
+                  class="px-1.5 py-0.5 rounded bg-[#f0f4f9] dark:bg-[#2b2b2b] border border-[#e1e5ea] dark:border-[#444746]"
+                >
+                  Diskon Beli: <strong class="font-mono text-[#1f1f1f] dark:text-[#e3e3e3]">{pl.purchase_discount_coa_code}</strong>
+                </span>
+              {/if}
+              {#if pl.asset_coa_code}
+                <span
+                  class="px-1.5 py-0.5 rounded bg-[#f0f4f9] dark:bg-[#2b2b2b] border border-[#e1e5ea] dark:border-[#444746]"
+                >
+                  Aset: <strong class="font-mono text-[#1f1f1f] dark:text-[#e3e3e3]">{pl.asset_coa_code}</strong>
                 </span>
               {/if}
             </div>
@@ -405,8 +464,14 @@
   bind:name={plFormName}
   bind:inventoryCoa={plFormInventoryCoa}
   bind:cogsCoa={plFormCogsCoa}
+  bind:purchaseTaxCoa={plFormPurchaseTaxCoa}
+  bind:purchaseDiscountCoa={plFormPurchaseDiscountCoa}
+  bind:assetCoa={plFormAssetCoa}
+  bind:assetAccumulationCoa={plFormAssetAccumulationCoa}
+  bind:assetDepreciationExpenseCoa={plFormAssetDepreciationExpenseCoa}
   bind:isActive={plFormIsActive}
   isLoading={isActionLoading}
+  errorMsg={plModalError}
   onClose={() => (showProductLineModal = false)}
   onSubmit={handleSaveProductLine}
 />

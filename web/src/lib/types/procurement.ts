@@ -526,6 +526,7 @@ export interface POListParams {
   supplier_id?: string;
   order_category?: OrderCategory;
   status?: POStatus;
+  statuses?: POStatus[];
   page?: number;
   limit?: number;
 }

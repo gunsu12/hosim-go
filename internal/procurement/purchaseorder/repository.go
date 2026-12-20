@@ -176,7 +176,9 @@ func (r *gormRepository) List(ctx context.Context, params ListParams) ([]Purchas
 	if params.OrderCategory != nil && params.OrderCategory.IsValid() {
 		q = q.Where("order_category = ?", *params.OrderCategory)
 	}
-	if params.Status != nil && params.Status.IsValid() {
+	if len(params.Statuses) > 0 {
+		q = q.Where("status IN ?", params.Statuses)
+	} else if params.Status != nil && params.Status.IsValid() {
 		q = q.Where("status = ?", *params.Status)
 	}
 

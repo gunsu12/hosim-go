@@ -9,6 +9,11 @@
     Pencil,
     AlertTriangle,
     Loader2,
+    FileText,
+    Truck,
+    Wallet,
+    SlidersHorizontal,
+    ChevronDown,
   } from "@lucide/svelte";
   import {
     getPurchaseOrderById,
@@ -23,6 +28,7 @@
   import { getDepartments } from "$lib/api/organization";
   import M3Button from "$lib/components/m3/M3Button.svelte";
   import M3Modal from "$lib/components/m3/M3Modal.svelte";
+  import M3DatePicker from "$lib/components/m3/M3DatePicker.svelte";
   import PRLookupModal from "./PRLookupModal.svelte";
   import SupplierLookupModal from "./SupplierLookupModal.svelte";
   import StorageLookupModal from "./StorageLookupModal.svelte";
@@ -130,6 +136,13 @@
   let supplierLookupOpen = $state(false);
   let storageLookupOpen = $state(false);
   let quickPicksOpen = $state(false);
+  let showExtraSection = $state(false);
+
+  const hasExtraInfo = $derived(
+    Boolean(
+      formCostCenterId || formRefNumber.trim() || formSecondaryRefNumber.trim(),
+    ),
+  );
 
   const supplierMap = $derived(new Map(suppliers.map((s) => [s.id, s])));
   const storageMap = $derived(new Map(storages.map((s) => [s.id, s])));
@@ -425,6 +438,7 @@
     supplierLookupOpen = false;
     storageLookupOpen = false;
     quickPicksOpen = false;
+    showExtraSection = false;
   }
 
   $effect(() => {
@@ -479,6 +493,11 @@
         formDeliveryTerm = full.delivery_term || "BUYER_WAREHOUSE";
         formRefNumber = full.reference_number || "";
         formSecondaryRefNumber = full.secondary_reference_number || "";
+        showExtraSection = Boolean(
+          formCostCenterId ||
+            formRefNumber.trim() ||
+            formSecondaryRefNumber.trim(),
+        );
         formTermDays = full.payment_term_days;
         formPaymentTermsNote = full.payment_terms_note || "";
         formUseInstallment = Boolean(full.use_installment_terms);
@@ -759,254 +778,445 @@
         <span>Memuat draf Purchase Order...</span>
       </div>
     {:else}
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-        <!-- 1. Kode PO -->
-        <div>
-          <label
-            for="po-code"
-            class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
+      <!-- SECTION 1: IDENTITAS & PEMASOK -->
+      <div
+        class="p-4 rounded-2xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] space-y-3.5"
+      >
+        <div
+          class="flex items-center gap-2 pb-2 border-b border-[#e1e5ea] dark:border-[#353738]"
+        >
+          <FileText class="w-4 h-4 text-[#0b57d0] dark:text-[#a8c7fa]" />
+          <span
+            class="font-bold text-[#1f1f1f] dark:text-[#e3e3e3] uppercase tracking-wider text-[11px]"
           >
-            Kode PO
-          </label>
-          <div
-            id="po-code"
-            class="h-9 px-3 rounded-xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] flex items-center justify-between gap-2"
-          >
-            <span
-              class="font-mono font-semibold truncate {editingPONumber
-                ? 'text-[#0b57d0] dark:text-[#a8c7fa]'
-                : 'text-[#747775]'}"
-            >
-              {editingPONumber || "Otomatis saat disimpan"}
-            </span>
-            <span
-              class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200/80 text-slate-700 dark:bg-[#353738] dark:text-[#c4c7c5] shrink-0"
-            >
-              {editingPOId ? "DRAF" : "DRAF BARU"}
-            </span>
-          </div>
+            1. Identitas &amp; Pemasok
+          </span>
         </div>
 
-        <!-- 2. Kode PR (Lookup Modal) -->
-        <div>
-          <label
-            for="po-pr-lookup"
-            class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
-          >
-            Kode PR (Referensi)
-          </label>
-          <div class="flex items-center gap-1.5">
-            <button
-              id="po-pr-lookup"
-              type="button"
-              onclick={() => (prLookupOpen = true)}
-              disabled={isImportingPR}
-              class="flex-1 min-w-0 h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] hover:border-[#0b57d0] text-left flex items-center justify-between gap-2 cursor-pointer transition-colors disabled:opacity-60"
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          <!-- Kode PO -->
+          <div>
+            <label
+              for="po-code"
+              class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
+            >
+              Kode PO
+            </label>
+            <div
+              id="po-code"
+              class="h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] flex items-center justify-between gap-2"
             >
               <span
-                class="truncate font-mono {formPRNumbers.length > 0 ||
-                prLinkedItemCount > 0
-                  ? 'font-semibold text-[#0b57d0] dark:text-[#a8c7fa]'
+                class="font-mono font-semibold truncate {editingPONumber
+                  ? 'text-[#0b57d0] dark:text-[#a8c7fa]'
                   : 'text-[#747775]'}"
               >
-                {#if isImportingPR}
-                  Memuat item PR...
-                {:else if formPRNumbers.length > 0}
-                  {formPRNumbers.join(", ")}
-                {:else if prLinkedItemCount > 0}
-                  {prLinkedItemCount} baris dari PR
-                {:else}
-                  Opsional — cari PR disetujui...
-                {/if}
+                {editingPONumber || "Otomatis saat disimpan"}
               </span>
-              <Search class="w-3.5 h-3.5 text-[#747775] shrink-0" />
-            </button>
-            {#if formPRNumbers.length > 0 || prLinkedItemCount > 0}
-              <button
-                type="button"
-                onclick={clearPRReferences}
-                title="Hapus referensi PR"
-                aria-label="Hapus referensi PR"
-                class="h-9 w-9 shrink-0 rounded-xl border border-[#e1e5ea] dark:border-[#353738] hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[#747775] hover:text-rose-600 inline-flex items-center justify-center cursor-pointer"
+              <span
+                class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200/80 text-slate-700 dark:bg-[#353738] dark:text-[#c4c7c5] shrink-0"
               >
-                <X class="w-3.5 h-3.5" />
-              </button>
-            {/if}
+                {editingPOId ? "DRAF" : "DRAF BARU"}
+              </span>
+            </div>
           </div>
-        </div>
 
-        <!-- 3. Pemasok / PBF (Lookup Modal) -->
-        <div>
-          <label
-            for="po-sup-lookup"
-            class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
-          >
-            Pemasok / PBF <span class="text-rose-600">*</span>
-          </label>
-          <button
-            id="po-sup-lookup"
-            type="button"
-            onclick={() => (supplierLookupOpen = true)}
-            class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] hover:border-[#0b57d0] text-left flex items-center justify-between gap-2 cursor-pointer transition-colors"
-          >
-            <span
-              class="truncate {selectedSupplier
-                ? 'font-semibold text-[#1f1f1f] dark:text-[#e3e3e3]'
-                : 'text-[#747775]'}"
+          <!-- Kode PR (Lookup Modal) -->
+          <div>
+            <label
+              for="po-pr-lookup"
+              class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
             >
-              {#if selectedSupplier}
-                <span class="font-mono text-[#0b57d0] dark:text-[#a8c7fa]">
-                  {selectedSupplier.code}
+              Kode PR (Referensi)
+            </label>
+            <div class="flex items-center gap-1.5">
+              <button
+                id="po-pr-lookup"
+                type="button"
+                onclick={() => (prLookupOpen = true)}
+                disabled={isImportingPR}
+                class="flex-1 min-w-0 h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] hover:border-[#0b57d0] text-left flex items-center justify-between gap-2 cursor-pointer transition-colors disabled:opacity-60"
+              >
+                <span
+                  class="truncate font-mono {formPRNumbers.length > 0 ||
+                  prLinkedItemCount > 0
+                    ? 'font-semibold text-[#0b57d0] dark:text-[#a8c7fa]'
+                    : 'text-[#747775]'}"
+                >
+                  {#if isImportingPR}
+                    Memuat item PR...
+                  {:else if formPRNumbers.length > 0}
+                    {formPRNumbers.join(", ")}
+                  {:else if prLinkedItemCount > 0}
+                    {prLinkedItemCount} baris dari PR
+                  {:else}
+                    Opsional — cari PR disetujui...
+                  {/if}
                 </span>
-                — {selectedSupplier.name}
-              {:else if formSupplierId}
-                {formSupplierId}
-              {:else}
-                Wajib pilih pemasok / PBF...
+                <Search class="w-3.5 h-3.5 text-[#747775] shrink-0" />
+              </button>
+              {#if formPRNumbers.length > 0 || prLinkedItemCount > 0}
+                <button
+                  type="button"
+                  onclick={clearPRReferences}
+                  title="Hapus referensi PR"
+                  aria-label="Hapus referensi PR"
+                  class="h-9 w-9 shrink-0 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[#747775] hover:text-rose-600 inline-flex items-center justify-center cursor-pointer"
+                >
+                  <X class="w-3.5 h-3.5" />
+                </button>
               {/if}
-            </span>
-            <Search class="w-3.5 h-3.5 text-[#747775] shrink-0" />
-          </button>
-          {#if selectedSupplier}
-            <p class="text-[11px] text-[#747775] mt-1 truncate">
-              Tipe: {selectedSupplier.supplier_type}{selectedSupplier.pbf_license_number
-                ? ` • Izin: ${selectedSupplier.pbf_license_number}`
-                : ""}
-            </p>
-          {/if}
-        </div>
+            </div>
+          </div>
 
-        <!-- 4. Gudang / Lokasi (Lookup Modal) -->
-        <div>
-          <label
-            for="po-store-lookup"
-            class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
-          >
-            Gudang / Lokasi
-          </label>
-          <div class="flex items-center gap-1.5">
+          <!-- Pemasok / PBF (Lookup Modal) -->
+          <div>
+            <label
+              for="po-sup-lookup"
+              class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
+            >
+              Pemasok / PBF <span class="text-rose-600">*</span>
+            </label>
             <button
-              id="po-store-lookup"
+              id="po-sup-lookup"
               type="button"
-              onclick={() => (storageLookupOpen = true)}
-              class="flex-1 min-w-0 h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] hover:border-[#0b57d0] text-left flex items-center justify-between gap-2 cursor-pointer transition-colors"
+              onclick={() => (supplierLookupOpen = true)}
+              class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] hover:border-[#0b57d0] text-left flex items-center justify-between gap-2 cursor-pointer transition-colors"
             >
               <span
-                class="truncate {selectedStorage
+                class="truncate {selectedSupplier
                   ? 'font-semibold text-[#1f1f1f] dark:text-[#e3e3e3]'
                   : 'text-[#747775]'}"
               >
-                {#if selectedStorage}
-                  {selectedStorage.name}
-                {:else if formStorageId}
-                  {storageMap.get(formStorageId)?.name || formStorageId}
+                {#if selectedSupplier}
+                  <span class="font-mono text-[#0b57d0] dark:text-[#a8c7fa]">
+                    {selectedSupplier.code}
+                  </span>
+                  — {selectedSupplier.name}
+                {:else if formSupplierId}
+                  {formSupplierId}
                 {:else}
-                  Opsional (khusus aset)...
+                  Wajib pilih pemasok / PBF...
                 {/if}
               </span>
               <Search class="w-3.5 h-3.5 text-[#747775] shrink-0" />
             </button>
-            {#if formStorageId}
-              <button
-                type="button"
-                onclick={clearStorageSelection}
-                title="Kosongkan gudang tujuan"
-                aria-label="Kosongkan gudang tujuan"
-                class="h-9 w-9 shrink-0 rounded-xl border border-[#e1e5ea] dark:border-[#353738] hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[#747775] hover:text-rose-600 inline-flex items-center justify-center cursor-pointer"
-              >
-                <X class="w-3.5 h-3.5" />
-              </button>
+            {#if selectedSupplier}
+              <p class="text-[11px] text-[#747775] mt-1 truncate">
+                Tipe: {selectedSupplier.supplier_type}{selectedSupplier.pbf_license_number
+                  ? ` • Izin: ${selectedSupplier.pbf_license_number}`
+                  : ""}
+              </p>
             {/if}
           </div>
-          {#if selectedStorage}
-            <p class="text-[11px] text-[#747775] mt-1 truncate">
-              Tipe: {selectedStorage.storage_type}{selectedStorage.location
-                ? ` • ${selectedStorage.location}`
-                : ""}
+
+          <!-- Kategori Surat Pesanan -->
+          <div>
+            <label
+              for="po-cat"
+              class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
+            >
+              Kategori Surat Pesanan <span class="text-rose-600">*</span>
+            </label>
+            <select
+              id="po-cat"
+              bind:value={formCategory}
+              class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]"
+            >
+              <option value="REGULAR">REGULAR (Obat/BMHP)</option>
+              <option value="NARCOTIC">NARCOTIC (SP Narkotika)</option>
+              <option value="PSYCHOTROPIC">PSYCHOTROPIC (SP Psikotropika)</option>
+              <option value="PRECURSOR">PRECURSOR (SP Prekursor)</option>
+              <option value="OOT">OOT</option>
+              <option value="ASSET">ASSET (Alkes/Modal)</option>
+              <option value="NON_MEDICAL">NON_MEDICAL</option>
+            </select>
+          </div>
+
+          <!-- Jenis Pembelian + CITO -->
+          <div>
+            <label
+              for="po-purchase-type"
+              class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
+            >
+              Jenis Pembelian
+            </label>
+            <div class="flex items-center gap-2">
+              <select
+                id="po-purchase-type"
+                bind:value={formPurchaseType}
+                class="flex-1 h-9 px-2.5 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]"
+              >
+                {#each Object.entries(PURCHASE_TYPE_LABEL) as [k, label]}
+                  <option value={k}>{label}</option>
+                {/each}
+              </select>
+              <label
+                class="h-9 px-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <input type="checkbox" bind:checked={formIsCito} />
+                <span class="font-bold text-rose-700 dark:text-rose-300">
+                  CITO
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <!-- Product Line -->
+          <div>
+            <label
+              for="po-product-line"
+              class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
+            >
+              Product Line
+            </label>
+            <select
+              id="po-product-line"
+              bind:value={formProductLineId}
+              onchange={onProductLineChange}
+              class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]"
+            >
+              <option value="">-- Semua Lini Produk --</option>
+              {#each productLines as pl (pl.id)}
+                <option value={pl.id}>{pl.code} — {pl.name}</option>
+              {/each}
+            </select>
+          </div>
+        </div>
+
+        {#if needsPharmacist}
+          <div
+            class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 grid grid-cols-1 sm:grid-cols-2 gap-3"
+          >
+            <div>
+              <label for="po-apt" class="block font-semibold mb-1">
+                Nama Apoteker Penanggung Jawab (Wajib saat Submit)
+              </label>
+              <input
+                id="po-apt"
+                type="text"
+                bind:value={formPharmacistName}
+                placeholder="apt. Nama Apoteker, S.Farm"
+                class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-amber-300 dark:border-amber-700"
+              />
+            </div>
+            <div>
+              <label for="po-sipa" class="block font-semibold mb-1">
+                Nomor SIPA Apoteker
+              </label>
+              <input
+                id="po-sipa"
+                type="text"
+                bind:value={formPharmacistSIPA}
+                placeholder="503/SIPA/2026/..."
+                class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-amber-300 dark:border-amber-700"
+              />
+            </div>
+          </div>
+        {/if}
+      </div>
+
+      <!-- SECTION 2: JADWAL & PENGIRIMAN -->
+      <div
+        class="p-4 rounded-2xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] space-y-3.5"
+      >
+        <div
+          class="flex items-center gap-2 pb-2 border-b border-[#e1e5ea] dark:border-[#353738]"
+        >
+          <Truck class="w-4 h-4 text-[#0b57d0] dark:text-[#a8c7fa]" />
+          <span
+            class="font-bold text-[#1f1f1f] dark:text-[#e3e3e3] uppercase tracking-wider text-[11px]"
+          >
+            2. Jadwal &amp; Pengiriman
+          </span>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <!-- Tanggal Order -->
+          <div>
+            <label
+              for="po-date"
+              class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
+            >
+              Tanggal Order <span class="text-rose-600">*</span>
+            </label>
+            <M3DatePicker
+              id="po-date"
+              bind:value={formOrderDate}
+              required
+              placeholder="Pilih tanggal order"
+            />
+          </div>
+
+          <!-- Estimasi Tgl Kirim -->
+          <div>
+            <label
+              for="po-exp-date"
+              class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
+            >
+              Estimasi Tgl Kirim (Opsional)
+            </label>
+            <M3DatePicker
+              id="po-exp-date"
+              bind:value={formExpDate}
+              placeholder="Pilih estimasi tgl kirim"
+            />
+          </div>
+
+          <!-- Tgl Expired PO -->
+          <div>
+            <label
+              for="po-expired-date"
+              class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
+            >
+              Tgl Expired PO
+            </label>
+            <M3DatePicker
+              id="po-expired-date"
+              bind:value={formExpiredDate}
+              placeholder="Pilih tgl expired PO"
+            />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <!-- Gudang / Lokasi (Lookup Modal) -->
+          <div>
+            <label
+              for="po-store-lookup"
+              class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
+            >
+              Gudang / Lokasi Tujuan
+            </label>
+            <div class="flex items-center gap-1.5">
+              <button
+                id="po-store-lookup"
+                type="button"
+                onclick={() => (storageLookupOpen = true)}
+                class="flex-1 min-w-0 h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] hover:border-[#0b57d0] text-left flex items-center justify-between gap-2 cursor-pointer transition-colors"
+              >
+                <span
+                  class="truncate {selectedStorage
+                    ? 'font-semibold text-[#1f1f1f] dark:text-[#e3e3e3]'
+                    : 'text-[#747775]'}"
+                >
+                  {#if selectedStorage}
+                    {selectedStorage.name}
+                  {:else if formStorageId}
+                    {storageMap.get(formStorageId)?.name || formStorageId}
+                  {:else}
+                    Opsional (khusus aset)...
+                  {/if}
+                </span>
+                <Search class="w-3.5 h-3.5 text-[#747775] shrink-0" />
+              </button>
+              {#if formStorageId}
+                <button
+                  type="button"
+                  onclick={clearStorageSelection}
+                  title="Kosongkan gudang tujuan"
+                  aria-label="Kosongkan gudang tujuan"
+                  class="h-9 w-9 shrink-0 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[#747775] hover:text-rose-600 inline-flex items-center justify-center cursor-pointer"
+                >
+                  <X class="w-3.5 h-3.5" />
+                </button>
+              {/if}
+            </div>
+            {#if selectedStorage}
+              <p class="text-[11px] text-[#747775] mt-1 truncate">
+                Tipe: {selectedStorage.storage_type}{selectedStorage.location
+                  ? ` • ${selectedStorage.location}`
+                  : ""}
+              </p>
+            {/if}
+          </div>
+
+          <!-- Tipe Franco / Penyerahan -->
+          <div>
+            <label
+              for="po-delivery-term"
+              class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
+            >
+              Tipe Franco / Penyerahan
+            </label>
+            <select
+              id="po-delivery-term"
+              bind:value={formDeliveryTerm}
+              class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]"
+            >
+              {#each Object.entries(DELIVERY_TERM_LABEL) as [k, label]}
+                <option value={k}>{label}</option>
+              {/each}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- SECTION 3: PEMBAYARAN, PAJAK & BIAYA TAMBAHAN -->
+      <div
+        class="p-4 rounded-2xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] space-y-3.5"
+      >
+        <div
+          class="flex items-center gap-2 pb-2 border-b border-[#e1e5ea] dark:border-[#353738]"
+        >
+          <Wallet class="w-4 h-4 text-[#0b57d0] dark:text-[#a8c7fa]" />
+          <span
+            class="font-bold text-[#1f1f1f] dark:text-[#e3e3e3] uppercase tracking-wider text-[11px]"
+          >
+            3. Pembayaran, Pajak &amp; Biaya Tambahan
+          </span>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+          <!-- Termin (Hari) -->
+          <div class="sm:col-span-3">
+            <label
+              for="po-term"
+              class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
+            >
+              Termin (Hari)
+            </label>
+            <input
+              id="po-term"
+              type="number"
+              min="0"
+              bind:value={formTermDays}
+              class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3] font-mono"
+            />
+            <p class="text-[11px] text-[#747775] mt-1">
+              0 = Tunai / COD; otomatis dari PBF.
             </p>
-          {/if}
+          </div>
+
+          <!-- Syarat Pembayaran -->
+          <div class="sm:col-span-9">
+            <label
+              for="po-payment-note"
+              class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
+            >
+              Syarat Pembayaran
+            </label>
+            <input
+              id="po-payment-note"
+              type="text"
+              bind:value={formPaymentTermsNote}
+              placeholder="Misal: Transfer Giro 30 hari setelah faktur diterima..."
+              class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]"
+            />
+          </div>
         </div>
 
-        <!-- 5. Tanggal Order -->
-        <div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label
-            for="po-date"
-            class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
+            class="h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] inline-flex items-center gap-2 cursor-pointer"
           >
-            Tanggal Order <span class="text-rose-600">*</span>
+            <input type="checkbox" bind:checked={formUseInstallment} />
+            <span class="font-medium text-[#1f1f1f] dark:text-[#e3e3e3]">
+              Gunakan Termin Pembayaran
+            </span>
           </label>
-          <input
-            id="po-date"
-            type="date"
-            bind:value={formOrderDate}
-            required
-            class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]"
-          />
-        </div>
-
-        <!-- 6. Termin (Hari) -->
-        <div>
           <label
-            for="po-term"
-            class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
-          >
-            Termin (Hari)
-          </label>
-          <input
-            id="po-term"
-            type="number"
-            min="0"
-            bind:value={formTermDays}
-            class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3] font-mono"
-          />
-          <p class="text-[11px] text-[#747775] mt-1">
-            0 hari = Tunai / COD; otomatis mengikuti master PBF.
-          </p>
-        </div>
-
-        <!-- 7. Kategori Surat Pesanan -->
-        <div>
-          <label
-            for="po-cat"
-            class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
-          >
-            Kategori Surat Pesanan <span class="text-rose-600">*</span>
-          </label>
-          <select
-            id="po-cat"
-            bind:value={formCategory}
-            class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]"
-          >
-            <option value="REGULAR">REGULAR (Obat/BMHP)</option>
-            <option value="NARCOTIC">NARCOTIC (SP Narkotika)</option>
-            <option value="PSYCHOTROPIC">PSYCHOTROPIC (SP Psikotropika)</option>
-            <option value="PRECURSOR">PRECURSOR (SP Prekursor)</option>
-            <option value="OOT">OOT</option>
-            <option value="ASSET">ASSET (Alkes/Modal)</option>
-            <option value="NON_MEDICAL">NON_MEDICAL</option>
-          </select>
-        </div>
-
-        <!-- 8. Estimasi Tgl Kirim -->
-        <div>
-          <label
-            for="po-exp-date"
-            class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
-          >
-            Estimasi Tgl Kirim (Opsional)
-          </label>
-          <input
-            id="po-exp-date"
-            type="date"
-            bind:value={formExpDate}
-            class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]"
-          />
-        </div>
-
-        <!-- 9. Kapitalisasi PPN -->
-        <div class="flex flex-col justify-end">
-          <label
-            class="h-9 px-3 rounded-xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] inline-flex items-center gap-2 cursor-pointer"
+            class="h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] inline-flex items-center gap-2 cursor-pointer"
           >
             <input type="checkbox" bind:checked={formTaxCapitalized} />
             <span class="font-medium text-[#1f1f1f] dark:text-[#e3e3e3]">
@@ -1015,257 +1225,166 @@
           </label>
         </div>
 
-        <!-- 10. Expired PO, Purchase Type, CITO, Franco, Product Line, Cost Center, Referensi -->
-        <div>
-          <label
-            for="po-expired-date"
-            class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
-          >
-            Tgl Expired PO
-          </label>
-          <input
-            id="po-expired-date"
-            type="date"
-            bind:value={formExpiredDate}
-            class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]"
-          />
-        </div>
-
-        <div>
-          <label
-            for="po-purchase-type"
-            class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
-          >
-            Jenis Pembelian
-          </label>
-          <div class="flex items-center gap-2">
-            <select
-              id="po-purchase-type"
-              bind:value={formPurchaseType}
-              class="flex-1 h-9 px-2.5 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]"
-            >
-              {#each Object.entries(PURCHASE_TYPE_LABEL) as [k, label]}
-                <option value={k}>{label}</option>
-              {/each}
-            </select>
-            <label
-              class="h-9 px-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-            >
-              <input type="checkbox" bind:checked={formIsCito} />
-              <span class="font-bold text-rose-700 dark:text-rose-300">
-                CITO
-              </span>
-            </label>
-          </div>
-        </div>
-
-        <div>
-          <label
-            for="po-delivery-term"
-            class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
-          >
-            Tipe Franco / Penyerahan
-          </label>
-          <select
-            id="po-delivery-term"
-            bind:value={formDeliveryTerm}
-            class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]"
-          >
-            {#each Object.entries(DELIVERY_TERM_LABEL) as [k, label]}
-              <option value={k}>{label}</option>
-            {/each}
-          </select>
-        </div>
-
-        <div>
-          <label
-            for="po-product-line"
-            class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
-          >
-            Product Line
-          </label>
-          <select
-            id="po-product-line"
-            bind:value={formProductLineId}
-            onchange={onProductLineChange}
-            class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]"
-          >
-            <option value="">-- Semua Lini Produk --</option>
-            {#each productLines as pl (pl.id)}
-              <option value={pl.id}>{pl.code} — {pl.name}</option>
-            {/each}
-          </select>
-        </div>
-
-        <div>
-          <label
-            for="po-cost-center"
-            class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
-          >
-            Revenue / Cost Center
-          </label>
-          <select
-            id="po-cost-center"
-            bind:value={formCostCenterId}
-            class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]"
-          >
-            <option value="">-- Opsional --</option>
-            {#each departments as dept (dept.id)}
-              <option value={dept.id}>{dept.code} — {dept.name}</option>
-            {/each}
-          </select>
-        </div>
-
-        <div>
-          <label
-            for="po-ref-no"
-            class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
-          >
-            No. Referensi &amp; Lainnya
-          </label>
-          <div class="grid grid-cols-2 gap-1.5">
-            <input
-              id="po-ref-no"
-              type="text"
-              bind:value={formRefNumber}
-              placeholder="No. Ref 1"
-              class="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738]"
-            />
-            <input
-              id="po-ref-no-2"
-              type="text"
-              bind:value={formSecondaryRefNumber}
-              placeholder="No. Ref 2"
-              aria-label="No Referensi Lainnya"
-              class="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738]"
-            />
-          </div>
-        </div>
-
-        <div class="sm:col-span-2 lg:col-span-3">
-          <div class="flex flex-wrap items-center gap-3">
-            <div class="flex-1 min-w-[200px]">
-              <label
-                for="po-payment-note"
-                class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
-              >
-                Syarat Pembayaran
-              </label>
-              <input
-                id="po-payment-note"
-                type="text"
-                bind:value={formPaymentTermsNote}
-                placeholder="Misal: Transfer Giro 30 hari setelah faktur diterima..."
-                class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738]"
-              />
-            </div>
-            <label
-              class="h-9 px-3 mt-5 rounded-xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] inline-flex items-center gap-2 cursor-pointer"
-            >
-              <input type="checkbox" bind:checked={formUseInstallment} />
-              <span class="font-medium">Gunakan Termin Pembayaran</span>
-            </label>
-          </div>
-        </div>
-      </div>
-
-      <!-- Tambah Biaya Non-Item (Ongkir, Asuransi, Materai) -->
-      <div
-        class="p-3 rounded-xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] space-y-2"
-      >
-        <div class="flex items-center justify-between">
-          <span class="font-semibold text-[#1f1f1f] dark:text-[#e3e3e3]">
-            Biaya Tambahan Non-Item ({formAdditionalCosts.length})
-          </span>
-          <button
-            type="button"
-            class="btn btn-xs btn-outline"
-            onclick={() =>
-              (formAdditionalCosts = [
-                ...formAdditionalCosts,
-                {
-                  cost_type: "ONGKIR",
-                  description: "Ongkos Kirim",
-                  amount: "0",
-                  coa_code: "",
-                },
-              ])}
-          >
-            + Tambah Biaya
-          </button>
-        </div>
-        {#each formAdditionalCosts as ac, acIdx (acIdx)}
-          <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
-            <select
-              bind:value={ac.cost_type}
-              aria-label="Jenis biaya #{acIdx + 1}"
-              class="sm:col-span-3 h-8 px-2 rounded-lg bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738]"
-            >
-              <option value="ONGKIR">Ongkos Kirim</option>
-              <option value="ASURANSI">Asuransi</option>
-              <option value="MATERAI">Materai / Admin</option>
-              <option value="LAINNYA">Biaya Lainnya</option>
-            </select>
-            <input
-              type="text"
-              bind:value={ac.description}
-              placeholder="Deskripsi biaya"
-              aria-label="Deskripsi biaya #{acIdx + 1}"
-              class="sm:col-span-5 h-8 px-2.5 rounded-lg bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738]"
-            />
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              bind:value={ac.amount}
-              placeholder="Nominal"
-              aria-label="Nominal biaya #{acIdx + 1}"
-              class="sm:col-span-3 h-8 px-2.5 rounded-lg bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] font-mono text-right"
-            />
+        <!-- Tambah Biaya Non-Item (Ongkir, Asuransi, Materai) -->
+        <div
+          class="pt-3 border-t border-[#e1e5ea] dark:border-[#353738] space-y-2"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold text-[#1f1f1f] dark:text-[#e3e3e3]">
+              Biaya Tambahan Non-Item ({formAdditionalCosts.length})
+            </span>
             <button
               type="button"
-              class="sm:col-span-1 text-rose-600 hover:underline text-center"
+              class="h-7 px-2.5 rounded-lg border border-[#e1e5ea] dark:border-[#353738] bg-white dark:bg-[#1e1f20] hover:bg-[#e9eef6] dark:hover:bg-[#353738] text-[11px] font-semibold text-[#0b57d0] dark:text-[#a8c7fa] inline-flex items-center gap-1 cursor-pointer transition-colors"
               onclick={() =>
-                (formAdditionalCosts = formAdditionalCosts.filter(
-                  (_, i) => i !== acIdx,
-                ))}
+                (formAdditionalCosts = [
+                  ...formAdditionalCosts,
+                  {
+                    cost_type: "ONGKIR",
+                    description: "Ongkos Kirim",
+                    amount: "0",
+                    coa_code: "",
+                  },
+                ])}
             >
-              Hapus
+              <Plus class="w-3 h-3" />
+              <span>Tambah Biaya</span>
             </button>
           </div>
-        {/each}
+          {#if formAdditionalCosts.length === 0}
+            <p class="text-[11px] text-[#747775]">
+              Belum ada biaya tambahan (Ongkos Kirim, Asuransi, Materai).
+            </p>
+          {:else}
+            {#each formAdditionalCosts as ac, acIdx (acIdx)}
+              <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                <select
+                  bind:value={ac.cost_type}
+                  aria-label="Jenis biaya #{acIdx + 1}"
+                  class="sm:col-span-3 h-8 px-2 rounded-lg bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738]"
+                >
+                  <option value="ONGKIR">Ongkos Kirim</option>
+                  <option value="ASURANSI">Asuransi</option>
+                  <option value="MATERAI">Materai / Admin</option>
+                  <option value="LAINNYA">Biaya Lainnya</option>
+                </select>
+                <input
+                  type="text"
+                  bind:value={ac.description}
+                  placeholder="Deskripsi biaya"
+                  aria-label="Deskripsi biaya #{acIdx + 1}"
+                  class="sm:col-span-5 h-8 px-2.5 rounded-lg bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738]"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  bind:value={ac.amount}
+                  placeholder="Nominal"
+                  aria-label="Nominal biaya #{acIdx + 1}"
+                  class="sm:col-span-3 h-8 px-2.5 rounded-lg bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] font-mono text-right"
+                />
+                <button
+                  type="button"
+                  class="sm:col-span-1 h-8 px-2 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 font-semibold text-[11px] text-center cursor-pointer"
+                  onclick={() =>
+                    (formAdditionalCosts = formAdditionalCosts.filter(
+                      (_, i) => i !== acIdx,
+                    ))}
+                >
+                  Hapus
+                </button>
+              </div>
+            {/each}
+          {/if}
+        </div>
       </div>
 
-      {#if needsPharmacist}
-        <div
-          class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 grid grid-cols-1 sm:grid-cols-2 gap-3"
+      <!-- SECTION 4: KLASIFIKASI & REFERENSI TAMBAHAN (OPSIONAL, COLLAPSIBLE) -->
+      <div
+        class="rounded-2xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] overflow-hidden"
+      >
+        <button
+          type="button"
+          onclick={() => (showExtraSection = !showExtraSection)}
+          aria-expanded={showExtraSection}
+          class="w-full px-4 py-3 flex items-center justify-between gap-2 hover:bg-[#f0f4f9] dark:hover:bg-[#353738]/60 transition-colors cursor-pointer text-left"
         >
-          <div>
-            <label for="po-apt" class="block font-semibold mb-1">
-              Nama Apoteker Penanggung Jawab (Wajib saat Submit)
-            </label>
-            <input
-              id="po-apt"
-              type="text"
-              bind:value={formPharmacistName}
-              placeholder="apt. Nama Apoteker, S.Farm"
-              class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-amber-300 dark:border-amber-700"
+          <div class="flex items-center gap-2 min-w-0">
+            <SlidersHorizontal
+              class="w-4 h-4 text-[#0b57d0] dark:text-[#a8c7fa] shrink-0"
             />
+            <span
+              class="font-bold text-[#1f1f1f] dark:text-[#e3e3e3] uppercase tracking-wider text-[11px]"
+            >
+              4. Klasifikasi &amp; Referensi Tambahan (Opsional)
+            </span>
+            {#if !showExtraSection && hasExtraInfo}
+              <span
+                class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#e8f0fe] text-[#0b57d0] dark:bg-[#0b57d0]/25 dark:text-[#a8c7fa]"
+              >
+                Terisi
+              </span>
+            {/if}
           </div>
-          <div>
-            <label for="po-sipa" class="block font-semibold mb-1">
-              Nomor SIPA Apoteker
-            </label>
-            <input
-              id="po-sipa"
-              type="text"
-              bind:value={formPharmacistSIPA}
-              placeholder="503/SIPA/2026/..."
-              class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-amber-300 dark:border-amber-700"
-            />
+          <ChevronDown
+            class="w-4 h-4 text-[#747775] shrink-0 transition-transform duration-150 {showExtraSection
+              ? 'rotate-180'
+              : ''}"
+          />
+        </button>
+
+        {#if showExtraSection}
+          <div
+            class="px-4 pb-4 pt-3 border-t border-[#e1e5ea] dark:border-[#353738] grid grid-cols-1 sm:grid-cols-2 gap-3"
+          >
+            <div>
+              <label
+                for="po-cost-center"
+                class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
+              >
+                Revenue / Cost Center
+              </label>
+              <select
+                id="po-cost-center"
+                bind:value={formCostCenterId}
+                class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]"
+              >
+                <option value="">-- Opsional --</option>
+                {#each departments as dept (dept.id)}
+                  <option value={dept.id}>{dept.code} — {dept.name}</option>
+                {/each}
+              </select>
+            </div>
+
+            <div>
+              <label
+                for="po-ref-no"
+                class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]"
+              >
+                No. Referensi &amp; Lainnya
+              </label>
+              <div class="grid grid-cols-2 gap-1.5">
+                <input
+                  id="po-ref-no"
+                  type="text"
+                  bind:value={formRefNumber}
+                  placeholder="No. Ref 1"
+                  class="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738]"
+                />
+                <input
+                  id="po-ref-no-2"
+                  type="text"
+                  bind:value={formSecondaryRefNumber}
+                  placeholder="No. Ref 2"
+                  aria-label="No Referensi Lainnya"
+                  class="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738]"
+                />
+              </div>
+            </div>
           </div>
-        </div>
-      {/if}
+        {/if}
+      </div>
 
       <div>
         <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -1938,7 +2057,7 @@
   </div>
 
   {#snippet footer()}
-    <M3Button variant="text" onclick={handleCloseModal}>Batal</M3Button>
+    <M3Button variant="text" onclick={handleCloseModal} disabled={isSaving}>Batal</M3Button>
     <M3Button type="submit" disabled={isSaving || isLoadingForm}>
       {isSaving ? "Menyimpan..." : "Simpan Draf PO"}
     </M3Button>

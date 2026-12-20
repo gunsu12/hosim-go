@@ -292,7 +292,11 @@ export async function listPurchaseOrders(
   if (params?.search) q.set('search', params.search);
   if (params?.supplier_id) q.set('supplier_id', params.supplier_id);
   if (params?.order_category) q.set('order_category', params.order_category);
-  if (params?.status) q.set('status', params.status);
+  if (params?.statuses && params.statuses.length > 0) {
+    q.set('status', params.statuses.join(','));
+  } else if (params?.status) {
+    q.set('status', params.status);
+  }
   if (params?.page) q.set('page', String(params.page));
   if (params?.limit) q.set('limit', String(params.limit));
   const qs = q.toString() ? `?${q.toString()}` : '';

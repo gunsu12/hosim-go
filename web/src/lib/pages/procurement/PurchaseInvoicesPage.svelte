@@ -29,6 +29,7 @@
   import { confirmDialog } from '$lib/stores/confirm.svelte';
   import M3Button from '$lib/components/m3/M3Button.svelte';
   import M3Modal from '$lib/components/m3/M3Modal.svelte';
+  import M3DatePicker from '$lib/components/m3/M3DatePicker.svelte';
   import CoaLookupInput from '$lib/components/CoaLookupInput.svelte';
   import {
     localTodayISO,
@@ -483,11 +484,11 @@
       </div>
       <div>
         <label for="inv-date" class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">Tgl Faktur <span class="text-rose-600">*</span></label>
-        <input id="inv-date" type="date" bind:value={formInvDate} required class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]" />
+        <M3DatePicker id="inv-date" bind:value={formInvDate} required placeholder="Pilih tgl faktur" />
       </div>
       <div>
         <label for="inv-due" class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">Jatuh Tempo (opsional)</label>
-        <input id="inv-due" type="date" bind:value={formDueDate} class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]" />
+        <M3DatePicker id="inv-due" bind:value={formDueDate} placeholder="Pilih tgl jatuh tempo" />
       </div>
       <div class="sm:col-span-2">
         <CoaLookupInput id="inv-grir" label="Akun Kliring GR-IR" bind:value={formGRIRCOA} preferredType="LIABILITY" required />

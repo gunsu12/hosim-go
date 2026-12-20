@@ -4,6 +4,7 @@
   import M3Button from "$lib/components/m3/M3Button.svelte";
   import M3Select from "$lib/components/m3/M3Select.svelte";
   import M3ToggleCard from "$lib/components/m3/M3ToggleCard.svelte";
+  import M3DatePicker from "$lib/components/m3/M3DatePicker.svelte";
   import TariffLookupInput from "$lib/components/TariffLookupInput.svelte";
   import { lookupTariff } from "$lib/api/finance/price_plan";
   import { getTariffClasses } from "$lib/api/finance/tariff";
@@ -146,11 +147,12 @@
           class="block font-semibold text-[#444746] dark:text-[#c4c7c5] mb-1"
           >Tanggal Transaksi Layanan *</label
         >
-        <input
+        <M3DatePicker
           id="sim-date"
-          type="date"
           bind:value={transactionDate}
-          class="w-full h-10 px-3 rounded-xl border border-[#e1e5ea] dark:border-[#444746] bg-white dark:bg-[#2b2b2b] text-xs text-[#1f1f1f] dark:text-[#e3e3e3] focus:border-[#0b57d0] focus:outline-hidden"
+          required
+          inputClass="h-10"
+          placeholder="Pilih tanggal transaksi"
         />
       </div>
 

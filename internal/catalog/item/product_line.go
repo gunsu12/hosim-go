@@ -3,6 +3,7 @@ package item
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"strings"
@@ -14,6 +15,24 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+// ErrInvalidProductLineCOA menandakan kode COA pada lini produk tidak valid.
+var ErrInvalidProductLineCOA = errors.New("kode COA lini produk tidak valid")
+
+// ProductLineCOAValidator memvalidasi kode COA yang dipetakan ke lini produk.
+type ProductLineCOAValidator interface {
+	ValidatePostableCOA(ctx context.Context, code string) error
+}
+
+// ProductLineServiceOption mengonfigurasi dependensi opsional untuk ProductLineService.
+type ProductLineServiceOption func(*productLineService)
+
+// WithCOAValidator menyuntikkan validator eksistensi dan kelayakan posting kode COA.
+func WithCOAValidator(validator ProductLineCOAValidator) ProductLineServiceOption {
+	return func(s *productLineService) {
+		s.coaValidator = validator
+	}
+}
 
 // ==========================================
 // Product Line DTOs
@@ -92,11 +111,54 @@ type ProductLineService interface {
 }
 
 type productLineService struct {
-	repo Repository
+	repo         Repository
+	coaValidator ProductLineCOAValidator
 }
 
-func NewProductLineService(repo Repository) ProductLineService {
-	return &productLineService{repo: repo}
+func NewProductLineService(repo Repository, opts ...ProductLineServiceOption) ProductLineService {
+	s := &productLineService{repo: repo}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
+}
+
+type coaFieldRef struct {
+	label string
+	ptr   **string
+}
+
+func (s *productLineService) normalizeAndValidateCOACodes(ctx context.Context, fields ...coaFieldRef) error {
+	validated := make(map[string]struct{}, len(fields))
+	for _, f := range fields {
+		if f.ptr == nil || *f.ptr == nil {
+			continue
+		}
+		trimmed := strings.TrimSpace(**f.ptr)
+		if trimmed == "" {
+			*f.ptr = nil
+			continue
+		}
+		if len(trimmed) > 50 {
+			return fmt.Errorf("%w: %s maksimal 50 karakter", ErrInvalidProductLineCOA, f.label)
+		}
+		val := trimmed
+		*f.ptr = &val
+
+		if s.coaValidator == nil {
+			continue
+		}
+		if _, done := validated[trimmed]; done {
+			continue
+		}
+		if err := s.coaValidator.ValidatePostableCOA(ctx, trimmed); err != nil {
+			return fmt.Errorf("%w: %s (%s): %v", ErrInvalidProductLineCOA, f.label, trimmed, err)
+		}
+		validated[trimmed] = struct{}{}
+	}
+	return nil
 }
 
 func (s *productLineService) Create(ctx context.Context, req CreateProductLineRequest, actor string) (*ProductLineResponse, error) {
@@ -134,6 +196,18 @@ func (s *productLineService) Create(ctx context.Context, req CreateProductLineRe
 		CreatedBy:                       actor,
 		UpdatedAt:                       now,
 		UpdatedBy:                       actor,
+	}
+
+	if err := s.normalizeAndValidateCOACodes(ctx,
+		coaFieldRef{label: "COA persediaan", ptr: &pl.InventoryCOACode},
+		coaFieldRef{label: "COA HPP", ptr: &pl.CogsCOACode},
+		coaFieldRef{label: "COA diskon pembelian", ptr: &pl.PurchaseDiscountCOACode},
+		coaFieldRef{label: "COA PPN masukan", ptr: &pl.PurchaseTaxCOACode},
+		coaFieldRef{label: "COA aset tetap", ptr: &pl.AssetCOACode},
+		coaFieldRef{label: "COA akumulasi penyusutan", ptr: &pl.AssetAccumulationCOACode},
+		coaFieldRef{label: "COA beban penyusutan", ptr: &pl.AssetDepreciationExpenseCOACode},
+	); err != nil {
+		return nil, err
 	}
 
 	if err := s.repo.CreateProductLine(ctx, &pl); err != nil {
@@ -176,6 +250,17 @@ func (s *productLineService) Update(ctx context.Context, id string, req UpdatePr
 	pl.AssetCOACode = req.AssetCOACode
 	pl.AssetAccumulationCOACode = req.AssetAccumulationCOACode
 	pl.AssetDepreciationExpenseCOACode = req.AssetDepreciationExpenseCOACode
+	if err := s.normalizeAndValidateCOACodes(ctx,
+		coaFieldRef{label: "COA persediaan", ptr: &pl.InventoryCOACode},
+		coaFieldRef{label: "COA HPP", ptr: &pl.CogsCOACode},
+		coaFieldRef{label: "COA diskon pembelian", ptr: &pl.PurchaseDiscountCOACode},
+		coaFieldRef{label: "COA PPN masukan", ptr: &pl.PurchaseTaxCOACode},
+		coaFieldRef{label: "COA aset tetap", ptr: &pl.AssetCOACode},
+		coaFieldRef{label: "COA akumulasi penyusutan", ptr: &pl.AssetAccumulationCOACode},
+		coaFieldRef{label: "COA beban penyusutan", ptr: &pl.AssetDepreciationExpenseCOACode},
+	); err != nil {
+		return nil, err
+	}
 	pl.UpdatedAt = time.Now()
 	pl.UpdatedBy = actor
 

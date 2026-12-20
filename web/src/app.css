@@ -36,7 +36,7 @@
 }
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
   /* Google Drive Authentic Material Design 3 Palette (Light) */
   --md-primary: #0b57d0;             /* Iconic Google Drive Blue */

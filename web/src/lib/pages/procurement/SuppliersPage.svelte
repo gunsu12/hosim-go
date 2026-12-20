@@ -22,6 +22,7 @@
   import { confirmDialog } from '$lib/stores/confirm.svelte';
   import M3Button from '$lib/components/m3/M3Button.svelte';
   import M3Modal from '$lib/components/m3/M3Modal.svelte';
+  import M3DatePicker from '$lib/components/m3/M3DatePicker.svelte';
   import CoaLookupInput from '$lib/components/CoaLookupInput.svelte';
   import { DEFAULT_PAYABLE_COA } from '$lib/components/procurement/utils';
   import type {
@@ -444,7 +445,7 @@
     </div>
     <div>
       <label for="sup-pbf-exp" class="block font-semibold mb-1">Masa Berlaku Izin PBF</label>
-      <input id="sup-pbf-exp" type="date" bind:value={formPBFExpiry} class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738]" />
+      <M3DatePicker id="sup-pbf-exp" bind:value={formPBFExpiry} placeholder="Pilih tanggal expired izin" />
     </div>
 
     <div>

@@ -12,6 +12,7 @@
   } from '@lucide/svelte';
   import M3Modal from '$lib/components/m3/M3Modal.svelte';
   import M3Button from '$lib/components/m3/M3Button.svelte';
+  import M3DatePicker from '$lib/components/m3/M3DatePicker.svelte';
   import { getPostableAccounts } from '$lib/api/accounting';
   import type { AccountRecord } from '$lib/types/accounting/account';
   import type {
@@ -291,12 +292,11 @@
         <label for="entry-date" class="block text-xs font-semibold text-on-surface mb-1">
           Tanggal Transaksi <span class="text-rose-500">*</span>
         </label>
-        <input
+        <M3DatePicker
           id="entry-date"
-          type="date"
           bind:value={entryDate}
           required
-          class="w-full text-xs px-3 py-2 rounded-xl bg-surface border border-outline-variant focus:border-primary focus:ring-1 focus:ring-primary outline-none text-on-surface"
+          placeholder="Pilih tanggal transaksi"
         />
       </div>
 

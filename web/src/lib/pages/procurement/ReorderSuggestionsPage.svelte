@@ -18,6 +18,7 @@
   import { getDepartments } from '$lib/api/organization';
   import { auth } from '$lib/stores/auth.svelte';
   import M3Button from '$lib/components/m3/M3Button.svelte';
+  import M3DatePicker from '$lib/components/m3/M3DatePicker.svelte';
   import { PO_CATEGORY_LABEL } from '$lib/components/procurement/poHelpers';
   import { formatIDR, localTodayISO } from '$lib/components/procurement/utils';
   import type {
@@ -322,7 +323,7 @@
       </div>
       <div>
         <label for="ro-date" class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">Tanggal PR <span class="text-rose-600">*</span></label>
-        <input id="ro-date" type="date" bind:value={formRequestDate} class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738]" />
+        <M3DatePicker id="ro-date" bind:value={formRequestDate} required placeholder="Pilih tanggal PR" />
       </div>
       <div>
         <label for="ro-days" class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">Window Pemakaian (Hari)</label>

@@ -27,6 +27,7 @@
   import { confirmDialog } from '$lib/stores/confirm.svelte';
   import M3Button from '$lib/components/m3/M3Button.svelte';
   import M3Modal from '$lib/components/m3/M3Modal.svelte';
+  import M3DatePicker from '$lib/components/m3/M3DatePicker.svelte';
   import CoaLookupInput from '$lib/components/CoaLookupInput.svelte';
   import {
     localTodayISO,
@@ -378,7 +379,7 @@
       </div>
       <div>
         <label for="ret-date" class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">Tanggal Retur <span class="text-rose-600">*</span></label>
-        <input id="ret-date" type="date" bind:value={formReturnDate} required class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]" />
+        <M3DatePicker id="ret-date" bind:value={formReturnDate} required placeholder="Pilih tanggal retur" />
       </div>
       <div class="sm:col-span-2">
         <label for="ret-reason" class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">Alasan Retur <span class="text-rose-600">*</span></label>
@@ -514,12 +515,11 @@
                 <label for="ret-item-{idx}-ed" class="block text-[11px] font-semibold text-[#444746] dark:text-[#c4c7c5] mb-1">
                   Tanggal Kedaluwarsa (ED) <span class="text-rose-600">*</span>
                 </label>
-                <input
+                <M3DatePicker
                   id="ret-item-{idx}-ed"
-                  type="date"
                   bind:value={row.expired_date}
                   required
-                  class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]"
+                  placeholder="Pilih tgl ED"
                 />
               </div>
             </div>

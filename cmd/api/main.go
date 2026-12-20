@@ -173,12 +173,9 @@ func main() {
 	getItemUC := item.NewGetItemUseCase(itemRepo)
 	itemHandler := item.NewHandler(createMedicationUC, createGeneralUC, createAssetUC, createTariffUC, updateItemUC, manageUnitUC, getItemUC)
 
-	// Master Kategori & Lini Produk Item
+	// Master Kategori Item
 	itemCategoryService := item.NewCategoryService(itemRepo)
 	itemCategoryHandler := item.NewCategoryHandler(itemCategoryService)
-
-	itemProductLineService := item.NewProductLineService(itemRepo)
-	itemProductLineHandler := item.NewProductLineHandler(itemProductLineService)
 
 	// Infrastruktur Transaksi, Audit Trail, & Zona Waktu Bisnis
 	txManager := database.NewTransactionManager(db)
@@ -193,6 +190,13 @@ func main() {
 		account.WithAuditWriter(auditWriter),
 	)
 	accountHandler := account.NewHandler(accountService)
+
+	// Master Lini Produk Item (memvalidasi kode COA terhadap Bagan Akun aktif & postable)
+	itemProductLineService := item.NewProductLineService(
+		itemRepo,
+		item.WithCOAValidator(&productLineCOAValidatorAdapter{svc: accountService}),
+	)
+	itemProductLineHandler := item.NewProductLineHandler(itemProductLineService)
 
 	// Jurnal Repository & Adapter Penutupan Periode / Akhir Tahun
 	accountVerifier := journal.NewAccountServiceAdapter(accountService)
@@ -504,4 +508,25 @@ func main() {
 	}
 
 	log.Println("[SHUTDOWN] Server HOSIM-GO berhenti dengan aman.")
+}
+
+type productLineCOAValidatorAdapter struct {
+	svc account.Service
+}
+
+func (a *productLineCOAValidatorAdapter) ValidatePostableCOA(ctx context.Context, code string) error {
+	acc, err := a.svc.GetByCode(ctx, code)
+	if err != nil {
+		if errors.Is(err, account.ErrAccountNotFound) {
+			return errors.New("akun COA tidak ditemukan")
+		}
+		return err
+	}
+	if !acc.IsActive {
+		return errors.New("akun COA berstatus non-aktif")
+	}
+	if !acc.IsPostable {
+		return errors.New("akun COA merupakan akun header (tidak postable)")
+	}
+	return nil
 }
