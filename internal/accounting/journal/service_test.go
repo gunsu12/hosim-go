@@ -127,6 +127,8 @@ func (m *mockRepository) GenerateNextEntryNumber(ctx context.Context, entryType 
 		prefix = "REV"
 	case JournalTypeSystemBilling:
 		prefix = "BIL"
+	case JournalTypeSystemTreasury:
+		prefix = "TRS"
 	}
 	return fmt.Sprintf("%s/%s/%05d", prefix, cleanPeriod, m.counter), nil
 }
@@ -800,4 +802,78 @@ func TestYearClosingAdapter_ProfitAndLoss(t *testing.T) {
 			t.Fatalf("expected NetIncome -500000, got %s", res.NetIncome)
 		}
 	})
+}
+
+func TestSystemTreasuryPrefixAndControlAccount2110(t *testing.T) {
+	if got := entryNumberPrefix(JournalTypeSystemTreasury); got != "TRS" {
+		t.Fatalf("expected prefix TRS for SYSTEM_TREASURY, got %q", got)
+	}
+	if !JournalTypeSystemTreasury.IsValid() {
+		t.Fatalf("expected JournalTypeSystemTreasury to be valid")
+	}
+	if JournalTypeSystemTreasury.IsManualAllowed() {
+		t.Fatalf("expected JournalTypeSystemTreasury NOT to be allowed for manual posting")
+	}
+
+	ctx := context.Background()
+	repo := newMockRepository()
+	accVerifier := &mockAccountVerifier{
+		accounts: map[string]*AccountSummary{
+			"acc-2110": {ID: "acc-2110", Code: "2110", Name: "Hutang Usaha / Pembelian Obat PBF", IsActive: true, IsPostable: true, IsControlAccount: true},
+			"acc-1113": {ID: "acc-1113", Code: "1113", Name: "Bank Mandiri Operasional", IsActive: true, IsPostable: true, IsControlAccount: false},
+		},
+	}
+	periodGuard := &mockFiscalPeriodGuard{status: fiscalperiod.PeriodStatusOpen}
+	svc := NewService(repo, accVerifier, periodGuard)
+
+	// 1. Manual CreateDraft with SYSTEM_TREASURY rejected
+	today := time.Now().Format("2006-01-02")
+	_, err := svc.CreateDraft(ctx, CreateJournalRequest{
+		EntryDate:   today,
+		EntryType:   JournalTypeSystemTreasury,
+		Description: "Manual treasury attempt",
+		Lines: []JournalLineInput{
+			{AccountID: "acc-2110", EntryPosition: EntryPositionDebit, Amount: decimal.NewFromInt(1000)},
+			{AccountID: "acc-1113", EntryPosition: EntryPositionCredit, Amount: decimal.NewFromInt(1000)},
+		},
+	}, "staff")
+	if !errors.Is(err, ErrManualEntryTypeNotAllowed) {
+		t.Fatalf("expected ErrManualEntryTypeNotAllowed, got %v", err)
+	}
+
+	// 2. Manual OPENING entry to control account 2110 rejected
+	_, err = svc.CreateDraft(ctx, CreateJournalRequest{
+		EntryDate:   today,
+		EntryType:   JournalTypeOpening,
+		Description: "Opening balance to 2110",
+		Lines: []JournalLineInput{
+			{AccountID: "acc-1113", EntryPosition: EntryPositionDebit, Amount: decimal.NewFromInt(1000)},
+			{AccountID: "acc-2110", EntryPosition: EntryPositionCredit, Amount: decimal.NewFromInt(1000)},
+		},
+	}, "staff")
+	if !errors.Is(err, ErrControlAccountManualPostingNotAllowed) {
+		t.Fatalf("expected ErrControlAccountManualPostingNotAllowed for OPENING on 2110, got %v", err)
+	}
+
+	// 3. PostSystemJournal with SYSTEM_TREASURY succeeds and produces TRS/ prefix
+	ref := "PV/202612/00001"
+	key := "pv-jrn:test-1"
+	entry, err := svc.PostSystemJournal(ctx, PostSystemJournalCommand{
+		EntryDate:       time.Now(),
+		EntryType:       JournalTypeSystemTreasury,
+		Description:     "Pembayaran hutang PBF",
+		ReferenceNumber: &ref,
+		IdempotencyKey:  &key,
+		Lines: []SystemJournalLine{
+			{AccountID: "acc-2110", EntryPosition: EntryPositionDebit, Amount: decimal.NewFromInt(100000)},
+			{AccountID: "acc-1113", EntryPosition: EntryPositionCredit, Amount: decimal.NewFromInt(100000)},
+		},
+		Actor: "treasury-user",
+	})
+	if err != nil {
+		t.Fatalf("PostSystemJournal SYSTEM_TREASURY failed: %v", err)
+	}
+	if !strings.HasPrefix(entry.EntryNumber, "TRS/") {
+		t.Fatalf("expected TRS/ entry number prefix, got %q", entry.EntryNumber)
+	}
 }

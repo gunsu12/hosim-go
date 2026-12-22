@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
+	"uuid"
 
 	"hosim-go/internal/audit"
 	"hosim-go/internal/database"
@@ -621,8 +623,99 @@ func (s *service) GetPayableSummary(ctx context.Context, invoiceID string) (*pro
 		TotalAmount:     inv.TotalAmount,
 		PaidAmount:      inv.PaidAmount,
 		RemainingAmount: inv.RemainingAmount(),
+		InvoiceStatus:   string(inv.Status),
 		PaymentStatus:   inv.PaymentStatus,
 	}, nil
+}
+
+// GetPayableSummariesByIDs mengimplementasikan procurement.PayableInvoiceReader secara batch.
+func (s *service) GetPayableSummariesByIDs(ctx context.Context, invoiceIDs []string) (map[string]procurement.PayableInvoiceSummary, error) {
+	uniqueIDs := dedupeTrimmed(invoiceIDs)
+	out := make(map[string]procurement.PayableInvoiceSummary, len(uniqueIDs))
+	if len(uniqueIDs) == 0 {
+		return out, nil
+	}
+
+	rows, err := s.repo.FindByIDs(ctx, uniqueIDs)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return out, nil
+	}
+
+	supIDs := make([]string, 0, len(rows))
+	for i := range rows {
+		supIDs = append(supIDs, rows[i].SupplierID)
+	}
+	supMap := make(map[string]supplier.SupplierSummary)
+	if br, ok := s.supplierReader.(supplier.BatchReader); ok {
+		fetched, sErr := br.GetSuppliersByIDs(ctx, supIDs)
+		if sErr != nil {
+			return nil, sErr
+		}
+		supMap = fetched
+	} else {
+		for _, sid := range dedupeTrimmed(supIDs) {
+			sup, sErr := s.supplierReader.GetSupplierInfo(ctx, sid)
+			if sErr != nil {
+				return nil, sErr
+			}
+			supMap[sid] = *sup
+		}
+	}
+
+	for i := range rows {
+		inv := &rows[i]
+		sup := supMap[inv.SupplierID]
+		out[inv.ID] = procurement.PayableInvoiceSummary{
+			InvoiceID:       inv.ID,
+			InvoiceNumber:   inv.InvoiceNumber,
+			SupplierID:      inv.SupplierID,
+			SupplierCode:    sup.Code,
+			SupplierName:    sup.Name,
+			PayableCOACode:  inv.PayableCOACode,
+			InvoiceDate:     inv.InvoiceDate,
+			DueDate:         inv.DueDate,
+			TotalAmount:     inv.TotalAmount,
+			PaidAmount:      inv.PaidAmount,
+			RemainingAmount: inv.RemainingAmount(),
+			InvoiceStatus:   string(inv.Status),
+			PaymentStatus:   inv.PaymentStatus,
+		}
+	}
+	return out, nil
+}
+
+// LockPayablesForReservation mengunci baris faktur secara deterministik (urutan id menaik)
+// untuk mencegah TOCTOU race pada pending allocation guard.
+func (s *service) LockPayablesForReservation(ctx context.Context, invoiceIDs []string) error {
+	uniqueIDs := dedupeTrimmed(invoiceIDs)
+	if len(uniqueIDs) == 0 {
+		return nil
+	}
+	sort.Strings(uniqueIDs)
+	return s.repo.LockByIDsForUpdate(ctx, uniqueIDs)
+}
+
+func dedupeTrimmed(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if _, exists := seen[trimmed]; exists {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	return out
 }
 
 // ListUnpaidPayables mengimplementasikan procurement.PayableInvoiceReader.
@@ -659,10 +752,23 @@ func (s *service) ListUnpaidPayables(ctx context.Context, filter procurement.Pay
 			TotalAmount:     inv.TotalAmount,
 			PaidAmount:      inv.PaidAmount,
 			RemainingAmount: inv.RemainingAmount(),
+			InvoiceStatus:   string(inv.Status),
 			PaymentStatus:   inv.PaymentStatus,
 		}
 	}
 	return out, total, nil
+}
+
+// GetPayableAging mengimplementasikan procurement.PayableInvoiceReader.
+func (s *service) GetPayableAging(ctx context.Context, asOfDate time.Time, supplierID *string) ([]procurement.PayableAgingRow, error) {
+	normDate := time.Date(asOfDate.Year(), asOfDate.Month(), asOfDate.Day(), 0, 0, 0, 0, time.UTC)
+	return s.repo.GetPayableAging(ctx, normDate, supplierID)
+}
+
+// GetPayableSummaryKPI mengimplementasikan procurement.PayableInvoiceReader.
+func (s *service) GetPayableSummaryKPI(ctx context.Context, asOfDate time.Time) (*procurement.PayableKPI, error) {
+	normDate := time.Date(asOfDate.Year(), asOfDate.Month(), asOfDate.Day(), 0, 0, 0, 0, time.UTC)
+	return s.repo.GetPayableSummaryKPI(ctx, normDate)
 }
 
 // RecordPaymentSettlement mengimplementasikan procurement.PayableSettlementPort secara atomik & idempoten.
@@ -690,6 +796,7 @@ func (s *service) RecordPaymentSettlement(ctx context.Context, cmd procurement.R
 				return err
 			}
 			result = &procurement.PayableSettlementResult{
+				SettlementID:    existing.ID,
 				InvoiceID:       inv.ID,
 				PaidAmount:      inv.PaidAmount,
 				RemainingAmount: inv.RemainingAmount(),
@@ -725,15 +832,17 @@ func (s *service) RecordPaymentSettlement(ctx context.Context, cmd procurement.R
 		inv.UpdatedAt = now
 		inv.UpdatedBy = op
 
-		if err := s.repo.CreateSettlement(txCtx, &PurchaseInvoiceSettlement{
+		settlement := &PurchaseInvoiceSettlement{
+			ID:                uuid.NewV7().String(),
 			PurchaseInvoiceID: inv.ID,
 			PaymentRefID:      strings.TrimSpace(cmd.PaymentRefID),
-			PaymentDate:       cmd.PaymentDate,
+			PaymentDate:       time.Date(cmd.PaymentDate.Year(), cmd.PaymentDate.Month(), cmd.PaymentDate.Day(), 0, 0, 0, 0, time.UTC),
 			Amount:            cmd.Amount.Round(2),
 			IdempotencyKey:    cleanKey,
 			CreatedAt:         now,
 			CreatedBy:         op,
-		}); err != nil {
+		}
+		if err := s.repo.CreateSettlement(txCtx, settlement); err != nil {
 			if procurement.IsUniqueViolation(err) {
 				return procurement.ErrDuplicateIdempotencyKey
 			}
@@ -744,12 +853,141 @@ func (s *service) RecordPaymentSettlement(ctx context.Context, cmd procurement.R
 		}
 
 		result = &procurement.PayableSettlementResult{
+			SettlementID:    settlement.ID,
 			InvoiceID:       inv.ID,
 			PaidAmount:      inv.PaidAmount,
 			RemainingAmount: inv.RemainingAmount(),
 			PaymentStatus:   inv.PaymentStatus,
 		}
 		return s.writeAudit(txCtx, op, "INVOICE_SETTLEMENT", inv.ID, before, ToInvoiceResponse(inv))
+	}); err != nil {
+		return nil, err
+	}
+
+	return result, nil
+}
+
+// ReversePaymentSettlement mengimplementasikan procurement.PayableSettlementPort secara atomik & idempoten.
+func (s *service) ReversePaymentSettlement(ctx context.Context, cmd procurement.ReversePayableSettlementCommand) (*procurement.PayableSettlementResult, error) {
+	cleanKey := strings.TrimSpace(cmd.IdempotencyKey)
+	if cleanKey == "" {
+		return nil, ErrIdempotencyRequired
+	}
+	cleanReason := strings.TrimSpace(cmd.Reason)
+	if cleanReason == "" {
+		return nil, ErrInvoiceVoidReasonReq
+	}
+	settlementID := strings.TrimSpace(cmd.SettlementID)
+	if settlementID == "" {
+		return nil, procurement.ErrPayableSettlementNotFound
+	}
+
+	op := normalizeActor(cmd.Actor)
+	revDate := time.Date(cmd.ReversalDate.Year(), cmd.ReversalDate.Month(), cmd.ReversalDate.Day(), 0, 0, 0, 0, time.UTC)
+	if cmd.ReversalDate.IsZero() {
+		now := time.Now().UTC()
+		revDate = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	}
+
+	var result *procurement.PayableSettlementResult
+	if err := s.runInTx(ctx, func(txCtx context.Context) error {
+		if existing, err := s.repo.FindSettlementByReversalIdempotencyKey(txCtx, cleanKey); err != nil {
+			return err
+		} else if existing != nil {
+			if existing.PurchaseInvoiceID != cmd.InvoiceID || existing.ID != settlementID {
+				return procurement.ErrDuplicateIdempotencyKey
+			}
+			inv, err := s.repo.FindByID(txCtx, existing.PurchaseInvoiceID)
+			if err != nil {
+				return err
+			}
+			result = &procurement.PayableSettlementResult{
+				SettlementID:    existing.ID,
+				InvoiceID:       inv.ID,
+				PaidAmount:      inv.PaidAmount,
+				RemainingAmount: inv.RemainingAmount(),
+				PaymentStatus:   inv.PaymentStatus,
+			}
+			return nil
+		}
+
+		inv, err := s.repo.FindByIDForUpdate(txCtx, cmd.InvoiceID)
+		if err != nil {
+			if errors.Is(err, ErrInvoiceNotFound) {
+				return procurement.ErrPayableInvoiceNotFound
+			}
+			return err
+		}
+		if inv.Status != InvoiceStatusPosted {
+			return ErrInvoiceNotPayable
+		}
+
+		st, err := s.repo.FindSettlementByIDForUpdate(txCtx, settlementID)
+		if err != nil {
+			return err
+		}
+		if st.PurchaseInvoiceID != inv.ID {
+			return procurement.ErrPayableSettlementNotFound
+		}
+		if st.IsReversed {
+			if st.ReversalIdempotencyKey != nil && *st.ReversalIdempotencyKey == cleanKey {
+				result = &procurement.PayableSettlementResult{
+					SettlementID:    st.ID,
+					InvoiceID:       inv.ID,
+					PaidAmount:      inv.PaidAmount,
+					RemainingAmount: inv.RemainingAmount(),
+					PaymentStatus:   inv.PaymentStatus,
+				}
+				return nil
+			}
+			return procurement.ErrPayableSettlementAlreadyReversed
+		}
+
+		before := ToInvoiceResponse(inv)
+		now := time.Now().UTC()
+
+		st.IsReversed = true
+		st.ReversalDate = &revDate
+		st.ReversedAt = &now
+		st.ReversedBy = &op
+		st.ReversalReason = &cleanReason
+		st.ReversalIdempotencyKey = &cleanKey
+
+		if err := s.repo.MarkSettlementReversed(txCtx, st); err != nil {
+			if procurement.IsUniqueViolation(err) {
+				return procurement.ErrDuplicateIdempotencyKey
+			}
+			return err
+		}
+
+		nextPaid := inv.PaidAmount.Sub(st.Amount).Round(2)
+		if nextPaid.IsNegative() {
+			nextPaid = decimal.Zero
+		}
+		inv.PaidAmount = nextPaid
+		switch {
+		case nextPaid.IsZero():
+			inv.PaymentStatus = procurement.PayablePaymentStatusUnpaid
+		case nextPaid.LessThan(inv.TotalAmount):
+			inv.PaymentStatus = procurement.PayablePaymentStatusPartiallyPaid
+		default:
+			inv.PaymentStatus = procurement.PayablePaymentStatusPaid
+		}
+		inv.UpdatedAt = now
+		inv.UpdatedBy = op
+
+		if err := s.repo.UpdatePayment(txCtx, inv); err != nil {
+			return err
+		}
+
+		result = &procurement.PayableSettlementResult{
+			SettlementID:    st.ID,
+			InvoiceID:       inv.ID,
+			PaidAmount:      inv.PaidAmount,
+			RemainingAmount: inv.RemainingAmount(),
+			PaymentStatus:   inv.PaymentStatus,
+		}
+		return s.writeAudit(txCtx, op, "INVOICE_SETTLEMENT_REVERSED", inv.ID, before, ToInvoiceResponse(inv))
 	}); err != nil {
 		return nil, err
 	}

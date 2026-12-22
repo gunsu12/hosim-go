@@ -61,6 +61,7 @@ type InvoiceMatchPort interface {
 type Service interface {
 	InvoiceMatchPort
 	CreateGRNDraft(ctx context.Context, req CreateGRNRequest, actor string) (*GRNResponse, error)
+	UpdateGRNDraft(ctx context.Context, id string, req UpdateGRNRequest, actor string) (*GRNResponse, error)
 	CreateDirectCashGRNDraft(ctx context.Context, req CreateDirectCashGRNRequest, actor string) (*GRNResponse, error)
 	CreateDonationGRNDraft(ctx context.Context, req CreateDonationGRNRequest, actor string) (*GRNResponse, error)
 	GetGRNByID(ctx context.Context, id string) (*GRNResponse, error)
@@ -175,51 +176,31 @@ func (s *service) resolveLiabilityCOA(ctx context.Context, code string) error {
 	return s.resolveCOAWithType(ctx, code, enums.AccountTypeLiability, "GR-IR")
 }
 
-func (s *service) CreateGRNDraft(ctx context.Context, req CreateGRNRequest, actor string) (*GRNResponse, error) {
-	if len(req.Items) == 0 {
-		return nil, ErrGRNEmptyItems
-	}
-	receivedDate, err := parseDate(req.ReceivedDate)
-	if err != nil {
-		return nil, err
-	}
+type builtPOGRN struct {
+	items        []GoodsReceiptItem
+	subtotal     decimal.Decimal
+	discTotal    decimal.Decimal
+	taxTotal     decimal.Decimal
+	grandTotal   decimal.Decimal
+	hasStockItem bool
+}
 
-	po, err := s.poPort.GetOrderForReceipt(ctx, strings.TrimSpace(req.PurchaseOrderID))
-	if err != nil {
-		return nil, err
-	}
-	if po.Status != purchaseorder.POStatusIssued && po.Status != purchaseorder.POStatusPartiallyReceived {
-		return nil, purchaseorder.ErrPONotReceivable
-	}
-
+func (s *service) buildPOGRNItems(ctx context.Context, po *purchaseorder.OrderForReceipt, reqItems []GRNItemRequest) (*builtPOGRN, error) {
 	poItemMap := make(map[string]purchaseorder.OrderItemForReceipt, len(po.Items))
 	for _, it := range po.Items {
 		poItemMap[it.POItemID] = it
 	}
 
-	storageID := trimPtr(req.StorageID)
-	if storageID == nil {
-		storageID = po.TargetStorageID
-	}
-
-	grirCode := strings.TrimSpace(req.GRIRCOACode)
-	if grirCode == "" {
-		grirCode = defaultGRIRCOACode
-	}
-	if err := s.resolveLiabilityCOA(ctx, grirCode); err != nil {
-		return nil, err
-	}
-
-	items := make([]GoodsReceiptItem, 0, len(req.Items))
-	itemCache := make(map[string]*procurement.CatalogItemInfo, len(req.Items))
-	receivedByPOItem := make(map[string]decimal.Decimal, len(req.Items))
+	items := make([]GoodsReceiptItem, 0, len(reqItems))
+	itemCache := make(map[string]*procurement.CatalogItemInfo, len(reqItems))
+	receivedByPOItem := make(map[string]decimal.Decimal, len(reqItems))
 	subtotal := decimal.Zero
 	discTotal := decimal.Zero
 	taxTotal := decimal.Zero
 	grandTotal := decimal.Zero
 	hasStockItem := false
 
-	for _, ri := range req.Items {
+	for _, ri := range reqItems {
 		if !ri.ReceivedQty.IsPositive() {
 			return nil, ErrInvalidQuantity
 		}
@@ -235,6 +216,7 @@ func (s *service) CreateGRNDraft(ctx context.Context, req CreateGRNRequest, acto
 
 		catItem, cached := itemCache[poIt.ItemID]
 		if !cached {
+			var err error
 			catItem, err = s.catalogReader.GetPurchasableItem(ctx, poIt.ItemID)
 			if err != nil {
 				return nil, err
@@ -244,6 +226,7 @@ func (s *service) CreateGRNDraft(ctx context.Context, req CreateGRNRequest, acto
 
 		var batchPtr *string
 		var expPtr *time.Time
+		var err error
 		if catItem.ItemType == enums.ItemTypeMedication || catItem.ItemType == enums.ItemTypeGeneral {
 			hasStockItem = true
 			batchPtr = trimPtr(ri.BatchNumber)
@@ -327,19 +310,71 @@ func (s *service) CreateGRNDraft(ctx context.Context, req CreateGRNRequest, acto
 		})
 	}
 
-	if hasStockItem {
-		if storageID == nil {
-			return nil, ErrGRNStorageRequired
+	return &builtPOGRN{
+		items:        items,
+		subtotal:     subtotal,
+		discTotal:    discTotal,
+		taxTotal:     taxTotal,
+		grandTotal:   grandTotal,
+		hasStockItem: hasStockItem,
+	}, nil
+}
+
+func (s *service) validateGRNStorage(ctx context.Context, hasStockItem bool, storageID *string) error {
+	if !hasStockItem {
+		return nil
+	}
+	if storageID == nil {
+		return ErrGRNStorageRequired
+	}
+	if s.storageReader != nil {
+		st, err := s.storageReader.GetStorageInfo(ctx, *storageID)
+		if err != nil {
+			return err
 		}
-		if s.storageReader != nil {
-			st, err := s.storageReader.GetStorageInfo(ctx, *storageID)
-			if err != nil {
-				return nil, err
-			}
-			if !st.IsActive || st.Type == enums.StorageTypeVirtual {
-				return nil, procurement.ErrStorageNotReceivable
-			}
+		if !st.IsActive || st.Type == enums.StorageTypeVirtual {
+			return procurement.ErrStorageNotReceivable
 		}
+	}
+	return nil
+}
+
+func (s *service) CreateGRNDraft(ctx context.Context, req CreateGRNRequest, actor string) (*GRNResponse, error) {
+	if len(req.Items) == 0 {
+		return nil, ErrGRNEmptyItems
+	}
+	receivedDate, err := parseDate(req.ReceivedDate)
+	if err != nil {
+		return nil, err
+	}
+
+	po, err := s.poPort.GetOrderForReceipt(ctx, strings.TrimSpace(req.PurchaseOrderID))
+	if err != nil {
+		return nil, err
+	}
+	if po.Status != purchaseorder.POStatusIssued && po.Status != purchaseorder.POStatusPartiallyReceived {
+		return nil, purchaseorder.ErrPONotReceivable
+	}
+
+	storageID := trimPtr(req.StorageID)
+	if storageID == nil {
+		storageID = po.TargetStorageID
+	}
+
+	grirCode := strings.TrimSpace(req.GRIRCOACode)
+	if grirCode == "" {
+		grirCode = defaultGRIRCOACode
+	}
+	if err := s.resolveLiabilityCOA(ctx, grirCode); err != nil {
+		return nil, err
+	}
+
+	built, err := s.buildPOGRNItems(ctx, po, req.Items)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.validateGRNStorage(ctx, built.hasStockItem, storageID); err != nil {
+		return nil, err
 	}
 
 	op := normalizeActor(actor)
@@ -363,17 +398,17 @@ func (s *service) CreateGRNDraft(ctx context.Context, req CreateGRNRequest, acto
 			ReceivedDate:       receivedDate,
 			IsTaxCapitalized:   po.IsTaxCapitalized,
 			GRIRCOACode:        grirCode,
-			Subtotal:           subtotal,
-			DiscountAmount:     discTotal,
-			TaxAmount:          taxTotal,
-			TotalAmount:        grandTotal,
+			Subtotal:           built.subtotal,
+			DiscountAmount:     built.discTotal,
+			TaxAmount:          built.taxTotal,
+			TotalAmount:        built.grandTotal,
 			Status:             DocStatusDraft,
 			Notes:              trimPtr(req.Notes),
 			CreatedAt:          now,
 			CreatedBy:          op,
 			UpdatedAt:          now,
 			UpdatedBy:          op,
-			Items:              items,
+			Items:              built.items,
 		}
 		if err := s.repo.CreateGRN(txCtx, grn); err != nil {
 			return err
@@ -384,6 +419,85 @@ func (s *service) CreateGRNDraft(ctx context.Context, req CreateGRNRequest, acto
 	}
 
 	res := ToGRNResponse(grn)
+	return &res, nil
+}
+
+// UpdateGRNDraft memperbarui draf GRN berbasis PO berstatus DRAFT (termasuk akun GR-IR, gudang, surat jalan, tanggal, catatan, dan baris item).
+func (s *service) UpdateGRNDraft(ctx context.Context, id string, req UpdateGRNRequest, actor string) (*GRNResponse, error) {
+	if len(req.Items) == 0 {
+		return nil, ErrGRNEmptyItems
+	}
+	receivedDate, err := parseDate(req.ReceivedDate)
+	if err != nil {
+		return nil, err
+	}
+
+	grirCode := strings.TrimSpace(req.GRIRCOACode)
+	if grirCode == "" {
+		grirCode = defaultGRIRCOACode
+	}
+	if err := s.resolveLiabilityCOA(ctx, grirCode); err != nil {
+		return nil, err
+	}
+
+	op := normalizeActor(actor)
+	var updated *GoodsReceipt
+
+	if err := s.runInTx(ctx, func(txCtx context.Context) error {
+		existing, err := s.repo.FindGRNByIDForUpdate(txCtx, strings.TrimSpace(id))
+		if err != nil {
+			return err
+		}
+		if existing.Status != DocStatusDraft || existing.EffectiveReceiptType() != ReceiptTypePOReceipt || existing.PurchaseOrderID == nil {
+			return ErrGRNInvalidTransition
+		}
+
+		po, err := s.poPort.GetOrderForReceipt(txCtx, *existing.PurchaseOrderID)
+		if err != nil {
+			return err
+		}
+		if po.Status != purchaseorder.POStatusIssued && po.Status != purchaseorder.POStatusPartiallyReceived {
+			return purchaseorder.ErrPONotReceivable
+		}
+
+		storageID := trimPtr(req.StorageID)
+		if storageID == nil {
+			storageID = po.TargetStorageID
+		}
+
+		built, err := s.buildPOGRNItems(txCtx, po, req.Items)
+		if err != nil {
+			return err
+		}
+		if err := s.validateGRNStorage(txCtx, built.hasStockItem, storageID); err != nil {
+			return err
+		}
+
+		before := ToGRNResponse(existing)
+		now := time.Now().UTC()
+		existing.StorageID = storageID
+		existing.DeliveryNoteNumber = strings.TrimSpace(req.DeliveryNoteNumber)
+		existing.ReceivedDate = receivedDate
+		existing.GRIRCOACode = grirCode
+		existing.Subtotal = built.subtotal
+		existing.DiscountAmount = built.discTotal
+		existing.TaxAmount = built.taxTotal
+		existing.TotalAmount = built.grandTotal
+		existing.Notes = trimPtr(req.Notes)
+		existing.UpdatedAt = now
+		existing.UpdatedBy = op
+		existing.Items = built.items
+
+		if err := s.repo.UpdateGRNDraft(txCtx, existing); err != nil {
+			return err
+		}
+		updated = existing
+		return s.writeAudit(txCtx, op, "GRN_UPDATE", "GOODS_RECEIPT", existing.ID, before, ToGRNResponse(existing))
+	}); err != nil {
+		return nil, err
+	}
+
+	res := ToGRNResponse(updated)
 	return &res, nil
 }
 

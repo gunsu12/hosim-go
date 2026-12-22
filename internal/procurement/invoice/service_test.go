@@ -73,6 +73,20 @@ func (f *fakeInvRepo) FindByIDForUpdate(ctx context.Context, id string) (*Purcha
 	return f.FindByID(ctx, id)
 }
 
+func (f *fakeInvRepo) FindByIDs(_ context.Context, ids []string) ([]PurchaseInvoice, error) {
+	var out []PurchaseInvoice
+	for _, id := range ids {
+		if inv, ok := f.invoices[id]; ok {
+			out = append(out, *inv)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeInvRepo) LockByIDsForUpdate(_ context.Context, _ []string) error {
+	return nil
+}
+
 func (f *fakeInvRepo) FindByIdempotencyKey(ctx context.Context, key string) (*PurchaseInvoice, error) {
 	for _, inv := range f.invoices {
 		if inv.IdempotencyKey != nil && *inv.IdempotencyKey == key {
@@ -131,9 +145,51 @@ func (f *fakeInvRepo) FindSettlementByIdempotencyKey(_ context.Context, key stri
 	return f.settlements[key], nil
 }
 
+func (f *fakeInvRepo) FindSettlementByIDForUpdate(_ context.Context, id string) (*PurchaseInvoiceSettlement, error) {
+	for _, s := range f.settlements {
+		if s.ID == id {
+			cp := *s
+			return &cp, nil
+		}
+	}
+	return nil, procurement.ErrPayableSettlementNotFound
+}
+
+func (f *fakeInvRepo) FindSettlementByReversalIdempotencyKey(_ context.Context, key string) (*PurchaseInvoiceSettlement, error) {
+	for _, s := range f.settlements {
+		if s.ReversalIdempotencyKey != nil && *s.ReversalIdempotencyKey == key {
+			cp := *s
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
 func (f *fakeInvRepo) CreateSettlement(_ context.Context, s *PurchaseInvoiceSettlement) error {
-	f.settlements[s.IdempotencyKey] = s
+	cp := *s
+	f.settlements[s.IdempotencyKey] = &cp
 	return nil
+}
+
+func (f *fakeInvRepo) MarkSettlementReversed(_ context.Context, s *PurchaseInvoiceSettlement) error {
+	existing, ok := f.settlements[s.IdempotencyKey]
+	if !ok {
+		return procurement.ErrPayableSettlementNotFound
+	}
+	if existing.IsReversed {
+		return procurement.ErrPayableSettlementAlreadyReversed
+	}
+	cp := *s
+	f.settlements[s.IdempotencyKey] = &cp
+	return nil
+}
+
+func (f *fakeInvRepo) GetPayableAging(_ context.Context, _ time.Time, _ *string) ([]procurement.PayableAgingRow, error) {
+	return []procurement.PayableAgingRow{}, nil
+}
+
+func (f *fakeInvRepo) GetPayableSummaryKPI(_ context.Context, _ time.Time) (*procurement.PayableKPI, error) {
+	return &procurement.PayableKPI{}, nil
 }
 
 type fakeSupReader struct{}
@@ -385,5 +441,113 @@ func TestInvoice_VoidReversesJournalGRIRMismatchAndDupOverInvoice(t *testing.T) 
 	}
 	if voided.Status != InvoiceStatusVoided || len(jPort.reversedIDs) != 1 || jPort.reversedIDs[0] != "jv-ap-1" {
 		t.Fatalf("expected voided invoice with reversed journal jv-ap-1, got status=%s reversed=%v", voided.Status, jPort.reversedIDs)
+	}
+}
+
+func TestInvoice_ReversePaymentSettlementAndInvoiceStatus(t *testing.T) {
+	repo := newFakeInvRepo()
+	matchPort := &fakeMatchPort{
+		grnItem: &receipt.GRNItemForMatch{
+			GRNItemID:    "grni-1",
+			GRNID:        "grn-1",
+			GRNNumber:    "GRN/202612/00001",
+			GRNStatus:    receipt.DocStatusPosted,
+			SupplierID:   "sup-1",
+			POItemID:     "poi-1",
+			ItemID:       "obat-1",
+			ReceivedQty:  decimal.NewFromInt(10),
+			RemainingQty: decimal.NewFromInt(10),
+			LineTotal:    decimal.RequireFromString("100000.00"),
+			GRIRCOACode:  "2119",
+		},
+	}
+
+	svc := NewService(repo, fakeSupReader{}, matchPort, fakeCatReader{}, &fakeJPort{}, fakeAccVer{})
+	ctx := context.Background()
+
+	inv, err := svc.CreateDraft(ctx, CreateInvoiceRequest{
+		VendorInvoiceNumber: "FKT-REV-001",
+		SupplierID:          "sup-1",
+		InvoiceDate:         "2026-12-10",
+		Items: []InvoiceItemRequest{
+			{GRNItemID: "grni-1", InvoicedQty: decimal.NewFromInt(10), UnitPrice: decimal.NewFromInt(10000)},
+		},
+	}, "keuangan")
+	if err != nil {
+		t.Fatalf("CreateDraft failed: %v", err)
+	}
+
+	// Summary exposes DRAFT before posting
+	sumDraft, err := svc.GetPayableSummary(ctx, inv.ID)
+	if err != nil || sumDraft.InvoiceStatus != string(InvoiceStatusDraft) {
+		t.Fatalf("expected InvoiceStatus DRAFT, got %+v err=%v", sumDraft, err)
+	}
+
+	if _, err := svc.Match3Way(ctx, inv.ID, "keuangan"); err != nil {
+		t.Fatalf("Match3Way failed: %v", err)
+	}
+	if _, err := svc.PostInvoice(ctx, inv.ID, "post-rev-1", "keuangan"); err != nil {
+		t.Fatalf("PostInvoice failed: %v", err)
+	}
+
+	sumPosted, err := svc.GetPayableSummary(ctx, inv.ID)
+	if err != nil || sumPosted.InvoiceStatus != string(InvoiceStatusPosted) {
+		t.Fatalf("expected InvoiceStatus POSTED, got %+v err=%v", sumPosted, err)
+	}
+
+	settled, err := svc.RecordPaymentSettlement(ctx, procurement.RecordPayableSettlementCommand{
+		InvoiceID:      inv.ID,
+		PaymentRefID:   "PV/202612/00001",
+		PaymentDate:    time.Date(2026, time.December, 12, 0, 0, 0, 0, time.UTC),
+		Amount:         decimal.NewFromInt(100000),
+		IdempotencyKey: "pv-settle:1:1",
+		Actor:          "treasury",
+	})
+	if err != nil {
+		t.Fatalf("RecordPaymentSettlement failed: %v", err)
+	}
+	if settled.SettlementID == "" || settled.PaymentStatus != procurement.PayablePaymentStatusPaid {
+		t.Fatalf("expected SettlementID and PAID, got %+v", settled)
+	}
+
+	revDate := time.Date(2026, time.December, 15, 0, 0, 0, 0, time.UTC)
+	reversed, err := svc.ReversePaymentSettlement(ctx, procurement.ReversePayableSettlementCommand{
+		InvoiceID:      inv.ID,
+		SettlementID:   settled.SettlementID,
+		ReversalDate:   revDate,
+		Reason:         "Salah rekening",
+		IdempotencyKey: "pv-rev:1:1",
+		Actor:          "manager",
+	})
+	if err != nil {
+		t.Fatalf("ReversePaymentSettlement failed: %v", err)
+	}
+	if reversed.PaymentStatus != procurement.PayablePaymentStatusUnpaid || !reversed.PaidAmount.IsZero() {
+		t.Fatalf("expected UNPAID and PaidAmount 0 after reversal, got %+v", reversed)
+	}
+
+	// Idempotent retry with same key succeeds
+	reversedRetry, err := svc.ReversePaymentSettlement(ctx, procurement.ReversePayableSettlementCommand{
+		InvoiceID:      inv.ID,
+		SettlementID:   settled.SettlementID,
+		ReversalDate:   revDate,
+		Reason:         "Salah rekening",
+		IdempotencyKey: "pv-rev:1:1",
+		Actor:          "manager",
+	})
+	if err != nil || reversedRetry.SettlementID != settled.SettlementID {
+		t.Fatalf("idempotent reversal retry failed: %+v err=%v", reversedRetry, err)
+	}
+
+	// Reversing again with a different key is rejected
+	if _, err := svc.ReversePaymentSettlement(ctx, procurement.ReversePayableSettlementCommand{
+		InvoiceID:      inv.ID,
+		SettlementID:   settled.SettlementID,
+		ReversalDate:   revDate,
+		Reason:         "Retry beda key",
+		IdempotencyKey: "pv-rev:1:diff",
+		Actor:          "manager",
+	}); !errors.Is(err, procurement.ErrPayableSettlementAlreadyReversed) {
+		t.Fatalf("expected ErrPayableSettlementAlreadyReversed, got %v", err)
 	}
 }

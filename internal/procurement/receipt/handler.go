@@ -55,6 +55,7 @@ func (h *Handler) RegisterRoutes(router *gin.RouterGroup) {
 	{
 		grns.GET("", middleware.RequirePermission("procurement:receipt:read"), h.ListGRNs)
 		grns.POST("", middleware.RequirePermission("procurement:receipt:create"), h.CreateGRNDraft)
+		grns.PUT("/:id", middleware.RequireAnyPermission("procurement:receipt:update", "procurement:receipt:create"), h.UpdateGRNDraft)
 		grns.POST("/direct-cash", middleware.RequirePermission("procurement:receipt:create"), h.CreateDirectCashGRNDraft)
 		grns.POST("/donation", middleware.RequirePermission("procurement:receipt:create"), h.CreateDonationGRNDraft)
 		grns.GET("/:id", middleware.RequirePermission("procurement:receipt:read"), h.GetGRNByID)
@@ -94,6 +95,20 @@ func (h *Handler) CreateGRNDraft(c *gin.Context) {
 		return
 	}
 	response.Success(c, http.StatusCreated, "Draf GRN berhasil dibuat", res)
+}
+
+func (h *Handler) UpdateGRNDraft(c *gin.Context) {
+	var req UpdateGRNRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Format request pembaruan draf GRN tidak valid", nil)
+		return
+	}
+	res, err := h.service.UpdateGRNDraft(enrichAuditContext(c), c.Param("id"), req, getOperator(c))
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, "Draf GRN berhasil diperbarui", res)
 }
 
 // CreateDirectCashGRNDraft membuat draf Pembelian Tunai Langsung tanpa PO.
@@ -269,10 +284,11 @@ func parseListParams(c *gin.Context) (ListParams, int, int) {
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
 	page, limit = normPage(page, limit)
 	params := ListParams{
-		Search:     strings.TrimSpace(c.Query("search")),
-		SupplierID: strings.TrimSpace(c.Query("supplier_id")),
-		Page:       page,
-		Limit:      limit,
+		Search:         strings.TrimSpace(c.Query("search")),
+		SupplierID:     strings.TrimSpace(c.Query("supplier_id")),
+		OnlyUninvoiced: c.Query("only_uninvoiced") == "true" || c.Query("only_uninvoiced") == "1",
+		Page:           page,
+		Limit:          limit,
 	}
 	if rt := strings.TrimSpace(c.Query("receipt_type")); rt != "" {
 		r := ReceiptType(strings.ToUpper(rt))

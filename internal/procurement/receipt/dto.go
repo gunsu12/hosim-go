@@ -10,12 +10,13 @@ import (
 
 // ListParams memuat kriteria filter dan paginasi GRN dan Purchase Return.
 type ListParams struct {
-	Search      string
-	SupplierID  string
-	ReceiptType *ReceiptType
-	Status      *DocStatus
-	Page        int
-	Limit       int
+	Search         string
+	SupplierID     string
+	ReceiptType    *ReceiptType
+	Status         *DocStatus
+	OnlyUninvoiced bool
+	Page           int
+	Limit          int
 }
 
 // GRNItemRequest adalah input satu baris barang pada pembuatan draf GRN.
@@ -36,6 +37,16 @@ type CreateGRNRequest struct {
 	GRIRCOACode        string           `json:"gr_ir_coa_code"`
 	Notes              *string          `json:"notes"`
 	Items              []GRNItemRequest `json:"items" binding:"required,min=1,max=200"`
+}
+
+// UpdateGRNRequest adalah payload HTTP untuk mengubah draf GRN berbasis PO (status DRAFT).
+type UpdateGRNRequest struct {
+	StorageID          *string          `json:"storage_id"`
+	DeliveryNoteNumber string           `json:"delivery_note_number" binding:"required,max=100"`
+	ReceivedDate       string           `json:"received_date" binding:"required,max=10"`
+	GRIRCOACode        string           `json:"gr_ir_coa_code" binding:"omitempty,max=50"`
+	Notes              *string          `json:"notes" binding:"omitempty,max=2000"`
+	Items              []GRNItemRequest `json:"items" binding:"required,min=1,max=200,dive"`
 }
 
 // DirectReceiptItemRequest adalah input satu baris barang pada Pembelian Tunai Langsung atau Penerimaan Donasi.

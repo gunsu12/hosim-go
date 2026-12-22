@@ -65,6 +65,16 @@ func (f *fakeSupplierRepo) FindByIDForUpdate(ctx context.Context, id string) (*S
 	return f.FindByID(ctx, id)
 }
 
+func (f *fakeSupplierRepo) FindByIDs(_ context.Context, ids []string) ([]Supplier, error) {
+	var out []Supplier
+	for _, id := range ids {
+		if s, ok := f.items[id]; ok {
+			out = append(out, *s)
+		}
+	}
+	return out, nil
+}
+
 func (f *fakeSupplierRepo) FindByCode(_ context.Context, code string) (*Supplier, error) {
 	for _, s := range f.items {
 		if s.Code == code {

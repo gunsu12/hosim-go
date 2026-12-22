@@ -47,30 +47,24 @@
 
   onMount(() => {
     if (highlightModuleId) {
-      const timer = setTimeout(() => {
-        const el = document.getElementById(`launcher-module-${highlightModuleId}`);
-        if (el) {
-          el.scrollIntoView({ behavior: "smooth", block: "center" });
-        } else if (savedScrollTop > 0) {
-          const mainEl = document.querySelector("main");
-          if (mainEl) mainEl.scrollTop = savedScrollTop;
-        }
-      }, 80);
+      const el = document.getElementById(`launcher-module-${highlightModuleId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: "instant", block: "center" });
+      } else if (savedScrollTop > 0) {
+        const mainEl = document.querySelector("main");
+        if (mainEl) mainEl.scrollTop = savedScrollTop;
+      }
 
       const fadeTimer = setTimeout(() => {
         activeHighlight = null;
       }, 2500);
 
       return () => {
-        clearTimeout(timer);
         clearTimeout(fadeTimer);
       };
     } else if (savedScrollTop > 0) {
-      const timer = setTimeout(() => {
-        const mainEl = document.querySelector("main");
-        if (mainEl) mainEl.scrollTop = savedScrollTop;
-      }, 80);
-      return () => clearTimeout(timer);
+      const mainEl = document.querySelector("main");
+      if (mainEl) mainEl.scrollTop = savedScrollTop;
     }
   });
 

@@ -26,6 +26,10 @@ import (
 	"hosim-go/internal/finance/priceschema"
 	"hosim-go/internal/finance/tariffclass"
 	"hosim-go/internal/finance/tariffcomponent"
+	"hosim-go/internal/finance/treasury"
+	treasuryadapter "hosim-go/internal/finance/treasury/adapter"
+	treasurypersistence "hosim-go/internal/finance/treasury/persistence"
+	treasuryhttp "hosim-go/internal/finance/treasury/transport/http"
 	"hosim-go/internal/inventory"
 	"hosim-go/internal/middleware"
 	"hosim-go/internal/organization/department"
@@ -356,6 +360,45 @@ func main() {
 	)
 	invoiceHandler := invoice.NewHandler(invoiceService)
 
+	// Keuangan & Treasury (AP Payment & Supplier Disbursement)
+	treasuryRepo := treasurypersistence.NewRepository(db)
+	treasuryNumbering := treasurypersistence.NewNumberGenerator(db)
+	treasurySupplierAdapter := treasuryadapter.NewSupplierAdapter(supplierService)
+	treasuryPayableReader := treasuryadapter.NewPayableInvoiceAdapter(invoiceService)
+	treasurySettlementPort := treasuryadapter.NewPayableSettlementAdapter(invoiceService)
+	treasuryAccountVerifier := treasuryadapter.NewAccountVerifierAdapter(accountService)
+	treasuryJournalAdapter := treasuryadapter.NewAccountingJournalAdapter(journalService)
+	treasuryAuditAdapter := treasuryadapter.NewAuditWriterAdapter(auditWriter)
+
+	treasuryOpts := []treasury.Option{
+		treasury.WithLocation(bizLoc),
+		treasury.WithMakerChecker(cfg.AccountingEnforceMakerChecker),
+	}
+
+	createAPPaymentUC := treasury.NewCreateAPPaymentDraft(txManager, treasuryRepo, treasuryRepo, treasuryNumbering, treasurySupplierAdapter, treasuryPayableReader, treasuryAccountVerifier, treasuryAuditAdapter, treasuryOpts...)
+	updateAPPaymentUC := treasury.NewUpdateAPPaymentDraft(txManager, treasuryRepo, treasuryRepo, treasurySupplierAdapter, treasuryPayableReader, treasuryAccountVerifier, treasuryAuditAdapter, treasuryOpts...)
+	submitAPPaymentUC := treasury.NewSubmitAPPayment(txManager, treasuryRepo, treasuryRepo, treasuryPayableReader, treasuryAccountVerifier, treasuryAuditAdapter, treasuryOpts...)
+	approveAPPaymentUC := treasury.NewApproveAPPayment(txManager, treasuryRepo, treasuryRepo, treasuryPayableReader, treasuryAuditAdapter, treasuryOpts...)
+	rejectAPPaymentUC := treasury.NewRejectAPPayment(txManager, treasuryRepo, treasuryAuditAdapter, treasuryOpts...)
+	returnAPPaymentUC := treasury.NewReturnAPPaymentForRevision(txManager, treasuryRepo, treasuryAuditAdapter, treasuryOpts...)
+	cancelAPPaymentUC := treasury.NewCancelAPPayment(txManager, treasuryRepo, treasuryAuditAdapter, treasuryOpts...)
+	postAPPaymentUC := treasury.NewPostAPPayment(txManager, treasuryRepo, treasurySettlementPort, treasuryAccountVerifier, treasuryJournalAdapter, treasuryAuditAdapter, treasuryOpts...)
+	voidAPPaymentUC := treasury.NewVoidAPPayment(txManager, treasuryRepo, treasurySettlementPort, treasuryJournalAdapter, treasuryAuditAdapter, treasuryOpts...)
+	treasuryQuerySvc := treasury.NewQueryService(treasuryRepo, treasuryRepo, treasurySupplierAdapter, treasuryPayableReader, treasuryAccountVerifier, treasuryOpts...)
+
+	treasuryHandler := treasuryhttp.NewHandler(
+		createAPPaymentUC,
+		updateAPPaymentUC,
+		submitAPPaymentUC,
+		approveAPPaymentUC,
+		rejectAPPaymentUC,
+		returnAPPaymentUC,
+		cancelAPPaymentUC,
+		postAPPaymentUC,
+		voidAPPaymentUC,
+		treasuryQuerySvc,
+	)
+
 	// 5. Inisialisasi Router Gin
 	r := gin.New()
 	r.Use(gin.Logger())
@@ -395,6 +438,12 @@ func main() {
 	r.GET("/health", healthHandler)
 
 	v1 := r.Group("/api/v1")
+	v1.Use(func(c *gin.Context) {
+		if c.Request.Body != nil {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2<<20)
+		}
+		c.Next()
+	})
 	{
 		v1.GET("/health", healthHandler)
 
@@ -431,6 +480,7 @@ func main() {
 			poHandler.RegisterRoutes(protected)
 			receiptHandler.RegisterRoutes(protected)
 			invoiceHandler.RegisterRoutes(protected)
+			treasuryHandler.RegisterRoutes(protected)
 		}
 	}
 

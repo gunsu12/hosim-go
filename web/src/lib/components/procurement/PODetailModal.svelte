@@ -14,8 +14,6 @@
     submitPurchaseOrder,
     approvePurchaseOrder,
     issuePurchaseOrder,
-    closePurchaseOrder,
-    cancelPurchaseOrder,
     getSupplierById,
   } from '$lib/api/procurement';
   import { getItemById, getItemProductLines } from '$lib/api/catalog';
@@ -25,6 +23,7 @@
   import M3Modal from '$lib/components/m3/M3Modal.svelte';
   import POPrintModal from './POPrintModal.svelte';
   import CloseAndNewPOModal from './CloseAndNewPOModal.svelte';
+  import POActionConfirmModal from './POActionConfirmModal.svelte';
   import {
     PO_STATUS_BADGE,
     PO_CATEGORY_LABEL,
@@ -72,7 +71,6 @@
   let printModalOpen = $state(false);
   let closeAndNewOpen = $state(false);
   let actionMode = $state<'close' | 'cancel' | null>(null);
-  let actionReason = $state('');
 
   const supplierMap = $derived(new Map(suppliers.map((s) => [s.id, s])));
   const storageMap = $derived(new Map(storages.map((s) => [s.id, s])));
@@ -107,7 +105,6 @@
         selectedPO = null;
         detailSupplier = null;
         actionMode = null;
-        actionReason = '';
         errorMsg = '';
       }
       return;
@@ -116,7 +113,6 @@
     let cancelled = false;
     errorMsg = '';
     actionMode = null;
-    actionReason = '';
     isLoadingDetail = true;
 
     (async () => {
@@ -169,15 +165,9 @@
     };
   });
 
-  async function runWorkflow(
-    action: 'submit' | 'approve' | 'issue' | 'close' | 'cancel',
-  ) {
+  async function runWorkflow(action: 'submit' | 'approve' | 'issue') {
     if (!selectedPO || isProcessing) return;
     errorMsg = '';
-    if (action === 'close' && !actionReason.trim()) {
-      errorMsg = 'Alasan penutupan wajib diisi.';
-      return;
-    }
     if (action === 'approve') {
       const ok = await confirmDialog({
         title: 'Setujui PO',
@@ -199,14 +189,6 @@
         onChanged(
           'PO / Surat Pesanan resmi diterbitkan ke pemasok dan siap diterima di gudang.',
         );
-      } else if (action === 'close') {
-        selectedPO = await closePurchaseOrder(selectedPO.id, actionReason.trim());
-        actionMode = null;
-        onChanged('PO berhasil ditutup.');
-      } else if (action === 'cancel') {
-        selectedPO = await cancelPurchaseOrder(selectedPO.id, actionReason.trim());
-        actionMode = null;
-        onChanged('PO berhasil dibatalkan.');
       }
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Gagal menjalankan aksi PO';
@@ -224,6 +206,7 @@
     : ''}
   size="4xl"
   icon={ShoppingCart}
+  closeOnEscape={!actionMode && !printModalOpen && !closeAndNewOpen}
   {onClose}
 >
   {#if isLoadingDetail}
@@ -774,40 +757,6 @@
           </span>
         </div>
       </div>
-
-      {#if actionMode}
-        <div
-          class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex flex-col gap-2"
-        >
-          <label
-            for="po-reason"
-            class="font-semibold text-[#1f1f1f] dark:text-[#e3e3e3]"
-          >
-            {actionMode === 'close'
-              ? 'Alasan Penutupan PO (Close Short)'
-              : 'Alasan Pembatalan PO'}
-          </label>
-          <input
-            id="po-reason"
-            type="text"
-            bind:value={actionReason}
-            class="h-9 px-3 rounded-lg bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]"
-          />
-          <div class="flex justify-end gap-2">
-            <M3Button
-              variant="text"
-              size="sm"
-              disabled={isProcessing}
-              onclick={() => (actionMode = null)}
-            >
-              Batal
-            </M3Button>
-            <M3Button size="sm" disabled={isProcessing} onclick={() => runWorkflow(actionMode!)}>
-              {isProcessing ? 'Memproses...' : 'Konfirmasi'}
-            </M3Button>
-          </div>
-        </div>
-      {/if}
     </div>
   {/if}
 
@@ -882,4 +831,15 @@
     onChanged(`PO ${res.closed_po.po_number} ditutup dan Draft pengganti ${res.new_po.po_number} berhasil dibuat.`);
   }}
   onClose={() => (closeAndNewOpen = false)}
+/>
+
+<POActionConfirmModal
+  isOpen={actionMode !== null}
+  mode={actionMode}
+  po={selectedPO}
+  onCompleted={(updated, message) => {
+    selectedPO = updated;
+    onChanged(message);
+  }}
+  onClose={() => (actionMode = null)}
 />

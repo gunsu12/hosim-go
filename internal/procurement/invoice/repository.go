@@ -18,7 +18,9 @@ type Repository interface {
 	NextNumber(ctx context.Context, date time.Time) (string, error)
 	Create(ctx context.Context, inv *PurchaseInvoice) error
 	FindByID(ctx context.Context, id string) (*PurchaseInvoice, error)
+	FindByIDs(ctx context.Context, ids []string) ([]PurchaseInvoice, error)
 	FindByIDForUpdate(ctx context.Context, id string) (*PurchaseInvoice, error)
+	LockByIDsForUpdate(ctx context.Context, ids []string) error
 	FindByIdempotencyKey(ctx context.Context, key string) (*PurchaseInvoice, error)
 	ExistsVendorInvoiceNumber(ctx context.Context, supplierID, vendorInvoiceNo string) (bool, error)
 	List(ctx context.Context, params ListParams) ([]PurchaseInvoice, int64, error)
@@ -29,7 +31,13 @@ type Repository interface {
 	UpdatePayment(ctx context.Context, inv *PurchaseInvoice) error
 
 	FindSettlementByIdempotencyKey(ctx context.Context, key string) (*PurchaseInvoiceSettlement, error)
+	FindSettlementByIDForUpdate(ctx context.Context, id string) (*PurchaseInvoiceSettlement, error)
+	FindSettlementByReversalIdempotencyKey(ctx context.Context, key string) (*PurchaseInvoiceSettlement, error)
 	CreateSettlement(ctx context.Context, s *PurchaseInvoiceSettlement) error
+	MarkSettlementReversed(ctx context.Context, s *PurchaseInvoiceSettlement) error
+
+	GetPayableAging(ctx context.Context, asOfDate time.Time, supplierID *string) ([]procurement.PayableAgingRow, error)
+	GetPayableSummaryKPI(ctx context.Context, asOfDate time.Time) (*procurement.PayableKPI, error)
 }
 
 type gormRepository struct {
@@ -63,6 +71,30 @@ func (r *gormRepository) FindByID(ctx context.Context, id string) (*PurchaseInvo
 		return nil, err
 	}
 	return &inv, nil
+}
+
+func (r *gormRepository) FindByIDs(ctx context.Context, ids []string) ([]PurchaseInvoice, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var rows []PurchaseInvoice
+	if err := r.conn(ctx).Where("id IN ?", ids).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func (r *gormRepository) LockByIDsForUpdate(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	var lockedIDs []string
+	return r.conn(ctx).
+		Model(&PurchaseInvoice{}).
+		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("id IN ?", ids).
+		Order("id ASC").
+		Pluck("id", &lockedIDs).Error
 }
 
 func (r *gormRepository) FindByIDForUpdate(ctx context.Context, id string) (*PurchaseInvoice, error) {
@@ -215,8 +247,164 @@ func (r *gormRepository) FindSettlementByIdempotencyKey(ctx context.Context, key
 	return &s, nil
 }
 
+func (r *gormRepository) FindSettlementByIDForUpdate(ctx context.Context, id string) (*PurchaseInvoiceSettlement, error) {
+	var s PurchaseInvoiceSettlement
+	err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&s, "id = ?", id).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, procurement.ErrPayableSettlementNotFound
+		}
+		return nil, err
+	}
+	return &s, nil
+}
+
+func (r *gormRepository) FindSettlementByReversalIdempotencyKey(ctx context.Context, key string) (*PurchaseInvoiceSettlement, error) {
+	var s PurchaseInvoiceSettlement
+	err := r.conn(ctx).Where("reversal_idempotency_key = ?", key).First(&s).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &s, nil
+}
+
 func (r *gormRepository) CreateSettlement(ctx context.Context, s *PurchaseInvoiceSettlement) error {
 	return r.conn(ctx).Create(s).Error
+}
+
+func (r *gormRepository) MarkSettlementReversed(ctx context.Context, s *PurchaseInvoiceSettlement) error {
+	res := r.conn(ctx).
+		Model(&PurchaseInvoiceSettlement{}).
+		Where("id = ? AND is_reversed = ?", s.ID, false).
+		Updates(map[string]any{
+			"is_reversed":              true,
+			"reversal_date":            s.ReversalDate,
+			"reversed_at":              s.ReversedAt,
+			"reversed_by":              s.ReversedBy,
+			"reversal_reason":          s.ReversalReason,
+			"reversal_idempotency_key": s.ReversalIdempotencyKey,
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return procurement.ErrPayableSettlementAlreadyReversed
+	}
+	return nil
+}
+
+func (r *gormRepository) GetPayableAging(ctx context.Context, asOfDate time.Time, supplierID *string) ([]procurement.PayableAgingRow, error) {
+	asOf := asOfDate.Format("2006-01-02")
+	var args []any
+	args = append(args, asOf, asOf, asOf)
+
+	supplierFilter := ""
+	if supplierID != nil && strings.TrimSpace(*supplierID) != "" {
+		supplierFilter = "AND pi.supplier_id = ?"
+		args = append(args, strings.TrimSpace(*supplierID))
+	}
+
+	// Parameter posisi untuk DATEDIFF/CASE:
+	// ?1 = asOf (settled payment_date <= asOf)
+	// ?2 = asOf (reversal_date > asOf)
+	// ?3 = asOf (invoice_date <= asOf)
+	// ?4 (opsional) = supplierID
+	// ?5.. = asOf pada perhitungan bucket umur hutang
+	query := `
+		WITH open_inv AS (
+			SELECT
+				pi.id,
+				pi.supplier_id,
+				s.code AS supplier_code,
+				s.name AS supplier_name,
+				pi.due_date,
+				(pi.total_amount - COALESCE(SUM(
+					CASE
+						WHEN st.id IS NOT NULL
+						 AND st.payment_date <= ?::date
+						 AND (st.is_reversed = FALSE OR (st.reversal_date IS NOT NULL AND st.reversal_date > ?::date))
+						THEN st.amount
+						ELSE 0
+					END
+				), 0)) AS open_amount
+			FROM purchase_invoices pi
+			JOIN suppliers s ON s.id = pi.supplier_id
+			LEFT JOIN purchase_invoice_settlements st ON st.purchase_invoice_id = pi.id
+			WHERE pi.deleted_at IS NULL
+			  AND pi.status = 'POSTED'
+			  AND pi.invoice_date <= ?::date
+			  ` + supplierFilter + `
+			GROUP BY pi.id, pi.supplier_id, s.code, s.name, pi.due_date, pi.total_amount
+		)
+		SELECT
+			supplier_id,
+			supplier_code,
+			supplier_name,
+			COUNT(*) AS invoice_count,
+			COALESCE(SUM(CASE WHEN due_date >= ?::date THEN open_amount ELSE 0 END), 0) AS not_yet_due,
+			COALESCE(SUM(CASE WHEN (?::date - due_date) BETWEEN 1 AND 30 THEN open_amount ELSE 0 END), 0) AS days_1_to_30,
+			COALESCE(SUM(CASE WHEN (?::date - due_date) BETWEEN 31 AND 60 THEN open_amount ELSE 0 END), 0) AS days_31_to_60,
+			COALESCE(SUM(CASE WHEN (?::date - due_date) BETWEEN 61 AND 90 THEN open_amount ELSE 0 END), 0) AS days_61_to_90,
+			COALESCE(SUM(CASE WHEN (?::date - due_date) > 90 THEN open_amount ELSE 0 END), 0) AS over_90_days,
+			COALESCE(SUM(open_amount), 0) AS total_amount
+		FROM open_inv
+		WHERE open_amount > 0
+		GROUP BY supplier_id, supplier_code, supplier_name
+		ORDER BY total_amount DESC, supplier_name ASC
+		LIMIT 1000
+	`
+	args = append(args, asOf, asOf, asOf, asOf, asOf)
+
+	var rows []procurement.PayableAgingRow
+	if err := r.conn(ctx).Raw(query, args...).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func (r *gormRepository) GetPayableSummaryKPI(ctx context.Context, asOfDate time.Time) (*procurement.PayableKPI, error) {
+	asOf := asOfDate.Format("2006-01-02")
+	weekEnd := asOfDate.AddDate(0, 0, 7).Format("2006-01-02")
+
+	query := `
+		WITH open_inv AS (
+			SELECT
+				pi.id,
+				pi.due_date,
+				(pi.total_amount - COALESCE(SUM(
+					CASE
+						WHEN st.id IS NOT NULL
+						 AND st.payment_date <= ?::date
+						 AND (st.is_reversed = FALSE OR (st.reversal_date IS NOT NULL AND st.reversal_date > ?::date))
+						THEN st.amount
+						ELSE 0
+					END
+				), 0)) AS open_amount
+			FROM purchase_invoices pi
+			LEFT JOIN purchase_invoice_settlements st ON st.purchase_invoice_id = pi.id
+			WHERE pi.deleted_at IS NULL
+			  AND pi.status = 'POSTED'
+			  AND pi.invoice_date <= ?::date
+			GROUP BY pi.id, pi.due_date, pi.total_amount
+		)
+		SELECT
+			COALESCE(SUM(open_amount), 0) AS total_open_payable,
+			COALESCE(SUM(CASE WHEN due_date = ?::date THEN open_amount ELSE 0 END), 0) AS due_today,
+			COALESCE(SUM(CASE WHEN due_date >= ?::date AND due_date <= ?::date THEN open_amount ELSE 0 END), 0) AS due_this_week,
+			COALESCE(SUM(CASE WHEN due_date < ?::date THEN open_amount ELSE 0 END), 0) AS total_overdue,
+			COUNT(*) AS open_invoice_count
+		FROM open_inv
+		WHERE open_amount > 0
+	`
+
+	var kpi procurement.PayableKPI
+	if err := r.conn(ctx).Raw(query, asOf, asOf, asOf, asOf, asOf, weekEnd, asOf).Scan(&kpi).Error; err != nil {
+		return nil, err
+	}
+	return &kpi, nil
 }
 
 func normPage(page, limit int) (int, int) {

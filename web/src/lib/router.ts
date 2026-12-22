@@ -54,6 +54,8 @@ export const ROUTE_MAP: Record<string, string> = {
   'finance-tariff-lookup': '/finance/tariff-lookup',
   'finance-tariff-class': '/finance/tariff-class',
   'finance-tariff-component': '/finance/tariff-component',
+  'finance-ap-payables': '/finance/ap-payables',
+  'finance-ap-payments': '/finance/ap-payments',
 
   // Accounting & Financial Management
   'accounting-coa': '/accounting/coa',

@@ -1,14 +1,35 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { Search, ChevronDown, Check, X, Loader2, BookOpen } from '@lucide/svelte';
-  import { getPostableAccounts } from '../api/accounting';
+  import { getPostableAccounts, getTreasuryAccounts } from '../api/accounting';
   import type { AccountRecord, AccountType } from '../types/accounting/account';
 
-  // Module-level shared cache for postable accounts
+  // Module-level shared cache for postable & treasury accounts
   let accountsCache: AccountRecord[] | null = null;
   let fetchPromise: Promise<AccountRecord[]> | null = null;
+  let treasuryCache: AccountRecord[] | null = null;
+  let fetchTreasuryPromise: Promise<AccountRecord[]> | null = null;
 
-  async function loadPostableAccounts(): Promise<AccountRecord[]> {
+  async function loadAccounts(onlyTreasury: boolean): Promise<AccountRecord[]> {
+    if (onlyTreasury) {
+      if (treasuryCache) return treasuryCache;
+      if (!fetchTreasuryPromise) {
+        fetchTreasuryPromise = getTreasuryAccounts()
+          .then((data) => {
+            treasuryCache = data || [];
+            return treasuryCache;
+          })
+          .catch((err) => {
+            console.error('Failed to load treasury accounts:', err);
+            return [];
+          })
+          .finally(() => {
+            fetchTreasuryPromise = null;
+          });
+      }
+      return fetchTreasuryPromise;
+    }
+
     if (accountsCache) return accountsCache;
     if (!fetchPromise) {
       fetchPromise = getPostableAccounts()
@@ -35,6 +56,7 @@
     required?: boolean;
     disabled?: boolean;
     preferredType?: AccountType | 'ALL';
+    onlyTreasury?: boolean;
     helperText?: string;
     allowManual?: boolean;
     onChange?: (code: string, account?: AccountRecord) => void;
@@ -48,6 +70,7 @@
     required = false,
     disabled = false,
     preferredType = 'ALL',
+    onlyTreasury = false,
     helperText = '',
     allowManual = true,
     onChange
@@ -90,12 +113,14 @@
   };
 
   onMount(() => {
-    if (preferredType && preferredType !== 'ALL') {
+    if (onlyTreasury) {
+      activeTypeFilter = 'ASSET';
+    } else if (preferredType && preferredType !== 'ALL') {
       activeTypeFilter = preferredType;
     }
 
     isLoading = true;
-    loadPostableAccounts().then((data) => {
+    loadAccounts(onlyTreasury).then((data) => {
       accounts = data;
       isLoading = false;
     });
@@ -185,9 +210,9 @@
 
 <div class="relative w-full text-xs" bind:this={containerEl}>
   {#if label}
-    <label for={id} class="block font-semibold text-[#444746] mb-1">
+    <label for={id} class="block font-semibold text-[#1f1f1f] dark:text-[#e3e3e3] text-xs mb-1">
       {label}
-      {#if required}<span class="text-[#c5221f]">*</span>{/if}
+      {#if required}<span class="text-rose-500">*</span>{/if}
     </label>
   {/if}
 
@@ -197,31 +222,31 @@
     tabindex={disabled ? -1 : 0}
     onclick={toggleOpen}
     onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleOpen(); } }}
-    class="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-white border border-[#e1e5ea] flex items-center justify-between gap-2 cursor-pointer transition-colors hover:border-[#b0b8c4] focus:outline-hidden focus:border-[#0b57d0] {disabled ? 'opacity-60 cursor-not-allowed bg-slate-50' : ''} {isOpen ? 'border-[#0b57d0] ring-1 ring-[#0b57d0]/20' : ''}"
+    class="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[#f0f4f9] dark:bg-[#28292a] border border-transparent flex items-center justify-between gap-2 cursor-pointer transition-colors hover:border-[#b0b8c4] dark:hover:border-[#444746] focus:outline-hidden focus:border-[#0b57d0] dark:focus:border-[#a8c7fa] {disabled ? 'opacity-60 cursor-not-allowed' : ''} {isOpen ? 'border-[#0b57d0] dark:border-[#a8c7fa] bg-white dark:bg-[#1e1f20] ring-1 ring-[#0b57d0]/20' : ''}"
   >
     <div class="flex items-center gap-2 flex-1 min-w-0">
       {#if selectedAccount}
-        <span class="font-mono font-bold text-xs text-[#0b57d0] shrink-0">
+        <span class="font-mono font-bold text-xs text-[#0b57d0] dark:text-[#a8c7fa] shrink-0">
           {selectedAccount.code}
         </span>
-        <span class="text-xs text-[#1f1f1f] truncate font-medium">
+        <span class="text-xs text-[#1f1f1f] dark:text-[#e3e3e3] truncate font-medium">
           {selectedAccount.name}
         </span>
         {@const cfg = accountTypeConfig[selectedAccount.type]}
-        {#if cfg}
+        {#if cfg && !onlyTreasury}
           <span class="px-1.5 py-0.2 rounded text-[10px] font-semibold border {cfg.badgeBg} shrink-0">
             {cfg.label}
           </span>
         {/if}
       {:else if value}
-        <span class="font-mono font-bold text-xs text-[#1f1f1f]">
+        <span class="font-mono font-bold text-xs text-[#1f1f1f] dark:text-[#e3e3e3]">
           {value}
         </span>
-        <span class="text-[11px] text-[#747775] italic shrink-0">
+        <span class="text-[11px] text-[#747775] dark:text-[#9aa0a6] italic shrink-0">
           (Kode manual)
         </span>
       {:else}
-        <span class="text-[#747775] text-xs">
+        <span class="text-[#747775] dark:text-[#9aa0a6] text-xs">
           {placeholder}
         </span>
       {/if}
@@ -251,24 +276,24 @@
   <!-- Dropdown Popover -->
   {#if isOpen}
     <div
-      class="absolute left-0 right-0 top-full mt-1.5 z-50 bg-white rounded-2xl border border-[#e1e5ea] shadow-xl p-2.5 flex flex-col gap-2 max-h-[340px] animate-in fade-in zoom-in-95 duration-100"
+      class="absolute left-0 right-0 top-full mt-1.5 z-50 bg-white dark:bg-[#1e1f20] rounded-2xl border border-[#e1e5ea] dark:border-[#3c4043] shadow-xl p-2.5 flex flex-col gap-2 max-h-[340px] animate-in fade-in zoom-in-95 duration-100"
     >
       <!-- Search Input -->
       <div class="relative flex items-center">
-        <Search class="w-3.5 h-3.5 text-[#747775] absolute left-2.5 pointer-events-none" />
+        <Search class="w-3.5 h-3.5 text-[#747775] dark:text-[#9aa0a6] absolute left-2.5 pointer-events-none" />
         <input
           bind:this={searchInputEl}
           type="text"
           bind:value={searchQuery}
           onkeydown={handleKeyDown}
-          placeholder="Cari nomor akun atau nama akun..."
-          class="w-full h-8 pl-8 pr-7 rounded-lg bg-[#f8fafd] border border-[#e1e5ea] text-xs focus:bg-white focus:border-[#0b57d0] focus:outline-hidden"
+          placeholder={onlyTreasury ? 'Cari akun kas / bank...' : 'Cari nomor akun atau nama akun...'}
+          class="w-full h-8 pl-8 pr-7 rounded-lg bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#3c4043] text-xs text-[#1f1f1f] dark:text-[#e3e3e3] focus:bg-white dark:focus:bg-[#1e1f20] focus:border-[#0b57d0] dark:focus:border-[#a8c7fa] focus:outline-hidden"
         />
         {#if searchQuery}
           <button
             type="button"
             onclick={() => searchQuery = ''}
-            class="absolute right-2 text-[#747775] hover:text-[#1f1f1f]"
+            class="absolute right-2 text-[#747775] hover:text-[#1f1f1f] dark:hover:text-[#e3e3e3]"
           >
             <X class="w-3 h-3" />
           </button>
@@ -276,11 +301,12 @@
       </div>
 
       <!-- Quick Type Filter Chips -->
+      {#if !onlyTreasury}
       <div class="flex items-center gap-1 overflow-x-auto pb-1 text-[11px] no-scrollbar">
         <button
           type="button"
           onclick={() => activeTypeFilter = 'ALL'}
-          class="px-2 py-0.5 rounded-full font-semibold transition-colors shrink-0 {activeTypeFilter === 'ALL' ? 'bg-[#0b57d0] text-white' : 'bg-[#f0f4f9] text-[#444746] hover:bg-[#e1e5ea]'}"
+          class="px-2 py-0.5 rounded-full font-semibold transition-colors shrink-0 {activeTypeFilter === 'ALL' ? 'bg-[#0b57d0] text-white' : 'bg-[#f0f4f9] dark:bg-[#28292a] text-[#444746] dark:text-[#c4c7c5] hover:bg-[#e1e5ea] dark:hover:bg-[#3c4043]'}"
         >
           Semua ({accounts.length})
         </button>
@@ -289,19 +315,20 @@
           <button
             type="button"
             onclick={() => activeTypeFilter = typeKey as AccountType}
-            class="px-2 py-0.5 rounded-full font-medium transition-colors shrink-0 {activeTypeFilter === typeKey ? 'bg-[#0b57d0] text-white' : 'bg-[#f0f4f9] text-[#444746] hover:bg-[#e1e5ea]'}"
+            class="px-2 py-0.5 rounded-full font-medium transition-colors shrink-0 {activeTypeFilter === typeKey ? 'bg-[#0b57d0] text-white' : 'bg-[#f0f4f9] dark:bg-[#28292a] text-[#444746] dark:text-[#c4c7c5] hover:bg-[#e1e5ea] dark:hover:bg-[#3c4043]'}"
           >
             {typeCfg.label} ({count})
           </button>
         {/each}
       </div>
+      {/if}
 
       <!-- Accounts List -->
-      <div class="overflow-y-auto max-h-[200px] flex flex-col gap-0.5 divide-y divide-[#f0f4f9]">
+      <div class="overflow-y-auto max-h-[200px] flex flex-col gap-0.5 divide-y divide-[#f0f4f9] dark:divide-[#2d2f31]">
         {#if filteredAccounts.length === 0}
-          <div class="p-3 text-center text-[#747775] flex flex-col items-center gap-1.5">
+          <div class="p-3 text-center text-[#747775] dark:text-[#9aa0a6] flex flex-col items-center gap-1.5">
             <BookOpen class="w-5 h-5 text-[#b0b8c4]" />
-            <span class="text-xs font-medium">Tidak ada akun COA yang cocok</span>
+            <span class="text-xs font-medium">{onlyTreasury ? 'Tidak ada akun kas/bank aktif' : 'Tidak ada akun COA yang cocok'}</span>
             {#if allowManual && searchQuery.trim()}
               <button
                 type="button"
@@ -319,25 +346,31 @@
             <button
               type="button"
               onclick={() => handleSelect(acc)}
-              class="w-full text-left p-2 rounded-xl flex items-center justify-between gap-2 transition-colors hover:bg-[#f0f4f9] cursor-pointer {isSelected ? 'bg-[#e8f0fe]/70 text-[#0b57d0]' : 'text-[#1f1f1f]'}"
+              class="w-full text-left p-2 rounded-xl flex items-center justify-between gap-2 transition-colors hover:bg-[#f0f4f9] dark:hover:bg-[#28292a] cursor-pointer {isSelected ? 'bg-[#e8f0fe]/70 dark:bg-[#0842a0]/30 text-[#0b57d0] dark:text-[#a8c7fa]' : 'text-[#1f1f1f] dark:text-[#e3e3e3]'}"
             >
               <div class="flex flex-col min-w-0">
                 <div class="flex items-center gap-2">
-                  <span class="font-mono font-bold text-xs text-[#0b57d0]">{acc.code}</span>
-                  {#if typeCfg}
+                  <span class="font-mono font-bold text-xs text-[#0b57d0] dark:text-[#a8c7fa]">{acc.code}</span>
+                  {#if typeCfg && !onlyTreasury}
                     <span class="px-1.5 py-0.2 rounded text-[10px] font-semibold border {typeCfg.badgeBg}">
                       {typeCfg.label}
                     </span>
                   {/if}
-                  <span class="text-[10px] text-[#747775]">
-                    {acc.position === 'DEBIT' ? 'D' : 'K'}
-                  </span>
+                  {#if acc.bank_name}
+                    <span class="text-[10px] text-[#747775] dark:text-[#9aa0a6]">
+                      {acc.bank_name}{acc.bank_account_number ? ` · ${acc.bank_account_number}` : ''}
+                    </span>
+                  {:else}
+                    <span class="text-[10px] text-[#747775] dark:text-[#9aa0a6]">
+                      {acc.position === 'DEBIT' ? 'D' : 'K'}
+                    </span>
+                  {/if}
                 </div>
-                <span class="text-xs font-medium text-[#1f1f1f] truncate mt-0.5">{acc.name}</span>
+                <span class="text-xs font-medium text-[#1f1f1f] dark:text-[#e3e3e3] truncate mt-0.5">{acc.name}</span>
               </div>
 
               {#if isSelected}
-                <Check class="w-4 h-4 text-[#0b57d0] shrink-0" />
+                <Check class="w-4 h-4 text-[#0b57d0] dark:text-[#a8c7fa] shrink-0" />
               {/if}
             </button>
           {/each}

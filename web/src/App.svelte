@@ -49,7 +49,9 @@
     FinanceTariffClassPage,
     FinanceTariffComponentPage,
     FinanceCustomerPage,
-    FinanceCustomerContractPage
+    FinanceCustomerContractPage,
+    FinanceAPPayablesPage,
+    FinanceAPPaymentsPage
   } from '$lib/pages/finance';
 
   // Domain Auth & User Management Pages
@@ -259,6 +261,10 @@
           <FinanceTariffClassPage />
         {:else if activeNav === 'finance-tariff-component'}
           <FinanceTariffComponentPage />
+        {:else if activeNav === 'finance-ap-payables'}
+          <FinanceAPPayablesPage />
+        {:else if activeNav === 'finance-ap-payments'}
+          <FinanceAPPaymentsPage />
         {:else if activeNav === 'master-item'}
           <ItemPage />
         {:else if activeNav === 'master-coa' || activeNav === 'accounting-coa'}

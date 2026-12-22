@@ -21,6 +21,7 @@ type mockAccountRepo struct {
 	deleteWithParentCheckFn   func(ctx context.Context, id string, parentID *string, deletedBy string) error
 	findByIDFn                func(ctx context.Context, id string) (*account.ChartOfAccount, error)
 	findByCodeFn              func(ctx context.Context, code string) (*account.ChartOfAccount, error)
+	findByCodesFn             func(ctx context.Context, codes []string) ([]account.ChartOfAccount, error)
 	findAllFn                 func(ctx context.Context, params account.AccountListParams) ([]account.ChartOfAccount, int64, error)
 	findAllRawFn              func(ctx context.Context, activeOnly bool) ([]account.ChartOfAccount, error)
 	findChildrenCountFn       func(ctx context.Context, parentID string) (int64, error)
@@ -77,6 +78,13 @@ func (m *mockAccountRepo) FindByCode(ctx context.Context, code string) (*account
 		return m.findByCodeFn(ctx, code)
 	}
 	return nil, gorm.ErrRecordNotFound
+}
+
+func (m *mockAccountRepo) FindByCodes(ctx context.Context, codes []string) ([]account.ChartOfAccount, error) {
+	if m.findByCodesFn != nil {
+		return m.findByCodesFn(ctx, codes)
+	}
+	return nil, nil
 }
 
 func (m *mockAccountRepo) FindAll(ctx context.Context, params account.AccountListParams) ([]account.ChartOfAccount, int64, error) {

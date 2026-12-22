@@ -8,7 +8,8 @@
     Package,
     Stethoscope,
     Receipt,
-    Settings,
+    Tag,
+    Layers,
     Boxes,
     CheckCircle2,
     AlertCircle,
@@ -34,13 +35,20 @@
   import ItemDetailModal from "./components/ItemDetailModal.svelte";
   import ItemFormModal from "./components/ItemFormModal.svelte";
   import ItemDeleteModal from "./components/ItemDeleteModal.svelte";
-  import ItemConfigTab from "./components/ItemConfigTab.svelte";
+  import ItemCategoryTab from "./components/ItemCategoryTab.svelte";
+  import ItemProductLineTab from "./components/ItemProductLineTab.svelte";
 
   // ==========================================
   // STATE MANAGEMENT
   // ==========================================
 
-  let activeTab = $state<ItemType | "ALL" | "CONFIG">("ALL");
+  type PageTab = ItemType | "ALL" | "CATEGORIES" | "PRODUCT_LINES";
+
+  let activeTab = $state<PageTab>("ALL");
+  const isCatalogTab = $derived(
+    activeTab !== "CATEGORIES" && activeTab !== "PRODUCT_LINES",
+  );
+  const activeTabButtonId = $derived(`item-tab-${activeTab.toLowerCase()}`);
   let searchQuery = $state("");
   let filterCategoryId = $state<string>("");
   let filterProductLineId = $state<string>("");
@@ -58,6 +66,7 @@
 
   // Loading & Feedback
   let isLoading = $state(false);
+  let isRefLoading = $state(false);
   let isActionLoading = $state(false);
   let successMessage = $state<string | null>(null);
   let errorMessage = $state<string | null>(null);
@@ -119,7 +128,7 @@
     isLoading = true;
     try {
       const typeParam =
-        activeTab !== "ALL" && activeTab !== "CONFIG" ? activeTab : undefined;
+        activeTab !== "ALL" && isCatalogTab ? activeTab : undefined;
       const res = await getItems({
         page: currentPage,
         limit: pageSize,
@@ -142,6 +151,7 @@
   }
 
   async function loadReferences() {
+    isRefLoading = true;
     try {
       const [catRes, plRes] = await Promise.all([
         getItemCategories({ limit: 100 }),
@@ -151,6 +161,16 @@
       productLines = plRes.data;
     } catch (err: any) {
       console.error("Gagal memuat data referensi kategori & lini produk", err);
+    } finally {
+      isRefLoading = false;
+    }
+  }
+
+  function handleRefresh() {
+    if (isCatalogTab) {
+      loadItems();
+    } else {
+      loadReferences();
     }
   }
 
@@ -159,13 +179,11 @@
     loadItems();
   });
 
-  // Re-fetch when tab changes
+  // Re-fetch when switching between catalog tabs
   $effect(() => {
-    if (activeTab) {
+    if (isCatalogTab && activeTab) {
       currentPage = 1;
-      if (activeTab !== "CONFIG") {
-        loadItems();
-      }
+      loadItems();
     }
   });
 
@@ -183,9 +201,7 @@
     selectedEditItem = null;
     formTargetType =
       type ||
-      (activeTab !== "ALL" && activeTab !== "CONFIG"
-        ? activeTab
-        : "MEDICATION");
+      (activeTab !== "ALL" && isCatalogTab ? activeTab : "MEDICATION");
     showFormModal = true;
   }
 
@@ -280,14 +296,14 @@
     <!-- Top Action Buttons -->
     <div class="flex items-center gap-2 flex-wrap">
       <button
-        onclick={loadItems}
-        disabled={isLoading}
+        onclick={handleRefresh}
+        disabled={isCatalogTab ? isLoading : isRefLoading}
         type="button"
         class="h-10 px-3.5 rounded-xl border border-[#e1e5ea] dark:border-[#444746] bg-white dark:bg-[#1e1f20] text-[#444746] dark:text-[#c4c7c5] hover:bg-[#f8fafd] dark:hover:bg-[#282a2c] text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer shadow-xs"
         title="Muat ulang data"
       >
         <RefreshCw
-          class="w-3.5 h-3.5 {isLoading ? 'animate-spin text-[#0b57d0] dark:text-blue-400' : ''}"
+          class="w-3.5 h-3.5 {(isCatalogTab ? isLoading : isRefLoading) ? 'animate-spin text-[#0b57d0] dark:text-blue-400' : ''}"
         />
         <span>Refresh</span>
       </button>
@@ -306,26 +322,36 @@
 
   <!-- Navigation Category Tabs -->
   <div
-    class="flex items-center justify-between border-b border-[#e1e5ea] dark:border-[#444746] pb-1 gap-2 overflow-x-auto"
+    class="flex items-center justify-between border-b border-[#e1e5ea] dark:border-[#444746] gap-2 overflow-x-auto"
   >
-    <div class="flex items-center gap-1.5">
+    <div
+      role="tablist"
+      aria-label="Navigasi katalog item dan master referensi"
+      class="flex items-center gap-1 pb-0.5 shrink-0"
+    >
       <button
+        id="item-tab-all"
         type="button"
+        role="tab"
+        aria-selected={activeTab === "ALL"}
         onclick={() => (activeTab = "ALL")}
-        class="px-4 py-2 text-xs font-medium rounded-xl transition-all cursor-pointer {activeTab ===
-        "ALL"
-          ? 'bg-[#0b57d0] text-white shadow-xs'
+        class="item-page-tab relative px-3.5 py-2 text-xs font-medium rounded-t-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer {activeTab ===
+        'ALL'
+          ? 'text-[#0b57d0] dark:text-blue-400 bg-[#0b57d0]/8 dark:bg-[#0b57d0]/15'
           : 'text-[#444746] dark:text-[#c4c7c5] hover:bg-[#f0f4f9] dark:hover:bg-[#282a2c]'}"
       >
         Semua Item ({totalItems})
       </button>
 
       <button
+        id="item-tab-medication"
         type="button"
+        role="tab"
+        aria-selected={activeTab === "MEDICATION"}
         onclick={() => (activeTab = "MEDICATION")}
-        class="px-4 py-2 text-xs font-medium rounded-xl transition-all flex items-center gap-1.5 cursor-pointer {activeTab ===
-        "MEDICATION"
-          ? 'bg-emerald-600 text-white shadow-xs'
+        class="item-page-tab relative px-3.5 py-2 text-xs font-medium rounded-t-xl transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer {activeTab ===
+        'MEDICATION'
+          ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/35'
           : 'text-[#444746] dark:text-[#c4c7c5] hover:bg-[#f0f4f9] dark:hover:bg-[#282a2c]'}"
       >
         <Pill class="w-3.5 h-3.5" />
@@ -333,11 +359,14 @@
       </button>
 
       <button
+        id="item-tab-general"
         type="button"
+        role="tab"
+        aria-selected={activeTab === "GENERAL"}
         onclick={() => (activeTab = "GENERAL")}
-        class="px-4 py-2 text-xs font-medium rounded-xl transition-all flex items-center gap-1.5 cursor-pointer {activeTab ===
-        "GENERAL"
-          ? 'bg-amber-600 text-white shadow-xs'
+        class="item-page-tab relative px-3.5 py-2 text-xs font-medium rounded-t-xl transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer {activeTab ===
+        'GENERAL'
+          ? 'text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/35'
           : 'text-[#444746] dark:text-[#c4c7c5] hover:bg-[#f0f4f9] dark:hover:bg-[#282a2c]'}"
       >
         <Package class="w-3.5 h-3.5" />
@@ -345,11 +374,14 @@
       </button>
 
       <button
+        id="item-tab-asset"
         type="button"
+        role="tab"
+        aria-selected={activeTab === "ASSET"}
         onclick={() => (activeTab = "ASSET")}
-        class="px-4 py-2 text-xs font-medium rounded-xl transition-all flex items-center gap-1.5 cursor-pointer {activeTab ===
-        "ASSET"
-          ? 'bg-indigo-600 text-white shadow-xs'
+        class="item-page-tab relative px-3.5 py-2 text-xs font-medium rounded-t-xl transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer {activeTab ===
+        'ASSET'
+          ? 'text-indigo-700 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/35'
           : 'text-[#444746] dark:text-[#c4c7c5] hover:bg-[#f0f4f9] dark:hover:bg-[#282a2c]'}"
       >
         <Stethoscope class="w-3.5 h-3.5" />
@@ -357,114 +389,169 @@
       </button>
 
       <button
+        id="item-tab-tariff"
         type="button"
+        role="tab"
+        aria-selected={activeTab === "TARIFF"}
         onclick={() => (activeTab = "TARIFF")}
-        class="px-4 py-2 text-xs font-medium rounded-xl transition-all flex items-center gap-1.5 cursor-pointer {activeTab ===
-        "TARIFF"
-          ? 'bg-blue-600 text-white shadow-xs'
+        class="item-page-tab relative px-3.5 py-2 text-xs font-medium rounded-t-xl transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer {activeTab ===
+        'TARIFF'
+          ? 'text-blue-700 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/35'
           : 'text-[#444746] dark:text-[#c4c7c5] hover:bg-[#f0f4f9] dark:hover:bg-[#282a2c]'}"
       >
         <Receipt class="w-3.5 h-3.5" />
         <span>Tarif Layanan</span>
       </button>
 
+      <span
+        aria-hidden="true"
+        class="w-px h-5 bg-[#e1e5ea] dark:bg-[#444746] mx-1.5 shrink-0"
+      ></span>
+
       <button
+        id="item-tab-categories"
         type="button"
-        onclick={() => (activeTab = "CONFIG")}
-        class="px-4 py-2 text-xs font-medium rounded-xl transition-all flex items-center gap-1.5 cursor-pointer {activeTab ===
-        "CONFIG"
-          ? 'bg-purple-600 text-white shadow-xs'
+        role="tab"
+        aria-selected={activeTab === "CATEGORIES"}
+        onclick={() => (activeTab = "CATEGORIES")}
+        class="item-page-tab relative px-3.5 py-2 text-xs font-medium rounded-t-xl transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer {activeTab ===
+        'CATEGORIES'
+          ? 'text-purple-700 dark:text-purple-400 bg-purple-50 dark:bg-purple-950/35'
           : 'text-[#444746] dark:text-[#c4c7c5] hover:bg-[#f0f4f9] dark:hover:bg-[#282a2c]'}"
       >
-        <Settings class="w-3.5 h-3.5" />
-        <span>Kategori & Lini Produk</span>
+        <Tag class="w-3.5 h-3.5" />
+        <span>Kategori Item</span>
+        <span
+          class="px-1.5 py-0.5 rounded-full text-[10px] font-mono leading-none {activeTab ===
+          'CATEGORIES'
+            ? 'bg-purple-600/15 text-purple-800 dark:text-purple-300'
+            : 'bg-[#e9eef6] dark:bg-[#2b2b2b] text-[#444746] dark:text-[#c4c7c5]'}"
+        >
+          {categories.length}
+        </span>
+      </button>
+
+      <button
+        id="item-tab-product_lines"
+        type="button"
+        role="tab"
+        aria-selected={activeTab === "PRODUCT_LINES"}
+        onclick={() => (activeTab = "PRODUCT_LINES")}
+        class="item-page-tab relative px-3.5 py-2 text-xs font-medium rounded-t-xl transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer {activeTab ===
+        'PRODUCT_LINES'
+          ? 'text-teal-700 dark:text-teal-400 bg-teal-50 dark:bg-teal-950/35'
+          : 'text-[#444746] dark:text-[#c4c7c5] hover:bg-[#f0f4f9] dark:hover:bg-[#282a2c]'}"
+      >
+        <Layers class="w-3.5 h-3.5" />
+        <span>Lini Produk</span>
+        <span
+          class="px-1.5 py-0.5 rounded-full text-[10px] font-mono leading-none {activeTab ===
+          'PRODUCT_LINES'
+            ? 'bg-teal-600/15 text-teal-800 dark:text-teal-300'
+            : 'bg-[#e9eef6] dark:bg-[#2b2b2b] text-[#444746] dark:text-[#c4c7c5]'}"
+        >
+          {productLines.length}
+        </span>
       </button>
     </div>
 
-    {#if activeTab !== "CONFIG"}
-      <div class="text-xs text-[#747775] dark:text-[#c4c7c5] shrink-0 font-mono">
+    {#if isCatalogTab}
+      <div class="text-xs text-[#747775] dark:text-[#c4c7c5] shrink-0 font-mono pb-1">
         Halaman {currentPage} dari {totalPages}
       </div>
     {/if}
   </div>
 
   <!-- TAB VIEW 1: ITEM CATALOG TABLE -->
-  {#if activeTab !== "CONFIG"}
-    <!-- Search and Filter Bar -->
-    <div
-      class="flex flex-wrap items-center justify-between gap-3 bg-[#f8fafd] dark:bg-[#1e1f20] p-3 rounded-2xl border border-[#e1e5ea] dark:border-[#444746]"
-    >
-      <div class="flex-1 min-w-[240px] relative">
-        <Search
-          class="w-4 h-4 text-[#747775] dark:text-[#c4c7c5] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-        />
-        <input
-          type="text"
-          bind:value={searchQuery}
-          onkeydown={(e) => e.key === "Enter" && loadItems()}
-          placeholder="Cari kode SKU/KFA, nama item, atau nama generik (tekan Enter)..."
-          class="w-full h-10 pl-10 pr-4 rounded-xl bg-white dark:bg-[#2b2b2b] border border-[#e1e5ea] dark:border-[#444746] focus:border-[#0b57d0] text-xs text-[#1f1f1f] dark:text-[#e3e3e3] focus:outline-none transition-all shadow-2xs"
-        />
+  {#if isCatalogTab}
+    <div role="tabpanel" aria-labelledby={activeTabButtonId} class="flex flex-col gap-5">
+      <!-- Search and Filter Bar -->
+      <div
+        class="flex flex-wrap items-center justify-between gap-3 bg-[#f8fafd] dark:bg-[#1e1f20] p-3 rounded-2xl border border-[#e1e5ea] dark:border-[#444746]"
+      >
+        <div class="flex-1 min-w-[240px] relative">
+          <Search
+            class="w-4 h-4 text-[#747775] dark:text-[#c4c7c5] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+          />
+          <input
+            type="text"
+            bind:value={searchQuery}
+            onkeydown={(e) => e.key === "Enter" && loadItems()}
+            placeholder="Cari kode SKU/KFA, nama item, atau nama generik (tekan Enter)..."
+            class="w-full h-10 pl-10 pr-4 rounded-xl bg-white dark:bg-[#2b2b2b] border border-[#e1e5ea] dark:border-[#444746] focus:border-[#0b57d0] text-xs text-[#1f1f1f] dark:text-[#e3e3e3] focus:outline-none transition-all shadow-2xs"
+          />
+        </div>
+
+        <div class="flex items-center gap-2 flex-wrap">
+          <!-- Filter Kategori -->
+          <div class="w-48">
+            <M3Select
+              bind:value={filterCategoryId}
+              options={categoryFilterOptions}
+              onchange={loadItems}
+              placeholder="Semua Kategori"
+            />
+          </div>
+
+          <!-- Filter Lini Produk -->
+          <div class="w-48">
+            <M3Select
+              bind:value={filterProductLineId}
+              options={productLineFilterOptions}
+              onchange={loadItems}
+              placeholder="Semua Lini Produk"
+            />
+          </div>
+
+          <!-- Filter Status -->
+          <div class="w-36">
+            <M3Select
+              bind:value={filterStatus}
+              options={statusFilterOptions}
+              onchange={loadItems}
+              placeholder="Semua Status"
+            />
+          </div>
+        </div>
       </div>
 
-      <div class="flex items-center gap-2 flex-wrap">
-        <!-- Filter Kategori -->
-        <div class="w-48">
-          <M3Select
-            bind:value={filterCategoryId}
-            options={categoryFilterOptions}
-            onchange={loadItems}
-            placeholder="Semua Kategori"
-          />
-        </div>
-
-        <!-- Filter Lini Produk -->
-        <div class="w-48">
-          <M3Select
-            bind:value={filterProductLineId}
-            options={productLineFilterOptions}
-            onchange={loadItems}
-            placeholder="Semua Lini Produk"
-          />
-        </div>
-
-        <!-- Filter Status -->
-        <div class="w-36">
-          <M3Select
-            bind:value={filterStatus}
-            options={statusFilterOptions}
-            onchange={loadItems}
-            placeholder="Semua Status"
-          />
-        </div>
-      </div>
+      <!-- Data Table Subcomponent -->
+      <ItemTable
+        {items}
+        {isLoading}
+        {currentPage}
+        {totalPages}
+        {totalItems}
+        onPageChange={(p) => {
+          currentPage = p;
+          loadItems();
+        }}
+        onViewDetail={handleOpenDetail}
+        onEdit={handleOpenEdit}
+        onDelete={handleOpenDelete}
+        onCreate={() => handleOpenCreate()}
+      />
     </div>
 
-    <!-- Data Table Subcomponent -->
-    <ItemTable
-      {items}
-      {isLoading}
-      {currentPage}
-      {totalPages}
-      {totalItems}
-      onPageChange={(p) => {
-        currentPage = p;
-        loadItems();
-      }}
-      onViewDetail={handleOpenDetail}
-      onEdit={handleOpenEdit}
-      onDelete={handleOpenDelete}
-      onCreate={() => handleOpenCreate()}
-    />
+    <!-- TAB VIEW 2: MASTER KATEGORI ITEM -->
+  {:else if activeTab === "CATEGORIES"}
+    <div role="tabpanel" aria-labelledby="item-tab-categories">
+      <ItemCategoryTab
+        {categories}
+        onRefresh={loadReferences}
+        {showToast}
+      />
+    </div>
 
-    <!-- TAB VIEW 2: KELOLA KATEGORI & LINI PRODUK (CONFIG) -->
+    <!-- TAB VIEW 3: MASTER LINI PRODUK PERSEDIAAN -->
   {:else}
-    <ItemConfigTab
-      {categories}
-      {productLines}
-      onRefresh={loadReferences}
-      {showToast}
-    />
+    <div role="tabpanel" aria-labelledby="item-tab-product_lines">
+      <ItemProductLineTab
+        {productLines}
+        onRefresh={loadReferences}
+        {showToast}
+      />
+    </div>
   {/if}
 </div>
 
@@ -508,3 +595,13 @@
   onClose={() => (showDeleteModal = false)}
   onConfirm={handleConfirmDelete}
 />
+
+<style>
+  .item-page-tab[aria-selected="true"]::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0;
+    border-block-end: 2.5px solid currentColor;
+    border-radius: 999px;
+  }
+</style>

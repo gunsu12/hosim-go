@@ -27,6 +27,11 @@ type Reader interface {
 	GetSupplierInfo(ctx context.Context, id string) (*SupplierSummary, error)
 }
 
+// BatchReader adalah kontrak baca batch supplier untuk menghindari N+1 query lintas modul.
+type BatchReader interface {
+	GetSuppliersByIDs(ctx context.Context, ids []string) (map[string]SupplierSummary, error)
+}
+
 // ItemPriceReader membaca katalog harga & supplier preferensi untuk kebutuhan Smart Reorder, PR, dan PO.
 type ItemPriceReader interface {
 	GetPreferredPricesByItems(ctx context.Context, itemIDs []string, supplierID *string) (map[string]SupplierItemQuote, error)
@@ -35,6 +40,7 @@ type ItemPriceReader interface {
 // Service mengelola master data pemasok / PBF rumah sakit & katalog harga item (Jalur A).
 type Service interface {
 	Reader
+	BatchReader
 	ItemPriceReader
 	Create(ctx context.Context, req CreateSupplierRequest, operator string) (*SupplierResponse, error)
 	Update(ctx context.Context, id string, req UpdateSupplierRequest, operator string) (*SupplierResponse, error)
@@ -382,6 +388,44 @@ func (s *service) GetSupplierInfo(ctx context.Context, id string) (*SupplierSumm
 		PayableCOACode:  sup.PayableCOACode,
 		IsActive:        sup.IsActive,
 	}, nil
+}
+
+func (s *service) GetSuppliersByIDs(ctx context.Context, ids []string) (map[string]SupplierSummary, error) {
+	seen := make(map[string]struct{}, len(ids))
+	unique := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := seen[trimmed]; ok {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		unique = append(unique, trimmed)
+	}
+	out := make(map[string]SupplierSummary, len(unique))
+	if len(unique) == 0 {
+		return out, nil
+	}
+	rows, err := s.repo.FindByIDs(ctx, unique)
+	if err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		sup := &rows[i]
+		out[sup.ID] = SupplierSummary{
+			ID:              sup.ID,
+			Code:            sup.Code,
+			Name:            sup.Name,
+			SupplierType:    sup.SupplierType,
+			IsPKP:           sup.IsPKP,
+			PaymentTermDays: sup.PaymentTermDays,
+			PayableCOACode:  sup.PayableCOACode,
+			IsActive:        sup.IsActive,
+		}
+	}
+	return out, nil
 }
 
 func validateSupplierItemInput(req UpsertSupplierItemRequest) (decimal.Decimal, int, *time.Time, error) {

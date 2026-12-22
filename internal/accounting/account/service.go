@@ -20,6 +20,7 @@ type Service interface {
 	DeleteAccount(ctx context.Context, id string, operator string) error
 	GetByID(ctx context.Context, id string) (*AccountResponse, error)
 	GetByCode(ctx context.Context, code string) (*AccountResponse, error)
+	GetByCodes(ctx context.Context, codes []string) (map[string]*AccountResponse, error)
 	List(ctx context.Context, params AccountListParams) ([]AccountResponse, int64, error)
 	GetTree(ctx context.Context, activeOnly bool) ([]AccountTreeNode, error)
 	ListPostable(ctx context.Context) ([]AccountResponse, error)
@@ -405,6 +406,35 @@ func (s *service) GetByCode(ctx context.Context, code string) (*AccountResponse,
 		return nil, err
 	}
 	return toAccountResponse(acc), nil
+}
+
+func (s *service) GetByCodes(ctx context.Context, codes []string) (map[string]*AccountResponse, error) {
+	seen := make(map[string]struct{}, len(codes))
+	unique := make([]string, 0, len(codes))
+	for _, raw := range codes {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := seen[trimmed]; ok {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		unique = append(unique, trimmed)
+	}
+	out := make(map[string]*AccountResponse, len(unique))
+	if len(unique) == 0 {
+		return out, nil
+	}
+	rows, err := s.repo.FindByCodes(ctx, unique)
+	if err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		resp := toAccountResponse(&rows[i])
+		out[resp.Code] = resp
+	}
+	return out, nil
 }
 
 func (s *service) List(ctx context.Context, params AccountListParams) ([]AccountResponse, int64, error) {

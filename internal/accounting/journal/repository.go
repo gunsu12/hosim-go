@@ -343,30 +343,35 @@ func (r *repository) ReverseEntry(ctx context.Context, original *JournalEntry, r
 	})
 }
 
-func (r *repository) GenerateNextEntryNumber(ctx context.Context, entryType JournalType, periodKey string) (string, error) {
-	var prefix string
+func entryNumberPrefix(entryType JournalType) string {
 	switch entryType {
 	case JournalTypeOpening:
-		prefix = "OPN"
+		return "OPN"
 	case JournalTypeGeneral:
-		prefix = "JV"
+		return "JV"
 	case JournalTypeAdjustment:
-		prefix = "ADJ"
+		return "ADJ"
 	case JournalTypeClosing:
-		prefix = "CLS"
+		return "CLS"
 	case JournalTypeReversal:
-		prefix = "REV"
+		return "REV"
 	case JournalTypeSystemBilling:
-		prefix = "BIL"
+		return "BIL"
 	case JournalTypeSystemCashier:
-		prefix = "CSH"
+		return "CSH"
 	case JournalTypeSystemInventory:
-		prefix = "INV"
+		return "INV"
 	case JournalTypeSystemProcurement:
-		prefix = "PRC"
+		return "PRC"
+	case JournalTypeSystemTreasury:
+		return "TRS"
 	default:
-		prefix = "JV"
+		return "JV"
 	}
+}
+
+func (r *repository) GenerateNextEntryNumber(ctx context.Context, entryType JournalType, periodKey string) (string, error) {
+	prefix := entryNumberPrefix(entryType)
 
 	cleanPeriod := strings.ReplaceAll(periodKey, "-", "")
 

@@ -39,12 +39,14 @@ const (
 	JournalTypeSystemCashier     JournalType = "SYSTEM_CASHIER"
 	JournalTypeSystemInventory   JournalType = "SYSTEM_INVENTORY"
 	JournalTypeSystemProcurement JournalType = "SYSTEM_PROCUREMENT"
+	JournalTypeSystemTreasury    JournalType = "SYSTEM_TREASURY"
 )
 
 func (t JournalType) IsValid() bool {
 	switch t {
 	case JournalTypeOpening, JournalTypeGeneral, JournalTypeAdjustment, JournalTypeClosing, JournalTypeReversal,
-		JournalTypeSystemBilling, JournalTypeSystemCashier, JournalTypeSystemInventory, JournalTypeSystemProcurement:
+		JournalTypeSystemBilling, JournalTypeSystemCashier, JournalTypeSystemInventory, JournalTypeSystemProcurement,
+		JournalTypeSystemTreasury:
 		return true
 	default:
 		return false

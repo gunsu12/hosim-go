@@ -51,9 +51,9 @@ func enrichAuditContext(c *gin.Context) context.Context {
 func (h *Handler) RegisterRoutes(router *gin.RouterGroup) {
 	g := router.Group("/procurement/suppliers")
 	{
-		g.GET("", middleware.RequirePermission("procurement:supplier:read"), h.List)
+		g.GET("", middleware.RequireAnyPermission("procurement:supplier:read", "finance:payable:read", "finance:payment:read", "finance:payment:create", "finance:payment:update"), h.List)
 		g.POST("", middleware.RequirePermission("procurement:supplier:create"), h.Create)
-		g.GET("/:id", middleware.RequirePermission("procurement:supplier:read"), h.GetByID)
+		g.GET("/:id", middleware.RequireAnyPermission("procurement:supplier:read", "finance:payable:read", "finance:payment:read", "finance:payment:create", "finance:payment:update"), h.GetByID)
 		g.PUT("/:id", middleware.RequirePermission("procurement:supplier:update"), h.Update)
 		g.DELETE("/:id", middleware.RequirePermission("procurement:supplier:delete"), h.Delete)
 	}

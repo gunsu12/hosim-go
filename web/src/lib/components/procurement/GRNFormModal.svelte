@@ -8,6 +8,7 @@
   } from '@lucide/svelte';
   import {
     createGoodsReceipt,
+    updateGoodsReceipt,
     getPurchaseOrderById,
   } from '$lib/api/procurement';
   import M3Button from '$lib/components/m3/M3Button.svelte';
@@ -21,7 +22,7 @@
     DEFAULT_GRIR_COA,
     formatIDR as fmtIDR,
   } from './utils';
-  import type { PORecord, SupplierRecord } from '$lib/types/procurement';
+  import type { GRNRecord, PORecord, SupplierRecord } from '$lib/types/procurement';
   import type { StorageRecord } from '$lib/types/inventory';
   import type { ItemSummaryRecord } from '$lib/types/master/item';
 
@@ -40,21 +41,25 @@
 
   interface Props {
     isOpen: boolean;
+    editingGRN?: GRNRecord | null;
     suppliers?: SupplierRecord[];
     storages?: StorageRecord[];
     catalogItems?: ItemSummaryRecord[];
-    onSaved: (message: string) => void;
+    onSaved: (message: string, saved?: GRNRecord) => void;
     onClose: () => void;
   }
 
   let {
     isOpen = false,
+    editingGRN = null,
     suppliers = [],
     storages = [],
     catalogItems = [],
     onSaved,
     onClose,
   }: Props = $props();
+
+  const isEditMode = $derived(Boolean(editingGRN));
 
   let formPOId = $state('');
   let selectedPO = $state<PORecord | null>(null);
@@ -99,9 +104,75 @@
     storageLookupOpen = false;
   }
 
+  async function hydrateEditForm(grn: GRNRecord) {
+    poLoadSeq++;
+    const seq = poLoadSeq;
+    errorMsg = '';
+    isSaving = false;
+    poLookupOpen = false;
+    storageLookupOpen = false;
+    formPOId = grn.purchase_order_id || '';
+    selectedPO = null;
+    formStorageId = grn.storage_id || '';
+    selectedStorage = formStorageId ? (storageMap.get(formStorageId) ?? null) : null;
+    formDeliveryNote = grn.delivery_note_number || '';
+    formReceivedDate = grn.received_date || localTodayISO();
+    formGRIRCOA = grn.gr_ir_coa_code || DEFAULT_GRIR_COA;
+    formNotes = grn.notes || '';
+    formLines = [];
+
+    if (!grn.purchase_order_id) {
+      errorMsg = 'Draf GRN ini tidak memiliki referensi Purchase Order.';
+      return;
+    }
+
+    isLoadingPOItems = true;
+    try {
+      const fullPO = await getPurchaseOrderById(grn.purchase_order_id);
+      if (seq !== poLoadSeq) return;
+      selectedPO = fullPO;
+      const existingByPOItem = new Map(
+        (grn.items || [])
+          .filter((it) => Boolean(it.po_item_id))
+          .map((it) => [it.po_item_id as string, it])
+      );
+      const nextLines: GRNFormLine[] = [];
+      for (const poIt of fullPO.items || []) {
+        const ex = existingByPOItem.get(poIt.id);
+        const rem = Number(poIt.remaining_qty);
+        if (!ex && rem <= 0) continue;
+        const cat = itemMap.get(poIt.item_id);
+        nextLines.push({
+          include: Boolean(ex),
+          po_item_id: poIt.id,
+          item_id: poIt.item_id,
+          item_type: ex?.item_type || cat?.item_type || 'MEDICATION',
+          unit_name: ex?.unit_name || poIt.unit_name,
+          remaining_qty: rem,
+          received_qty: ex ? String(Number(ex.received_qty)) : String(rem),
+          batch_number: ex?.batch_number || '',
+          expired_date: ex?.expired_date || '',
+          serial_number: ex?.serial_number || '',
+        });
+      }
+      formLines = nextLines;
+    } catch (err) {
+      if (seq !== poLoadSeq) return;
+      errorMsg = err instanceof Error ? err.message : 'Gagal memuat item Purchase Order untuk diedit';
+    } finally {
+      if (seq === poLoadSeq) {
+        isLoadingPOItems = false;
+      }
+    }
+  }
+
   $effect(() => {
     if (isOpen && !wasOpen) {
-      resetForm();
+      if (editingGRN) {
+        void hydrateEditForm(editingGRN);
+      } else {
+        resetForm();
+      }
     }
     wasOpen = isOpen;
   });
@@ -225,8 +296,7 @@
     isSaving = true;
     errorMsg = '';
     try {
-      await createGoodsReceipt({
-        purchase_order_id: formPOId,
+      const commonPayload = {
         storage_id: formStorageId || undefined,
         delivery_note_number: formDeliveryNote.trim(),
         received_date: formReceivedDate,
@@ -239,10 +309,19 @@
           expired_date: l.expired_date || undefined,
           serial_number: l.serial_number.trim() || undefined,
         })),
-      });
-      onSaved('Draf GRN berhasil dibuat. Silakan tinjau dan klik Post GRN untuk masuk stok & jurnal.');
+      };
+      if (editingGRN) {
+        const updated = await updateGoodsReceipt(editingGRN.id, commonPayload);
+        onSaved(`Draf GRN ${updated.grn_number} berhasil diperbarui.`, updated);
+      } else {
+        const created = await createGoodsReceipt({
+          purchase_order_id: formPOId,
+          ...commonPayload,
+        });
+        onSaved('Draf GRN berhasil dibuat. Silakan tinjau dan klik Post GRN untuk masuk stok & jurnal.', created);
+      }
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Gagal membuat draf GRN';
+      errorMsg = err instanceof Error ? err.message : (editingGRN ? 'Gagal memperbarui draf GRN' : 'Gagal membuat draf GRN');
     } finally {
       isSaving = false;
     }
@@ -251,8 +330,8 @@
 
 <M3Modal
   {isOpen}
-  title="Buat Draf Penerimaan Barang (GRN)"
-  subtitle="Pilih PO siap terima, verifikasi qty & batch/ED, lalu simpan draf GRN."
+  title={editingGRN ? `Ubah Draf GRN ${editingGRN.grn_number}` : 'Buat Draf Penerimaan Barang (GRN)'}
+  subtitle={editingGRN ? 'Perbarui akun GR-IR, gudang, surat jalan, tanggal, atau rincian batch item draf.' : 'Pilih PO siap terima, verifikasi qty & batch/ED, lalu simpan draf GRN.'}
   size="4xl"
   icon={PackageCheck}
   closeOnEscape={!poLookupOpen && !storageLookupOpen}
@@ -278,8 +357,8 @@
             id="grn-po-lookup"
             type="button"
             onclick={() => (poLookupOpen = true)}
-            disabled={isLoadingPOItems}
-            class="flex-1 min-w-0 h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] hover:border-[#0b57d0] text-left flex items-center justify-between gap-2 cursor-pointer transition-colors disabled:opacity-60"
+            disabled={isEditMode || isLoadingPOItems}
+            class="flex-1 min-w-0 h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] hover:border-[#0b57d0] text-left flex items-center justify-between gap-2 cursor-pointer transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
           >
             <span class="truncate {selectedPO ? 'font-semibold text-[#1f1f1f] dark:text-[#e3e3e3]' : 'text-[#747775]'}">
               {#if isLoadingPOItems}
@@ -295,7 +374,7 @@
             </span>
             <Search class="w-3.5 h-3.5 text-[#747775] shrink-0" />
           </button>
-          {#if formPOId && !isLoadingPOItems}
+          {#if formPOId && !isEditMode && !isLoadingPOItems}
             <button
               type="button"
               onclick={clearPOSelection}
@@ -522,7 +601,7 @@
   {#snippet footer()}
     <M3Button variant="text" onclick={handleCloseModal} disabled={isSaving}>Batal</M3Button>
     <M3Button type="submit" disabled={isSaving || isLoadingPOItems || formLines.length === 0}>
-      {isSaving ? 'Menyimpan...' : 'Simpan Draf GRN'}
+      {isSaving ? 'Menyimpan...' : (isEditMode ? 'Simpan Perubahan Draf' : 'Simpan Draf GRN')}
     </M3Button>
   {/snippet}
 </M3Modal>

@@ -146,6 +146,7 @@ var DefaultPermissions = []Permission{
 	// Procurement - Goods Receipt Note (GRN)
 	{Code: "procurement:receipt:read", Name: "Lihat Penerimaan Barang (GRN)", Module: "Pengadaan"},
 	{Code: "procurement:receipt:create", Name: "Buat Draf Penerimaan Barang (GRN)", Module: "Pengadaan"},
+	{Code: "procurement:receipt:update", Name: "Ubah Draf Penerimaan Barang (GRN)", Module: "Pengadaan"},
 	{Code: "procurement:receipt:post", Name: "Sahkan Penerimaan Barang (GRN)", Module: "Pengadaan"},
 	{Code: "procurement:receipt:cancel", Name: "Batalkan Draf Penerimaan Barang (GRN)", Module: "Pengadaan"},
 
@@ -161,6 +162,17 @@ var DefaultPermissions = []Permission{
 	{Code: "procurement:invoice:match", Name: "Verifikasi 3-Way Matching Faktur", Module: "Pengadaan"},
 	{Code: "procurement:invoice:post", Name: "Sahkan Faktur & Akui Hutang PBF", Module: "Pengadaan"},
 	{Code: "procurement:invoice:void", Name: "Batalkan Faktur Pembelian", Module: "Pengadaan"},
+
+	// Keuangan & Treasury - AP Payment & Supplier Disbursement
+	{Code: "finance:payable:read", Name: "Lihat Daftar Hutang & AP Aging", Module: "Keuangan & Treasury"},
+	{Code: "finance:payment:read", Name: "Lihat Payment Voucher (AP)", Module: "Keuangan & Treasury"},
+	{Code: "finance:payment:create", Name: "Buat Draf Payment Voucher", Module: "Keuangan & Treasury"},
+	{Code: "finance:payment:update", Name: "Ubah Draf Payment Voucher", Module: "Keuangan & Treasury"},
+	{Code: "finance:payment:submit", Name: "Ajukan Payment Voucher", Module: "Keuangan & Treasury"},
+	{Code: "finance:payment:approve", Name: "Setujui / Tolak Pencairan PV", Module: "Keuangan & Treasury"},
+	{Code: "finance:payment:post", Name: "Sahkan & Posting Pembayaran AP", Module: "Keuangan & Treasury"},
+	{Code: "finance:payment:void", Name: "Batalkan Pembayaran AP Posted", Module: "Keuangan & Treasury"},
+	{Code: "finance:payment:cancel", Name: "Batalkan Draf / Approved PV", Module: "Keuangan & Treasury"},
 }
 
 // SeedRBAC menginisialisasi tabel permissions, roles, mapping role_permissions, dan default admin

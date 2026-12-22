@@ -68,10 +68,34 @@ func RunPractitioners(db *gorm.DB) error {
 	return practitioner.SeedDefaultPractitioner(db)
 }
 
-// RunCatalog menginisialisasi master kategori item dan lini produk persediaan
+// RunCatalog menginisialisasi master kategori item, lini produk persediaan, dan item katalog (obat, barang umum, tarif)
 func RunCatalog(db *gorm.DB) error {
-	log.Println("[SEEDER] Menjalankan seeder Master Katalog (Categories & Product Lines)...")
+	log.Println("[SEEDER] Menjalankan seeder Master Katalog (Categories, Product Lines & Items)...")
 	return item.SeedCatalogMasterData(db)
+}
+
+// RunCatalogItems menginisialisasi seluruh item katalog (obat, barang umum, dan tarif layanan)
+func RunCatalogItems(db *gorm.DB) error {
+	log.Println("[SEEDER] Menjalankan seeder Item Katalog (Obat, Barang Umum & Tarif)...")
+	return item.SeedCatalogItems(db)
+}
+
+// RunCatalogMedications menginisialisasi data master item obat (MEDICATION)
+func RunCatalogMedications(db *gorm.DB) error {
+	log.Println("[SEEDER] Menjalankan seeder Item Obat (MEDICATION)...")
+	return item.SeedMedicationItems(db)
+}
+
+// RunCatalogGenerals menginisialisasi data master item barang umum / BMHP (GENERAL)
+func RunCatalogGenerals(db *gorm.DB) error {
+	log.Println("[SEEDER] Menjalankan seeder Item Barang Umum (GENERAL)...")
+	return item.SeedGeneralItems(db)
+}
+
+// RunCatalogTariffs menginisialisasi data master item tarif layanan (TARIFF)
+func RunCatalogTariffs(db *gorm.DB) error {
+	log.Println("[SEEDER] Menjalankan seeder Item Tarif Layanan (TARIFF)...")
+	return item.SeedTariffItems(db)
 }
 
 // RunAccountingCOA menginisialisasi bagan akun (Chart of Accounts) standar rumah sakit

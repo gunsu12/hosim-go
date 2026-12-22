@@ -91,6 +91,29 @@ func (f *fakeReceiptRepo) ListGRNs(_ context.Context, _ ListParams) ([]GoodsRece
 	return nil, 0, nil
 }
 
+func (f *fakeReceiptRepo) UpdateGRNDraft(_ context.Context, grn *GoodsReceipt) error {
+	existing, ok := f.grns[grn.ID]
+	if !ok || existing.Status != DocStatusDraft {
+		return ErrGRNInvalidTransition
+	}
+	for id, it := range f.grnItems {
+		if it.GoodsReceiptID == grn.ID {
+			delete(f.grnItems, id)
+		}
+	}
+	for i := range grn.Items {
+		if grn.Items[i].ID == "" {
+			grn.Items[i].ID = uuid.NewV7().String()
+		}
+		grn.Items[i].GoodsReceiptID = grn.ID
+		it := grn.Items[i]
+		f.grnItems[it.ID] = &it
+	}
+	cp := *grn
+	f.grns[grn.ID] = &cp
+	return nil
+}
+
 func (f *fakeReceiptRepo) UpdateGRNPosted(_ context.Context, grn *GoodsReceipt) error {
 	for i := range grn.Items {
 		it := grn.Items[i]
@@ -713,5 +736,117 @@ func TestGRN_BonusHPPZeroDirectCashAndDonationModes(t *testing.T) {
 	postedZeroDon, err := svc.PostGRN(ctx, donZeroGRN.ID, "don-zero-idem-1", "gudang")
 	if err != nil || postedZeroDon.JournalEntryID != nil || journalPort.lastInput != nil {
 		t.Fatalf("expected NO journal posted for 0-value donation, got err=%v journal=%+v", err, postedZeroDon.JournalEntryID)
+	}
+}
+
+func TestGRN_UpdateDraftAndRejectNonDraft(t *testing.T) {
+	repo := newFakeReceiptRepo()
+	invPort := &fakeInvPort{}
+	journalPort := &fakeJournalPort{}
+	cat := &fakeCatalogReader{
+		items: map[string]*procurement.CatalogItemInfo{
+			"obat-1": {
+				ItemID:   "obat-1",
+				Code:     "OBT01",
+				ItemType: enums.ItemTypeMedication,
+				IsActive: true,
+				ProductLineCOA: &procurement.CatalogProductLineCOA{
+					InventoryCOACode:   strPtr("1141"),
+					PurchaseTaxCOACode: strPtr("1151"),
+				},
+			},
+		},
+	}
+	poPort := &fakePOPort{
+		order: &purchaseorder.OrderForReceipt{
+			POID:             "po-1",
+			PONumber:         "PO/202612/00001",
+			SupplierID:       "sup-1",
+			Status:           purchaseorder.POStatusIssued,
+			TargetStorageID:  strPtr("gudang-1"),
+			IsTaxCapitalized: false,
+			Items: []purchaseorder.OrderItemForReceipt{
+				{
+					POItemID:         "poi-1",
+					ItemID:           "obat-1",
+					UnitID:           "u-box",
+					UnitName:         "Box",
+					ConversionFactor: decimal.NewFromInt(100),
+					OrderedQty:       decimal.NewFromInt(10),
+					RemainingQty:     decimal.NewFromInt(10),
+					UnitHNA:          decimal.NewFromInt(50000),
+					UnitPrice:        decimal.NewFromInt(50000),
+					TaxPercent:       decimal.NewFromInt(11),
+				},
+			},
+		},
+	}
+
+	svc := NewService(repo, poPort, fakeSupplierReader{}, cat, fakeStorageReader{}, invPort, journalPort, fakeAccountVerifier{})
+	ctx := context.Background()
+
+	// 1. Create draft with wrong GR-IR COA (2110)
+	draft, err := svc.CreateGRNDraft(ctx, CreateGRNRequest{
+		PurchaseOrderID:    "po-1",
+		DeliveryNoteNumber: "SJ-OLD-001",
+		ReceivedDate:       "2026-12-20",
+		GRIRCOACode:        "2110",
+		Items: []GRNItemRequest{
+			{POItemID: "poi-1", ReceivedQty: decimal.NewFromInt(5), BatchNumber: strPtr("B-OLD"), ExpiredDate: strPtr("2028-01-01")},
+		},
+	}, "gudang")
+	if err != nil {
+		t.Fatalf("CreateGRNDraft failed: %v", err)
+	}
+	if draft.GRIRCOACode != "2110" {
+		t.Fatalf("expected initial GRIRCOACode 2110, got %s", draft.GRIRCOACode)
+	}
+
+	// 2. Reject update with non-LIABILITY COA (1112 = ASSET)
+	if _, err := svc.UpdateGRNDraft(ctx, draft.ID, UpdateGRNRequest{
+		DeliveryNoteNumber: "SJ-NEW-001",
+		ReceivedDate:       "2026-12-21",
+		GRIRCOACode:        "1112",
+		Items: []GRNItemRequest{
+			{POItemID: "poi-1", ReceivedQty: decimal.NewFromInt(6), BatchNumber: strPtr("B-NEW"), ExpiredDate: strPtr("2028-06-01")},
+		},
+	}, "gudang"); !errors.Is(err, procurement.ErrInvalidAccountType) {
+		t.Fatalf("expected ErrInvalidAccountType for non-liability GR-IR COA, got %v", err)
+	}
+
+	// 3. Valid update changes GR-IR COA to 2119, delivery note, qty, batch
+	updated, err := svc.UpdateGRNDraft(ctx, draft.ID, UpdateGRNRequest{
+		StorageID:          strPtr("gudang-1"),
+		DeliveryNoteNumber: "SJ-NEW-001",
+		ReceivedDate:       "2026-12-21",
+		GRIRCOACode:        "2119",
+		Notes:              strPtr("Koreksi akun GR-IR"),
+		Items: []GRNItemRequest{
+			{POItemID: "poi-1", ReceivedQty: decimal.NewFromInt(6), BatchNumber: strPtr("B-NEW"), ExpiredDate: strPtr("2028-06-01")},
+		},
+	}, "gudang")
+	if err != nil {
+		t.Fatalf("UpdateGRNDraft failed: %v", err)
+	}
+	if updated.GRIRCOACode != "2119" || updated.DeliveryNoteNumber != "SJ-NEW-001" || updated.ReceivedDate != "2026-12-21" {
+		t.Fatalf("unexpected updated header: %+v", updated)
+	}
+	if len(updated.Items) != 1 || !updated.Items[0].ReceivedQty.Equal(decimal.NewFromInt(6)) || updated.Items[0].BatchNumber == nil || *updated.Items[0].BatchNumber != "B-NEW" {
+		t.Fatalf("unexpected updated items: %+v", updated.Items)
+	}
+
+	// 4. Post GRN, then verify UpdateGRNDraft is rejected on POSTED status
+	if _, err := svc.PostGRN(ctx, draft.ID, "grn-upd-idem-1", "gudang"); err != nil {
+		t.Fatalf("PostGRN failed: %v", err)
+	}
+	if _, err := svc.UpdateGRNDraft(ctx, draft.ID, UpdateGRNRequest{
+		DeliveryNoteNumber: "SJ-LATE",
+		ReceivedDate:       "2026-12-21",
+		GRIRCOACode:        "2110",
+		Items: []GRNItemRequest{
+			{POItemID: "poi-1", ReceivedQty: decimal.NewFromInt(6), BatchNumber: strPtr("B-NEW"), ExpiredDate: strPtr("2028-06-01")},
+		},
+	}, "gudang"); !errors.Is(err, ErrGRNInvalidTransition) {
+		t.Fatalf("expected ErrGRNInvalidTransition on POSTED GRN, got %v", err)
 	}
 }

@@ -228,7 +228,9 @@ func TestGORMColumnNamesMatchMigrations(t *testing.T) {
 			wantTable: "purchase_invoice_settlements",
 			wantColumns: []string{
 				"id", "purchase_invoice_id", "payment_ref_id", "payment_date", "amount",
-				"idempotency_key", "created_at", "created_by",
+				"idempotency_key", "is_reversed", "reversal_date", "reversed_at",
+				"reversed_by", "reversal_reason", "reversal_idempotency_key",
+				"created_at", "created_by",
 			},
 		},
 	}

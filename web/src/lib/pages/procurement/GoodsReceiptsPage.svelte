@@ -5,6 +5,7 @@
     Plus,
     RefreshCw,
     Eye,
+    Pencil,
     CheckCircle2,
     XCircle,
     AlertTriangle,
@@ -54,8 +55,13 @@
   let successTimer: ReturnType<typeof setTimeout> | null = null;
   let postIdemKeys: Record<string, string> = {};
 
-  // Create Modal
+  // Create / Edit Modal
   let createOpen = $state(false);
+  let editingGRN = $state<GRNRecord | null>(null);
+
+  const canEditGRN = $derived(
+    auth.hasPermission('procurement:receipt:update') || auth.hasPermission('procurement:receipt:create')
+  );
 
   // Detail Modal
   let detailOpen = $state(false);
@@ -117,11 +123,30 @@
   }
 
   function openCreate() {
+    editingGRN = null;
+    createOpen = true;
+  }
+
+  async function openEditFromRow(g: GRNRecord) {
+    errorMsg = '';
+    try {
+      editingGRN = await getGoodsReceiptById(g.id);
+      createOpen = true;
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Gagal memuat detail GRN untuk diedit';
+    }
+  }
+
+  function openEditFromDetail() {
+    if (!selectedGRN) return;
+    editingGRN = selectedGRN;
+    detailOpen = false;
     createOpen = true;
   }
 
   async function handleGRNSaved(message: string) {
     createOpen = false;
+    editingGRN = null;
     showSuccess(message);
     await fetchGRNs();
   }
@@ -277,10 +302,17 @@
               <td class="px-4 py-3 font-mono">{g.received_date}</td>
               <td class="px-4 py-3 text-right font-mono font-bold">{fmtIDR(g.total_amount)}</td>
               <td class="px-4 py-3"><span class="px-2 py-0.5 rounded-full text-[11px] font-semibold {statusBadge[g.status]}">{g.status}</span></td>
-              <td class="px-4 py-3 text-right">
-                <button type="button" onclick={() => openDetail(g)} class="px-2.5 py-1 rounded-lg bg-[#e8f0fe] text-[#0b57d0] font-semibold cursor-pointer inline-flex items-center gap-1">
-                  <Eye class="w-3.5 h-3.5" /><span>Detail</span>
-                </button>
+              <td class="px-4 py-3 text-right whitespace-nowrap">
+                <div class="inline-flex items-center gap-1.5">
+                  {#if g.status === 'DRAFT' && canEditGRN}
+                    <button type="button" onclick={() => openEditFromRow(g)} class="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-700 hover:bg-amber-100 font-semibold cursor-pointer inline-flex items-center gap-1">
+                      <Pencil class="w-3.5 h-3.5" /><span>Edit</span>
+                    </button>
+                  {/if}
+                  <button type="button" onclick={() => openDetail(g)} class="px-2.5 py-1 rounded-lg bg-[#e8f0fe] text-[#0b57d0] font-semibold cursor-pointer inline-flex items-center gap-1">
+                    <Eye class="w-3.5 h-3.5" /><span>Detail</span>
+                  </button>
+                </div>
               </td>
             </tr>
           {/each}
@@ -305,14 +337,18 @@
   </div>
 </div>
 
-<!-- Modal Create GRN -->
+<!-- Modal Create / Edit GRN -->
 <GRNFormModal
   isOpen={createOpen}
+  {editingGRN}
   {suppliers}
   {storages}
   {catalogItems}
   onSaved={handleGRNSaved}
-  onClose={() => (createOpen = false)}
+  onClose={() => {
+    createOpen = false;
+    editingGRN = null;
+  }}
 />
 
 <!-- Modal Detail GRN -->
@@ -372,6 +408,9 @@
     {#if selectedGRN && selectedGRN.status === 'DRAFT'}
       {#if auth.hasPermission('procurement:receipt:cancel')}
         <M3Button variant="outlined" size="sm" disabled={isProcessing} onclick={handleCancelGRN}><XCircle class="w-4 h-4 text-rose-600" /><span>Batalkan</span></M3Button>
+      {/if}
+      {#if canEditGRN}
+        <M3Button variant="tonal" size="sm" disabled={isProcessing} onclick={openEditFromDetail}><Pencil class="w-4 h-4" /><span>Ubah Draf</span></M3Button>
       {/if}
       {#if auth.hasPermission('procurement:receipt:post')}
         <M3Button size="sm" disabled={isProcessing} onclick={handlePostGRN}><CheckCircle2 class="w-4 h-4" /><span>{isProcessing ? 'Memproses...' : 'Post GRN ke Stok & Jurnal'}</span></M3Button>

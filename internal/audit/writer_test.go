@@ -2,7 +2,9 @@ package audit
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestAuditWriterValidation(t *testing.T) {
@@ -51,5 +53,19 @@ func TestAuditWriterValidation(t *testing.T) {
 				t.Fatalf("expected error %v, got %v", tt.wantErr, err)
 			}
 		})
+	}
+}
+
+func TestSanitizeCorrelationID(t *testing.T) {
+	raw := "  corr-\r\n" + strings.Repeat("a", 120) + "\x00  "
+	got := sanitizeCorrelationID(raw)
+	if strings.ContainsAny(got, "\r\n\x00") {
+		t.Fatalf("expected control chars stripped, got %q", got)
+	}
+	if n := utf8.RuneCountInString(got); n != maxCorrelationIDRunes {
+		t.Fatalf("expected length %d, got %d (%q)", maxCorrelationIDRunes, n, got)
+	}
+	if !strings.HasPrefix(got, "corr-") {
+		t.Fatalf("expected prefix corr-, got %q", got)
 	}
 }

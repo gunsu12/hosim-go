@@ -1,7 +1,10 @@
 package item
 
 import (
+	"errors"
+	"fmt"
 	"log"
+	"strings"
 	"time"
 	"uuid"
 
@@ -15,6 +18,10 @@ func strPtr(s string) *string {
 	return &s
 }
 
+func isLegacyDottedCOA(val *string) bool {
+	return val != nil && strings.Contains(*val, ".")
+}
+
 // DefaultItemCategories memuat data referensi kategori item standar rumah sakit
 var DefaultItemCategories = []ItemCategory{
 	// MEDICATION
@@ -22,36 +29,36 @@ var DefaultItemCategories = []ItemCategory{
 		Code:            "CAT-MED-PATEN",
 		Name:            "Obat Paten & Resep",
 		ItemType:        enums.ItemTypeMedication,
-		IncomeCOACode:   strPtr("410.02.001"),
-		DiscountCOACode: strPtr("410.02.002"),
-		SalesTaxCOACode: strPtr("215.01.001"),
+		IncomeCOACode:   strPtr("4201"),
+		DiscountCOACode: strPtr("4209"),
+		SalesTaxCOACode: strPtr("2151"),
 		IsActive:        true,
 	},
 	{
 		Code:            "CAT-MED-GENERIK",
 		Name:            "Obat Generik",
 		ItemType:        enums.ItemTypeMedication,
-		IncomeCOACode:   strPtr("410.02.003"),
-		DiscountCOACode: strPtr("410.02.002"),
-		SalesTaxCOACode: strPtr("215.01.001"),
+		IncomeCOACode:   strPtr("4201"),
+		DiscountCOACode: strPtr("4209"),
+		SalesTaxCOACode: strPtr("2151"),
 		IsActive:        true,
 	},
 	{
 		Code:            "CAT-MED-OTC",
 		Name:            "Obat Bebas & OTC (Over The Counter)",
 		ItemType:        enums.ItemTypeMedication,
-		IncomeCOACode:   strPtr("410.02.004"),
-		DiscountCOACode: strPtr("410.02.002"),
-		SalesTaxCOACode: strPtr("215.01.001"),
+		IncomeCOACode:   strPtr("4201"),
+		DiscountCOACode: strPtr("4209"),
+		SalesTaxCOACode: strPtr("2151"),
 		IsActive:        true,
 	},
 	{
 		Code:            "CAT-MED-KRONIS",
 		Name:            "Obat Kronis & PRB (Program Rujuk Balik)",
 		ItemType:        enums.ItemTypeMedication,
-		IncomeCOACode:   strPtr("410.02.005"),
-		DiscountCOACode: strPtr("410.02.002"),
-		SalesTaxCOACode: strPtr("215.01.001"),
+		IncomeCOACode:   strPtr("4201"),
+		DiscountCOACode: strPtr("4209"),
+		SalesTaxCOACode: strPtr("2151"),
 		IsActive:        true,
 	},
 
@@ -60,27 +67,27 @@ var DefaultItemCategories = []ItemCategory{
 		Code:            "CAT-GEN-BMHP-MEDIS",
 		Name:            "Bahan Medis Habis Pakai (BMHP) Bedah & Rawat",
 		ItemType:        enums.ItemTypeGeneral,
-		IncomeCOACode:   strPtr("410.03.001"),
-		DiscountCOACode: strPtr("410.03.002"),
-		SalesTaxCOACode: strPtr("215.01.001"),
+		IncomeCOACode:   strPtr("4202"),
+		DiscountCOACode: strPtr("4209"),
+		SalesTaxCOACode: strPtr("2151"),
 		IsActive:        true,
 	},
 	{
 		Code:            "CAT-GEN-LINEN-CSSD",
 		Name:            "Linen Steril & Instrumen CSSD",
 		ItemType:        enums.ItemTypeGeneral,
-		IncomeCOACode:   strPtr("410.03.003"),
-		DiscountCOACode: strPtr("410.03.002"),
-		SalesTaxCOACode: strPtr("215.01.001"),
+		IncomeCOACode:   strPtr("4202"),
+		DiscountCOACode: strPtr("4209"),
+		SalesTaxCOACode: strPtr("2151"),
 		IsActive:        true,
 	},
 	{
 		Code:            "CAT-GEN-LOGISTIK",
 		Name:            "Logistik Umum, ATK & Kebersihan",
 		ItemType:        enums.ItemTypeGeneral,
-		IncomeCOACode:   strPtr("410.03.004"),
-		DiscountCOACode: strPtr("410.03.002"),
-		SalesTaxCOACode: strPtr("215.01.001"),
+		IncomeCOACode:   strPtr("4202"),
+		DiscountCOACode: strPtr("4209"),
+		SalesTaxCOACode: strPtr("2151"),
 		IsActive:        true,
 	},
 
@@ -89,18 +96,18 @@ var DefaultItemCategories = []ItemCategory{
 		Code:            "CAT-AST-MEDIS",
 		Name:            "Alat Kesehatan & Modal Medis",
 		ItemType:        enums.ItemTypeAsset,
-		IncomeCOACode:   strPtr("410.04.001"),
-		DiscountCOACode: strPtr("410.04.002"),
-		SalesTaxCOACode: strPtr("215.01.001"),
+		IncomeCOACode:   strPtr("4301"),
+		DiscountCOACode: strPtr("4209"),
+		SalesTaxCOACode: strPtr("2151"),
 		IsActive:        true,
 	},
 	{
 		Code:            "CAT-AST-NONMEDIS",
 		Name:            "Aset Tetap & Peralatan Non-Medis",
 		ItemType:        enums.ItemTypeAsset,
-		IncomeCOACode:   strPtr("410.04.003"),
-		DiscountCOACode: strPtr("410.04.002"),
-		SalesTaxCOACode: strPtr("215.01.001"),
+		IncomeCOACode:   strPtr("4301"),
+		DiscountCOACode: strPtr("4209"),
+		SalesTaxCOACode: strPtr("2151"),
 		IsActive:        true,
 	},
 
@@ -109,45 +116,45 @@ var DefaultItemCategories = []ItemCategory{
 		Code:            "CAT-TAR-ADM",
 		Name:            "Administrasi Pendaftaran & Rekam Medis",
 		ItemType:        enums.ItemTypeTariff,
-		IncomeCOACode:   strPtr("410.01.001"),
-		DiscountCOACode: strPtr("410.01.005"),
-		SalesTaxCOACode: strPtr("215.01.001"),
+		IncomeCOACode:   strPtr("4101"),
+		DiscountCOACode: strPtr("4209"),
+		SalesTaxCOACode: strPtr("2151"),
 		IsActive:        true,
 	},
 	{
 		Code:            "CAT-TAR-POLI",
 		Name:            "Konsultasi & Pemeriksaan Poliklinik Rawat Jalan",
 		ItemType:        enums.ItemTypeTariff,
-		IncomeCOACode:   strPtr("410.01.002"),
-		DiscountCOACode: strPtr("410.01.005"),
-		SalesTaxCOACode: strPtr("215.01.001"),
+		IncomeCOACode:   strPtr("4102"),
+		DiscountCOACode: strPtr("4209"),
+		SalesTaxCOACode: strPtr("2151"),
 		IsActive:        true,
 	},
 	{
 		Code:            "CAT-TAR-RANAP",
 		Name:            "Akomodasi & Sewa Kamar Rawat Inap",
 		ItemType:        enums.ItemTypeTariff,
-		IncomeCOACode:   strPtr("410.01.003"),
-		DiscountCOACode: strPtr("410.01.005"),
-		SalesTaxCOACode: strPtr("215.01.001"),
+		IncomeCOACode:   strPtr("4101"),
+		DiscountCOACode: strPtr("4209"),
+		SalesTaxCOACode: strPtr("2151"),
 		IsActive:        true,
 	},
 	{
 		Code:            "CAT-TAR-TINDAKAN",
 		Name:            "Jasa Tindakan Medis & Keperawatan (OK/IGD)",
 		ItemType:        enums.ItemTypeTariff,
-		IncomeCOACode:   strPtr("410.01.004"),
-		DiscountCOACode: strPtr("410.01.005"),
-		SalesTaxCOACode: strPtr("215.01.001"),
+		IncomeCOACode:   strPtr("4103"),
+		DiscountCOACode: strPtr("4209"),
+		SalesTaxCOACode: strPtr("2151"),
 		IsActive:        true,
 	},
 	{
 		Code:            "CAT-TAR-PENUNJANG",
 		Name:            "Pemeriksaan Penunjang (Laboratorium & Radiologi)",
 		ItemType:        enums.ItemTypeTariff,
-		IncomeCOACode:   strPtr("410.01.006"),
-		DiscountCOACode: strPtr("410.01.005"),
-		SalesTaxCOACode: strPtr("215.01.001"),
+		IncomeCOACode:   strPtr("4104"),
+		DiscountCOACode: strPtr("4209"),
+		SalesTaxCOACode: strPtr("2151"),
 		IsActive:        true,
 	},
 }
@@ -157,77 +164,104 @@ var DefaultItemProductLines = []ItemProductLine{
 	{
 		Code:                    "PL-OBAT-FARMASI",
 		Name:                    "Persediaan Obat Paten & Generik Farmasi",
-		InventoryCOACode:        strPtr("114.01.001"),
-		CogsCOACode:             strPtr("510.01.001"),
-		PurchaseDiscountCOACode: strPtr("510.01.002"),
-		PurchaseTaxCOACode:      strPtr("115.01.001"),
+		InventoryCOACode:        strPtr("1131"),
+		CogsCOACode:             strPtr("5100"),
+		PurchaseDiscountCOACode: strPtr("5109"),
+		PurchaseTaxCOACode:      strPtr("1151"),
 		IsActive:                true,
 	},
 	{
 		Code:                    "PL-BMHP-MEDIS",
 		Name:                    "Persediaan Bahan Medis Habis Pakai (BMHP)",
-		InventoryCOACode:        strPtr("114.02.001"),
-		CogsCOACode:             strPtr("510.02.001"),
-		PurchaseDiscountCOACode: strPtr("510.02.002"),
-		PurchaseTaxCOACode:      strPtr("115.01.001"),
+		InventoryCOACode:        strPtr("1132"),
+		CogsCOACode:             strPtr("5100"),
+		PurchaseDiscountCOACode: strPtr("5109"),
+		PurchaseTaxCOACode:      strPtr("1151"),
 		IsActive:                true,
 	},
 	{
 		Code:                    "PL-LOGISTIK-UMUM",
 		Name:                    "Persediaan Logistik Umum & ATK",
-		InventoryCOACode:        strPtr("114.03.001"),
-		CogsCOACode:             strPtr("510.03.001"),
-		PurchaseDiscountCOACode: strPtr("510.03.002"),
-		PurchaseTaxCOACode:      strPtr("115.01.001"),
+		InventoryCOACode:        strPtr("1133"),
+		CogsCOACode:             strPtr("5100"),
+		PurchaseDiscountCOACode: strPtr("5109"),
+		PurchaseTaxCOACode:      strPtr("1151"),
 		IsActive:                true,
 	},
 	{
 		Code:                    "PL-GIZI-DAPUR",
 		Name:                    "Persediaan Bahan Makanan & Gizi",
-		InventoryCOACode:        strPtr("114.04.001"),
-		CogsCOACode:             strPtr("510.04.001"),
-		PurchaseDiscountCOACode: strPtr("510.04.002"),
-		PurchaseTaxCOACode:      strPtr("115.01.001"),
+		InventoryCOACode:        strPtr("1134"),
+		CogsCOACode:             strPtr("5100"),
+		PurchaseDiscountCOACode: strPtr("5109"),
+		PurchaseTaxCOACode:      strPtr("1151"),
 		IsActive:                true,
 	},
 	{
 		Code:                            "PL-ASET-MEDIS",
 		Name:                            "Aset Tetap Peralatan Medis & Alkes Modal",
-		InventoryCOACode:                strPtr("120.01.001"),
-		CogsCOACode:                     strPtr("520.01.001"),
-		AssetCOACode:                    strPtr("120.01.001"),
-		AssetAccumulationCOACode:        strPtr("121.01.001"),
-		AssetDepreciationExpenseCOACode: strPtr("530.01.001"),
+		InventoryCOACode:                strPtr("1210"),
+		CogsCOACode:                     strPtr("5410"),
+		AssetCOACode:                    strPtr("1210"),
+		AssetAccumulationCOACode:        strPtr("1219"),
+		AssetDepreciationExpenseCOACode: strPtr("5410"),
 		IsActive:                        true,
 	},
 	{
 		Code:                            "PL-ASET-NONMEDIS",
 		Name:                            "Aset Tetap Peralatan Non-Medis & Kantor",
-		InventoryCOACode:                strPtr("120.02.001"),
-		CogsCOACode:                     strPtr("520.02.001"),
-		AssetCOACode:                    strPtr("120.02.001"),
-		AssetAccumulationCOACode:        strPtr("121.02.001"),
-		AssetDepreciationExpenseCOACode: strPtr("530.02.001"),
+		InventoryCOACode:                strPtr("1220"),
+		CogsCOACode:                     strPtr("5410"),
+		AssetCOACode:                    strPtr("1220"),
+		AssetAccumulationCOACode:        strPtr("1229"),
+		AssetDepreciationExpenseCOACode: strPtr("5410"),
 		IsActive:                        true,
 	},
 }
 
 // SeedItemCategories mengisi data master kategori item secara idempoten
 func SeedItemCategories(db *gorm.DB) error {
+	if db == nil {
+		return errors.New("koneksi database tidak boleh nil")
+	}
+
 	log.Println("[SEEDER] Memeriksa & melakukan seeding master Kategori Item (Item Categories)...")
-	now := time.Now()
+	now := time.Now().UTC()
 
 	for _, cat := range DefaultItemCategories {
-		var count int64
-		db.Model(&ItemCategory{}).Where("code = ?", cat.Code).Count(&count)
-		if count == 0 {
+		var existing ItemCategory
+		err := db.Where("code = ?", cat.Code).First(&existing).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			cat.ID = uuid.NewV7().String()
-			cat.CreatedBy = "system-seeder"
-			cat.UpdatedBy = "system-seeder"
+			cat.CreatedBy = catalogSeederActor
+			cat.UpdatedBy = catalogSeederActor
 			cat.CreatedAt = now
 			cat.UpdatedAt = now
 			if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&cat).Error; err != nil {
 				return err
+			}
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("gagal memeriksa kategori item %s: %w", cat.Code, err)
+		}
+
+		// Auto-repair hanya kolom COA yang masih menggunakan format legacy bertitik (mis. 410.02.001).
+		updates := make(map[string]any)
+		if isLegacyDottedCOA(existing.IncomeCOACode) && cat.IncomeCOACode != nil {
+			updates["income_coa_code"] = *cat.IncomeCOACode
+		}
+		if isLegacyDottedCOA(existing.DiscountCOACode) && cat.DiscountCOACode != nil {
+			updates["discount_coa_code"] = *cat.DiscountCOACode
+		}
+		if isLegacyDottedCOA(existing.SalesTaxCOACode) && cat.SalesTaxCOACode != nil {
+			updates["sales_tax_coa_code"] = *cat.SalesTaxCOACode
+		}
+		if len(updates) > 0 {
+			updates["updated_at"] = now
+			updates["updated_by"] = catalogSeederActor
+			if err := db.Model(&ItemCategory{}).Where("id = ?", existing.ID).Updates(updates).Error; err != nil {
+				return fmt.Errorf("gagal memperbarui COA legacy kategori item %s: %w", cat.Code, err)
 			}
 		}
 	}
@@ -238,20 +272,59 @@ func SeedItemCategories(db *gorm.DB) error {
 
 // SeedItemProductLines mengisi data master lini produk persediaan secara idempoten
 func SeedItemProductLines(db *gorm.DB) error {
+	if db == nil {
+		return errors.New("koneksi database tidak boleh nil")
+	}
+
 	log.Println("[SEEDER] Memeriksa & melakukan seeding master Lini Produk Item (Item Product Lines)...")
-	now := time.Now()
+	now := time.Now().UTC()
 
 	for _, pl := range DefaultItemProductLines {
-		var count int64
-		db.Model(&ItemProductLine{}).Where("code = ?", pl.Code).Count(&count)
-		if count == 0 {
+		var existing ItemProductLine
+		err := db.Where("code = ?", pl.Code).First(&existing).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			pl.ID = uuid.NewV7().String()
-			pl.CreatedBy = "system-seeder"
-			pl.UpdatedBy = "system-seeder"
+			pl.CreatedBy = catalogSeederActor
+			pl.UpdatedBy = catalogSeederActor
 			pl.CreatedAt = now
 			pl.UpdatedAt = now
 			if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&pl).Error; err != nil {
 				return err
+			}
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("gagal memeriksa lini produk item %s: %w", pl.Code, err)
+		}
+
+		// Auto-repair hanya kolom COA yang masih menggunakan format legacy bertitik (mis. 114.01.001).
+		updates := make(map[string]any)
+		if isLegacyDottedCOA(existing.InventoryCOACode) && pl.InventoryCOACode != nil {
+			updates["inventory_coa_code"] = *pl.InventoryCOACode
+		}
+		if isLegacyDottedCOA(existing.CogsCOACode) && pl.CogsCOACode != nil {
+			updates["cogs_coa_code"] = *pl.CogsCOACode
+		}
+		if isLegacyDottedCOA(existing.PurchaseDiscountCOACode) && pl.PurchaseDiscountCOACode != nil {
+			updates["purchase_discount_coa_code"] = *pl.PurchaseDiscountCOACode
+		}
+		if isLegacyDottedCOA(existing.PurchaseTaxCOACode) && pl.PurchaseTaxCOACode != nil {
+			updates["purchase_tax_coa_code"] = *pl.PurchaseTaxCOACode
+		}
+		if isLegacyDottedCOA(existing.AssetCOACode) && pl.AssetCOACode != nil {
+			updates["asset_coa_code"] = *pl.AssetCOACode
+		}
+		if isLegacyDottedCOA(existing.AssetAccumulationCOACode) && pl.AssetAccumulationCOACode != nil {
+			updates["asset_accumulation_coa_code"] = *pl.AssetAccumulationCOACode
+		}
+		if isLegacyDottedCOA(existing.AssetDepreciationExpenseCOACode) && pl.AssetDepreciationExpenseCOACode != nil {
+			updates["asset_depreciation_expense_coa_code"] = *pl.AssetDepreciationExpenseCOACode
+		}
+		if len(updates) > 0 {
+			updates["updated_at"] = now
+			updates["updated_by"] = catalogSeederActor
+			if err := db.Model(&ItemProductLine{}).Where("id = ?", existing.ID).Updates(updates).Error; err != nil {
+				return fmt.Errorf("gagal memperbarui COA legacy lini produk item %s: %w", pl.Code, err)
 			}
 		}
 	}
@@ -260,13 +333,16 @@ func SeedItemProductLines(db *gorm.DB) error {
 	return nil
 }
 
-// SeedCatalogMasterData menjalankan seluruh seeder untuk master kategori dan lini produk
+// SeedCatalogMasterData menjalankan seluruh seeder untuk master kategori, lini produk, dan item katalog (obat, barang umum, tarif)
 func SeedCatalogMasterData(db *gorm.DB) error {
+	if db == nil {
+		return errors.New("koneksi database tidak boleh nil")
+	}
 	if err := SeedItemCategories(db); err != nil {
 		return err
 	}
 	if err := SeedItemProductLines(db); err != nil {
 		return err
 	}
-	return nil
+	return seedAllItems(db)
 }

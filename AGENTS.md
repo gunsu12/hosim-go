@@ -275,7 +275,7 @@ Modul utama dan ownership konseptual:
 - `patient`: identitas dan demographic pasien; bukan pemilik seluruh rekam medis.
 - `practitioner`: identitas/credential tenaga kesehatan.
 - `catalog`: kode dan referensi medis.
-- `finance`: payer/customer, tariff class, tariff policy/reference.
+- `finance`: payer/customer, tariff class, tariff policy/reference, serta AP Payment & Supplier Disbursement (`treasury`).
 - `clinical`: shared EHR capabilities dan clinical facts.
 - `emergency`, `outpatient`, `inpatient`: workflow pelayanan masing-masing.
 - `pharmacy`: prescription/dispensing workflow sesuai boundary yang disepakati.

@@ -54,22 +54,25 @@ func (p JournalEntryPosition) IsValid() bool {
 
 // Sentinel errors untuk kegagalan kontrak lintas-modul procurement.
 var (
-	ErrItemNotFound               = errors.New("item katalog tidak ditemukan")
-	ErrItemInactive               = errors.New("item katalog berstatus non-aktif")
-	ErrItemNotPurchasable         = errors.New("tipe item tidak diizinkan untuk transaksi pengadaan")
-	ErrPurchaseUnitNotFound       = errors.New("satuan pembelian item tidak ditemukan")
-	ErrInvalidConversionFactor    = errors.New("faktor konversi satuan item tidak valid")
-	ErrStorageNotFound            = errors.New("lokasi penyimpanan/gudang tidak ditemukan")
-	ErrStorageNotReceivable       = errors.New("lokasi penyimpanan tidak dapat menerima barang fisik pengadaan")
-	ErrDepartmentNotFound         = errors.New("departemen atau unit kerja tidak ditemukan atau non-aktif")
-	ErrAccountNotPostable         = errors.New("akun COA tidak ditemukan, non-aktif, atau bukan akun postable")
-	ErrInvalidAccountType         = errors.New("tipe akun COA tidak sesuai untuk transaksi pengadaan")
-	ErrBatchAndExpiryRequired     = errors.New("nomor batch dan tanggal kedaluwarsa wajib diisi untuk item stok")
-	ErrInsufficientStockForReturn = errors.New("stok bebas atau stok batch tidak mencukupi untuk retur pembelian")
-	ErrBatchNotFoundForReturn     = errors.New("batch stok target retur tidak ditemukan atau non-aktif")
-	ErrDuplicateIdempotencyKey    = errors.New("transaksi dengan idempotency key ini sudah pernah diproses")
-	ErrPayableInvoiceNotFound     = errors.New("faktur hutang pembelian tidak ditemukan")
-	ErrSettlementExceedsBalance   = errors.New("nominal pelunasan melebihi sisa hutang faktur")
+	ErrItemNotFound                     = errors.New("item katalog tidak ditemukan")
+	ErrItemInactive                     = errors.New("item katalog berstatus non-aktif")
+	ErrItemNotPurchasable               = errors.New("tipe item tidak diizinkan untuk transaksi pengadaan")
+	ErrPurchaseUnitNotFound             = errors.New("satuan pembelian item tidak ditemukan")
+	ErrInvalidConversionFactor          = errors.New("faktor konversi satuan item tidak valid")
+	ErrStorageNotFound                  = errors.New("lokasi penyimpanan/gudang tidak ditemukan")
+	ErrStorageNotReceivable             = errors.New("lokasi penyimpanan tidak dapat menerima barang fisik pengadaan")
+	ErrDepartmentNotFound               = errors.New("departemen atau unit kerja tidak ditemukan atau non-aktif")
+	ErrAccountNotPostable               = errors.New("akun COA tidak ditemukan, non-aktif, atau bukan akun postable")
+	ErrInvalidAccountType               = errors.New("tipe akun COA tidak sesuai untuk transaksi pengadaan")
+	ErrBatchAndExpiryRequired           = errors.New("nomor batch dan tanggal kedaluwarsa wajib diisi untuk item stok")
+	ErrInsufficientStockForReturn       = errors.New("stok bebas atau stok batch tidak mencukupi untuk retur pembelian")
+	ErrBatchNotFoundForReturn           = errors.New("batch stok target retur tidak ditemukan atau non-aktif")
+	ErrDuplicateIdempotencyKey          = errors.New("transaksi dengan idempotency key ini sudah pernah diproses")
+	ErrPayableInvoiceNotFound           = errors.New("faktur hutang pembelian tidak ditemukan")
+	ErrPayableInvoiceNotPayable         = errors.New("hanya faktur berstatus POSTED yang dapat menerima pelunasan")
+	ErrPayableSettlementNotFound        = errors.New("riwayat pelunasan faktur pembelian tidak ditemukan")
+	ErrPayableSettlementAlreadyReversed = errors.New("riwayat pelunasan faktur sudah pernah dibatalkan sebelumnya")
+	ErrSettlementExceedsBalance         = errors.New("nominal pelunasan melebihi sisa hutang faktur")
 )
 
 // CatalogUnitInfo membawa informasi satuan UOM dan rasio konversi ke base unit.
@@ -340,7 +343,31 @@ type PayableInvoiceSummary struct {
 	TotalAmount     decimal.Decimal
 	PaidAmount      decimal.Decimal
 	RemainingAmount decimal.Decimal
+	InvoiceStatus   string
 	PaymentStatus   PayablePaymentStatus
+}
+
+// PayableAgingRow adalah agregasi umur hutang per pemasok berdasarkan as_of_date.
+type PayableAgingRow struct {
+	SupplierID   string
+	SupplierCode string
+	SupplierName string
+	InvoiceCount int64
+	NotYetDue    decimal.Decimal
+	Days1To30    decimal.Decimal
+	Days31To60   decimal.Decimal
+	Days61To90   decimal.Decimal
+	Over90Days   decimal.Decimal
+	TotalAmount  decimal.Decimal
+}
+
+// PayableKPI adalah ringkasan indikator hutang usaha terbuka pada as_of_date tertentu.
+type PayableKPI struct {
+	TotalOpenPayable decimal.Decimal
+	DueToday         decimal.Decimal
+	DueThisWeek      decimal.Decimal
+	TotalOverdue     decimal.Decimal
+	OpenInvoiceCount int64
 }
 
 // PayableListFilter memuat kriteria pencarian daftar faktur hutang PBF yang belum lunas.
@@ -355,7 +382,11 @@ type PayableListFilter struct {
 // PayableInvoiceReader adalah inbound cross-module port yang diekspos procurement ke finance/treasury.
 type PayableInvoiceReader interface {
 	GetPayableSummary(ctx context.Context, invoiceID string) (*PayableInvoiceSummary, error)
+	GetPayableSummariesByIDs(ctx context.Context, invoiceIDs []string) (map[string]PayableInvoiceSummary, error)
+	LockPayablesForReservation(ctx context.Context, invoiceIDs []string) error
 	ListUnpaidPayables(ctx context.Context, filter PayableListFilter) ([]PayableInvoiceSummary, int64, error)
+	GetPayableAging(ctx context.Context, asOfDate time.Time, supplierID *string) ([]PayableAgingRow, error)
+	GetPayableSummaryKPI(ctx context.Context, asOfDate time.Time) (*PayableKPI, error)
 }
 
 // RecordPayableSettlementCommand adalah perintah pencatatan pelunasan hutang faktur PBF oleh finance/treasury.
@@ -368,8 +399,19 @@ type RecordPayableSettlementCommand struct {
 	Actor          string
 }
 
-// PayableSettlementResult adalah hasil pembaruan status dan sisa hutang faktur setelah pembayaran dicatat.
+// ReversePayableSettlementCommand adalah perintah pembalikan pelunasan hutang faktur PBF saat Void Payment.
+type ReversePayableSettlementCommand struct {
+	InvoiceID      string
+	SettlementID   string
+	ReversalDate   time.Time
+	Reason         string
+	IdempotencyKey string
+	Actor          string
+}
+
+// PayableSettlementResult adalah hasil pembaruan status dan sisa hutang faktur setelah pembayaran/reversal dicatat.
 type PayableSettlementResult struct {
+	SettlementID    string
 	InvoiceID       string
 	PaidAmount      decimal.Decimal
 	RemainingAmount decimal.Decimal
@@ -379,4 +421,5 @@ type PayableSettlementResult struct {
 // PayableSettlementPort adalah inbound cross-module port untuk memperbarui status pelunasan faktur AP secara atomik dan idempoten.
 type PayableSettlementPort interface {
 	RecordPaymentSettlement(ctx context.Context, cmd RecordPayableSettlementCommand) (*PayableSettlementResult, error)
+	ReversePaymentSettlement(ctx context.Context, cmd ReversePayableSettlementCommand) (*PayableSettlementResult, error)
 }

@@ -18,6 +18,7 @@ type Repository interface {
 	Update(ctx context.Context, s *Supplier) error
 	SoftDelete(ctx context.Context, id, actor string) error
 	FindByID(ctx context.Context, id string) (*Supplier, error)
+	FindByIDs(ctx context.Context, ids []string) ([]Supplier, error)
 	FindByIDForUpdate(ctx context.Context, id string) (*Supplier, error)
 	FindByCode(ctx context.Context, code string) (*Supplier, error)
 	List(ctx context.Context, params ListParams) ([]Supplier, int64, error)
@@ -86,6 +87,17 @@ func (r *gormRepository) FindByID(ctx context.Context, id string) (*Supplier, er
 		return nil, err
 	}
 	return &s, nil
+}
+
+func (r *gormRepository) FindByIDs(ctx context.Context, ids []string) ([]Supplier, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var rows []Supplier
+	if err := r.conn(ctx).Where("id IN ?", ids).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 func (r *gormRepository) FindByIDForUpdate(ctx context.Context, id string) (*Supplier, error) {

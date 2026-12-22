@@ -11,7 +11,9 @@ export type JournalType =
   | 'REVERSAL'
   | 'SYSTEM_BILLING'
   | 'SYSTEM_CASHIER'
-  | 'SYSTEM_INVENTORY';
+  | 'SYSTEM_INVENTORY'
+  | 'SYSTEM_PROCUREMENT'
+  | 'SYSTEM_TREASURY';
 
 export type EntryPosition = 'DEBIT' | 'CREDIT';
 

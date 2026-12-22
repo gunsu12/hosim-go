@@ -46,7 +46,11 @@
         if (activeModule === "accounting")
           return item.id.startsWith("accounting");
         if (activeModule === "finance")
-          return item.id.startsWith("tariff") || item.id === "customer";
+          return (
+            item.id.startsWith("tariff") ||
+            item.id === "customer" ||
+            item.id.startsWith("finance")
+          );
         if (activeModule === "inventory")
           return item.id.startsWith("inventory");
         if (activeModule === "procurement")

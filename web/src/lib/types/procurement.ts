@@ -648,6 +648,15 @@ export interface CreateGRNDTO {
   items: GRNItemInputDTO[];
 }
 
+export interface UpdateGRNDTO {
+  storage_id?: string;
+  delivery_note_number: string;
+  received_date: string;
+  gr_ir_coa_code?: string;
+  notes?: string;
+  items: GRNItemInputDTO[];
+}
+
 export interface ReturnItemRecord {
   id: string;
   grn_item_id?: string;
@@ -708,6 +717,7 @@ export interface ReceiptListParams {
   supplier_id?: string;
   receipt_type?: ReceiptType;
   status?: ReceiptDocStatus;
+  only_uninvoiced?: boolean;
   page?: number;
   limit?: number;
 }

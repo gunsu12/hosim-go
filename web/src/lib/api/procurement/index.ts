@@ -28,6 +28,7 @@ import type {
   POListParams,
   GRNRecord,
   CreateGRNDTO,
+  UpdateGRNDTO,
   CreateDirectCashGRNDTO,
   CreateDonationGRNDTO,
   ReturnRecord,
@@ -412,6 +413,7 @@ export async function listGoodsReceipts(
   if (params?.supplier_id) q.set('supplier_id', params.supplier_id);
   if (params?.receipt_type) q.set('receipt_type', params.receipt_type);
   if (params?.status) q.set('status', params.status);
+  if (params?.only_uninvoiced) q.set('only_uninvoiced', 'true');
   if (params?.page) q.set('page', String(params.page));
   if (params?.limit) q.set('limit', String(params.limit));
   const qs = q.toString() ? `?${q.toString()}` : '';
@@ -430,6 +432,14 @@ export async function getGoodsReceiptById(id: string): Promise<GRNRecord> {
 export async function createGoodsReceipt(payload: CreateGRNDTO): Promise<GRNRecord> {
   const res = await authFetch<GRNRecord>('/procurement/goods-receipts', {
     method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function updateGoodsReceipt(id: string, payload: UpdateGRNDTO): Promise<GRNRecord> {
+  const res = await authFetch<GRNRecord>(`/procurement/goods-receipts/${encodeURIComponent(id)}`, {
+    method: 'PUT',
     body: JSON.stringify(payload),
   });
   return res.data;

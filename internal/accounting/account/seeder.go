@@ -285,6 +285,16 @@ var DefaultDetailAccounts = []SeedCOAItem{
 		Description: new("Harga pokok obat dan bahan medis habis pakai yang terjual"),
 	},
 	{
+		Code:        "5109",
+		ParentCode:  "5000",
+		Name:        "Potongan / Diskon Pembelian",
+		Type:        enums.AccountTypeExpense,
+		Position:    enums.AccountPositionCredit, // Akun Kontra Beban/HPP
+		IsPostable:  true,
+		Currency:    "IDR",
+		Description: new("Potongan dan diskon pembelian obat, BMHP, serta logistik"),
+	},
+	{
 		Code:        "5200",
 		ParentCode:  "5000",
 		Name:        "Beban Jasa Dokter & Tenaga Medis",
@@ -314,6 +324,16 @@ var DefaultDetailAccounts = []SeedCOAItem{
 		Currency:    "IDR",
 		Description: new("Biaya listrik, air, kalibrasi alat medis, dan pemeliharaan gedung"),
 	},
+	{
+		Code:        "5410",
+		ParentCode:  "5000",
+		Name:        "Beban Penyusutan Aset Tetap",
+		Type:        enums.AccountTypeExpense,
+		Position:    enums.AccountPositionDebit,
+		IsPostable:  true,
+		Currency:    "IDR",
+		Description: new("Beban penyusutan peralatan medis dan non-medis rumah sakit"),
+	},
 
 	// Level 3 Aset Tetap Leaf
 	{
@@ -336,17 +356,50 @@ var DefaultDetailAccounts = []SeedCOAItem{
 		Currency:    "IDR",
 		Description: new("Akumulasi amortisasi/penyusutan peralatan medis"),
 	},
+	{
+		Code:        "1220",
+		ParentCode:  "1200",
+		Name:        "Peralatan Non-Medis & Inventaris Kantor",
+		Type:        enums.AccountTypeAsset,
+		Position:    enums.AccountPositionDebit,
+		IsPostable:  true,
+		Currency:    "IDR",
+		Description: new("Nilai perolehan peralatan non-medis, furnitur, dan perangkat kantor"),
+	},
+	{
+		Code:        "1229",
+		ParentCode:  "1200",
+		Name:        "Akumulasi Penyusutan Peralatan Non-Medis",
+		Type:        enums.AccountTypeAsset,
+		Position:    enums.AccountPositionCredit, // Akun Kontra
+		IsPostable:  true,
+		Currency:    "IDR",
+		Description: new("Akumulasi amortisasi/penyusutan peralatan non-medis dan kantor"),
+	},
+
+	// Level 3 Aset Lancar - Pajak Dibayar Dimuka
+	{
+		Code:        "1151",
+		ParentCode:  "1100",
+		Name:        "PPN Masukan (Pajak Pembelian)",
+		Type:        enums.AccountTypeAsset,
+		Position:    enums.AccountPositionDebit,
+		IsPostable:  true,
+		Currency:    "IDR",
+		Description: new("Pajak Pertambahan Nilai (PPN) masukan yang dapat dikreditkan dari pembelian"),
+	},
 
 	// Level 3 Liabilitas Leaf
 	{
-		Code:        "2110",
-		ParentCode:  "2100",
-		Name:        "Hutang Usaha / Pembelian Obat PBF",
-		Type:        enums.AccountTypeLiability,
-		Position:    enums.AccountPositionCredit,
-		IsPostable:  true,
-		Currency:    "IDR",
-		Description: new("Hutang tagihan pembelian obat ke Pedagang Besar Farmasi"),
+		Code:             "2110",
+		ParentCode:       "2100",
+		Name:             "Hutang Usaha / Pembelian Obat PBF",
+		Type:             enums.AccountTypeLiability,
+		Position:         enums.AccountPositionCredit,
+		IsPostable:       true,
+		IsControlAccount: true,
+		Currency:         "IDR",
+		Description:      new("Hutang tagihan pembelian obat ke Pedagang Besar Farmasi"),
 	},
 	{
 		Code:             "2119",
@@ -390,6 +443,16 @@ var DefaultDetailAccounts = []SeedCOAItem{
 		IsPostable:  true,
 		Currency:    "IDR",
 		Description: new("Deposit / uang muka yang disetorkan pasien rawat inap"),
+	},
+	{
+		Code:        "2151",
+		ParentCode:  "2100",
+		Name:        "PPN Keluaran (Pajak Penjualan)",
+		Type:        enums.AccountTypeLiability,
+		Position:    enums.AccountPositionCredit,
+		IsPostable:  true,
+		Currency:    "IDR",
+		Description: new("Pajak Pertambahan Nilai (PPN) keluaran dari layanan/penjualan"),
 	},
 
 	// Level 3 Pendapatan Leaf
@@ -452,6 +515,16 @@ var DefaultDetailAccounts = []SeedCOAItem{
 		IsPostable:  true,
 		Currency:    "IDR",
 		Description: new("Pendapatan paket obat dan BMHP pasien ranap"),
+	},
+	{
+		Code:        "4209",
+		ParentCode:  "4200",
+		Name:        "Potongan / Diskon Penjualan",
+		Type:        enums.AccountTypeRevenue,
+		Position:    enums.AccountPositionDebit, // Akun Kontra Pendapatan
+		IsPostable:  true,
+		Currency:    "IDR",
+		Description: new("Diskon dan potongan harga penjualan obat/layanan rumah sakit"),
 	},
 	{
 		Code:        "4301",
@@ -576,6 +649,16 @@ var DefaultDetailAccounts = []SeedCOAItem{
 		IsPostable:  true,
 		Currency:    "IDR",
 		Description: new("Persediaan perlengkapan kantor, form rekam medis, dan linen"),
+	},
+	{
+		Code:        "1134",
+		ParentCode:  "1130",
+		Name:        "Persediaan Bahan Makanan & Gizi",
+		Type:        enums.AccountTypeAsset,
+		Position:    enums.AccountPositionDebit,
+		IsPostable:  true,
+		Currency:    "IDR",
+		Description: new("Persediaan bahan makanan dan logistik instalasi gizi/dapur"),
 	},
 }
 

@@ -12,6 +12,29 @@ import (
 	"gorm.io/gorm"
 )
 
+const maxCorrelationIDRunes = 100
+
+// sanitizeCorrelationID trims whitespace, strips ASCII control characters, and caps length to 100 runes.
+func sanitizeCorrelationID(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	var b strings.Builder
+	count := 0
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		if count >= maxCorrelationIDRunes {
+			break
+		}
+		b.WriteRune(r)
+		count++
+	}
+	return strings.TrimSpace(b.String())
+}
+
 var (
 	ErrActorRequired    = errors.New("actor_id dan actor_role wajib diisi pada audit entry")
 	ErrResourceRequired = errors.New("resource_type dan resource_id wajib diisi pada audit entry")
@@ -89,7 +112,7 @@ func (w *writer) Write(ctx context.Context, entry AuditEntry) error {
 	}
 
 	var corrPtr *string
-	if c := strings.TrimSpace(entry.CorrelationID); c != "" {
+	if c := sanitizeCorrelationID(entry.CorrelationID); c != "" {
 		corrPtr = &c
 	}
 

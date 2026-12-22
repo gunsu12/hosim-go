@@ -20,6 +20,7 @@ type Repository interface {
 	DeleteWithParentCheck(ctx context.Context, id string, parentID *string, deletedBy string) error
 	FindByID(ctx context.Context, id string) (*ChartOfAccount, error)
 	FindByCode(ctx context.Context, code string) (*ChartOfAccount, error)
+	FindByCodes(ctx context.Context, codes []string) ([]ChartOfAccount, error)
 	FindAll(ctx context.Context, params AccountListParams) ([]ChartOfAccount, int64, error)
 	FindAllRaw(ctx context.Context, activeOnly bool) ([]ChartOfAccount, error)
 	FindChildrenCount(ctx context.Context, parentID string) (int64, error)
@@ -223,6 +224,20 @@ func (r *repository) FindByCode(ctx context.Context, code string) (*ChartOfAccou
 		return nil, err
 	}
 	return &acc, nil
+}
+
+func (r *repository) FindByCodes(ctx context.Context, codes []string) ([]ChartOfAccount, error) {
+	if len(codes) == 0 {
+		return nil, nil
+	}
+	var accounts []ChartOfAccount
+	err := r.conn(ctx).
+		Where("code IN ? AND deleted_at IS NULL", codes).
+		Find(&accounts).Error
+	if err != nil {
+		return nil, err
+	}
+	return accounts, nil
 }
 
 func (r *repository) FindAll(ctx context.Context, params AccountListParams) ([]ChartOfAccount, int64, error) {

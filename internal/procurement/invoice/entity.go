@@ -135,14 +135,20 @@ func (i *PurchaseInvoiceItem) BeforeCreate(_ *gorm.DB) error {
 
 // PurchaseInvoiceSettlement mencatat log pelunasan hutang secara idempoten dari modul finance/kasir.
 type PurchaseInvoiceSettlement struct {
-	ID                string          `gorm:"primaryKey;size:36"`
-	PurchaseInvoiceID string          `gorm:"size:36;not null"`
-	PaymentRefID      string          `gorm:"size:100;not null"`
-	PaymentDate       time.Time       `gorm:"type:date;not null"`
-	Amount            decimal.Decimal `gorm:"type:numeric(18,2);not null"`
-	IdempotencyKey    string          `gorm:"size:120;not null;uniqueIndex"`
-	CreatedAt         time.Time       `gorm:"not null;default:CURRENT_TIMESTAMP"`
-	CreatedBy         string          `gorm:"size:50;not null;default:'SYSTEM'"`
+	ID                     string          `gorm:"primaryKey;size:36"`
+	PurchaseInvoiceID      string          `gorm:"size:36;not null"`
+	PaymentRefID           string          `gorm:"size:100;not null"`
+	PaymentDate            time.Time       `gorm:"type:date;not null"`
+	Amount                 decimal.Decimal `gorm:"type:numeric(18,2);not null"`
+	IdempotencyKey         string          `gorm:"size:120;not null;uniqueIndex"`
+	IsReversed             bool            `gorm:"column:is_reversed;not null;default:false"`
+	ReversalDate           *time.Time      `gorm:"column:reversal_date;type:date"`
+	ReversedAt             *time.Time      `gorm:"column:reversed_at;type:timestamptz"`
+	ReversedBy             *string         `gorm:"column:reversed_by;size:50"`
+	ReversalReason         *string         `gorm:"column:reversal_reason;type:text"`
+	ReversalIdempotencyKey *string         `gorm:"column:reversal_idempotency_key;size:120"`
+	CreatedAt              time.Time       `gorm:"not null;default:CURRENT_TIMESTAMP"`
+	CreatedBy              string          `gorm:"size:50;not null;default:'SYSTEM'"`
 }
 
 // TableName mengembalikan nama tabel purchase_invoice_settlements.

@@ -14,6 +14,7 @@ import {
   ShoppingCart,
   PackageCheck,
   FileSpreadsheet,
+  Wallet,
 } from "@lucide/svelte";
 
 export interface SubMenuItem {
@@ -243,6 +244,26 @@ export const navigationStructure: MenuItem[] = [
         label: "Kontrak Kerjasama (PKS)",
         badge: "PKS",
         permission: "customer:read",
+      },
+    ],
+  },
+  {
+    id: "finance-treasury",
+    label: "Kas & Pembayaran AP",
+    shortLabel: "Treasury",
+    icon: Wallet,
+    children: [
+      {
+        id: "finance-ap-payables",
+        label: "Hutang Usaha & AP Aging",
+        badge: "AP",
+        permission: "finance:payable:read",
+      },
+      {
+        id: "finance-ap-payments",
+        label: "Payment Voucher (AP)",
+        badge: "PV",
+        permission: "finance:payment:read",
       },
     ],
   },

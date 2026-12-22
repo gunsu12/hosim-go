@@ -21,6 +21,7 @@ type Repository interface {
 	FindGRNByIDForUpdate(ctx context.Context, id string) (*GoodsReceipt, error)
 	FindGRNByIdempotencyKey(ctx context.Context, key string) (*GoodsReceipt, error)
 	ListGRNs(ctx context.Context, params ListParams) ([]GoodsReceipt, int64, error)
+	UpdateGRNDraft(ctx context.Context, grn *GoodsReceipt) error
 	UpdateGRNPosted(ctx context.Context, grn *GoodsReceipt) error
 	UpdateGRNStatus(ctx context.Context, grn *GoodsReceipt) error
 	FindGRNItemByID(ctx context.Context, id string) (*GoodsReceiptItem, error)
@@ -115,6 +116,9 @@ func (r *gormRepository) ListGRNs(ctx context.Context, params ListParams) ([]Goo
 	if params.Status != nil && params.Status.IsValid() {
 		q = q.Where("status = ?", *params.Status)
 	}
+	if params.OnlyUninvoiced {
+		q = q.Where("EXISTS (SELECT 1 FROM goods_receipt_items gri WHERE gri.goods_receipt_id = goods_receipts.id AND gri.received_qty > gri.invoiced_qty)")
+	}
 
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
@@ -125,6 +129,43 @@ func (r *gormRepository) ListGRNs(ctx context.Context, params ListParams) ([]Goo
 		return nil, 0, err
 	}
 	return rows, total, nil
+}
+
+func (r *gormRepository) UpdateGRNDraft(ctx context.Context, grn *GoodsReceipt) error {
+	tx := r.conn(ctx)
+	res := tx.Model(&GoodsReceipt{}).
+		Where("id = ? AND status = ?", grn.ID, DocStatusDraft).
+		Updates(map[string]any{
+			"storage_id":           grn.StorageID,
+			"delivery_note_number": grn.DeliveryNoteNumber,
+			"received_date":        grn.ReceivedDate,
+			"gr_ir_coa_code":       grn.GRIRCOACode,
+			"subtotal":             grn.Subtotal,
+			"discount_amount":      grn.DiscountAmount,
+			"tax_amount":           grn.TaxAmount,
+			"total_amount":         grn.TotalAmount,
+			"notes":                grn.Notes,
+			"updated_at":           grn.UpdatedAt,
+			"updated_by":           grn.UpdatedBy,
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrGRNInvalidTransition
+	}
+	if err := tx.Where("goods_receipt_id = ?", grn.ID).Delete(&GoodsReceiptItem{}).Error; err != nil {
+		return err
+	}
+	if len(grn.Items) > 0 {
+		for i := range grn.Items {
+			grn.Items[i].GoodsReceiptID = grn.ID
+		}
+		if err := tx.Create(&grn.Items).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *gormRepository) UpdateGRNPosted(ctx context.Context, grn *GoodsReceipt) error {

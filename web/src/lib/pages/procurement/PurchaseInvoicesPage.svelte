@@ -12,6 +12,9 @@
     CheckCircle,
     ChevronLeft,
     ChevronRight,
+    Search,
+    X,
+    Loader2,
   } from '@lucide/svelte';
   import {
     listPurchaseInvoices,
@@ -20,7 +23,6 @@
     matchPurchaseInvoice,
     postPurchaseInvoice,
     voidPurchaseInvoice,
-    listGoodsReceipts,
     getGoodsReceiptById,
     listSuppliers,
   } from '$lib/api/procurement';
@@ -31,6 +33,8 @@
   import M3Modal from '$lib/components/m3/M3Modal.svelte';
   import M3DatePicker from '$lib/components/m3/M3DatePicker.svelte';
   import CoaLookupInput from '$lib/components/CoaLookupInput.svelte';
+  import GRNLookupModal from '$lib/components/procurement/GRNLookupModal.svelte';
+  import SupplierLookupModal from '$lib/components/procurement/SupplierLookupModal.svelte';
   import {
     localTodayISO,
     createIdempotencyKey,
@@ -48,7 +52,6 @@
 
   let invoices = $state<InvoiceRecord[]>([]);
   let suppliers = $state<SupplierRecord[]>([]);
-  let postedGRNs = $state<GRNRecord[]>([]);
   let catalogItems = $state<ItemSummaryRecord[]>([]);
 
   let search = $state('');
@@ -72,12 +75,18 @@
   // Create Modal
   let createOpen = $state(false);
   let formSupplierId = $state('');
+  let selectedSupplier = $state<SupplierRecord | null>(null);
   let formVendorInvNo = $state('');
   let formTaxInvNo = $state('');
   let formInvDate = $state(localTodayISO());
   let formDueDate = $state('');
   let formGRIRCOA = $state(DEFAULT_GRIR_COA);
   let selectedGRNId = $state('');
+  let selectedGRN = $state<GRNRecord | null>(null);
+  let grnLookupOpen = $state(false);
+  let supplierLookupOpen = $state(false);
+  let isLoadingGRNItems = $state(false);
+  let grnLoadSeq = 0;
   let formLines = $state<
     Array<{
       include: boolean;
@@ -99,10 +108,8 @@
   let voidReason = $state('');
 
   const supplierMap = $derived(new Map(suppliers.map((s) => [s.id, s.name])));
+  const supplierByIdMap = $derived(new Map(suppliers.map((s) => [s.id, s])));
   const itemMap = $derived(new Map(catalogItems.map((i) => [i.id, i.name])));
-  const supplierGRNs = $derived(
-    postedGRNs.filter((g) => !formSupplierId || g.supplier_id === formSupplierId),
-  );
 
   const invoiceSummary = $derived.by(() => {
     let count = 0;
@@ -142,13 +149,11 @@
 
   async function loadLookups() {
     try {
-      const [supRes, grnRes, itRes] = await Promise.all([
+      const [supRes, itRes] = await Promise.all([
         listSuppliers({ limit: 200 }),
-        listGoodsReceipts({ status: 'POSTED', receipt_type: 'PO_RECEIPT', limit: 100 }),
         getItems({ limit: 500 }),
       ]);
       suppliers = supRes.data;
-      postedGRNs = grnRes.data;
       catalogItems = itRes.data || [];
     } catch (e) {
       errorMsg = e instanceof Error ? e.message : 'Gagal memuat data referensi faktur';
@@ -177,29 +182,72 @@
   }
 
   function openCreate() {
+    grnLoadSeq++;
     createErrorMsg = '';
-    formSupplierId = suppliers[0]?.id || '';
+    formSupplierId = '';
+    selectedSupplier = null;
     formVendorInvNo = '';
     formTaxInvNo = '';
     formInvDate = localTodayISO();
     formDueDate = '';
     formGRIRCOA = DEFAULT_GRIR_COA;
     selectedGRNId = '';
+    selectedGRN = null;
+    grnLookupOpen = false;
+    supplierLookupOpen = false;
+    isLoadingGRNItems = false;
     formLines = [];
     createOpen = true;
   }
 
-  async function onSelectGRN() {
-    if (!selectedGRNId) {
+  function closeCreateModal() {
+    grnLoadSeq++;
+    isLoadingGRNItems = false;
+    grnLookupOpen = false;
+    supplierLookupOpen = false;
+    createOpen = false;
+  }
+
+  function handleSelectSupplier(sup: SupplierRecord) {
+    supplierLookupOpen = false;
+    if (formSupplierId !== sup.id) {
+      grnLoadSeq++;
+      isLoadingGRNItems = false;
+      selectedGRNId = '';
+      selectedGRN = null;
       formLines = [];
-      return;
     }
+    formSupplierId = sup.id;
+    selectedSupplier = sup;
+  }
+
+  function clearSupplierSelection() {
+    grnLoadSeq++;
+    isLoadingGRNItems = false;
+    formSupplierId = '';
+    selectedSupplier = null;
+    selectedGRNId = '';
+    selectedGRN = null;
+    formLines = [];
+  }
+
+  async function handleSelectGRN(grn: GRNRecord) {
+    grnLookupOpen = false;
+    selectedGRNId = grn.id;
+    selectedGRN = grn;
     createErrorMsg = '';
+    isLoadingGRNItems = true;
+    const seq = ++grnLoadSeq;
     try {
-      const grn = await getGoodsReceiptById(selectedGRNId);
-      if (grn.supplier_id) formSupplierId = grn.supplier_id;
-      formGRIRCOA = grn.gr_ir_coa_code || DEFAULT_GRIR_COA;
-      formLines = (grn.items || [])
+      const fullGRN = await getGoodsReceiptById(grn.id);
+      if (seq !== grnLoadSeq) return;
+      selectedGRN = fullGRN;
+      if (fullGRN.supplier_id) {
+        formSupplierId = fullGRN.supplier_id;
+        selectedSupplier = supplierByIdMap.get(fullGRN.supplier_id) ?? selectedSupplier;
+      }
+      formGRIRCOA = fullGRN.gr_ir_coa_code || DEFAULT_GRIR_COA;
+      formLines = (fullGRN.items || [])
         .filter((it) => Number(it.received_qty) - Number(it.invoiced_qty) > 0)
         .map((it) => {
           const rem = Number(it.received_qty) - Number(it.invoiced_qty);
@@ -215,14 +263,38 @@
             tax_amount: String(Number(it.tax_amount)),
           };
         });
+      if (formLines.length === 0) {
+        createErrorMsg = `GRN ${fullGRN.grn_number} tidak memiliki sisa item yang belum difakturkan.`;
+      }
     } catch (err) {
+      if (seq !== grnLoadSeq) return;
       formLines = [];
       createErrorMsg = err instanceof Error ? err.message : 'Gagal memuat baris item GRN';
+    } finally {
+      if (seq === grnLoadSeq) {
+        isLoadingGRNItems = false;
+      }
     }
+  }
+
+  function clearGRNSelection() {
+    grnLoadSeq++;
+    isLoadingGRNItems = false;
+    selectedGRNId = '';
+    selectedGRN = null;
+    formLines = [];
   }
 
   async function handleCreate(e: SubmitEvent) {
     e.preventDefault();
+    if (!formSupplierId) {
+      createErrorMsg = 'Pemasok / PBF wajib dipilih.';
+      return;
+    }
+    if (!selectedGRNId) {
+      createErrorMsg = 'Dokumen GRN POSTED wajib dipilih.';
+      return;
+    }
     const chosen = formLines.filter((l) => l.include && Number(l.invoiced_qty) > 0);
     if (chosen.length === 0) {
       createErrorMsg = 'Pilih minimal 1 baris GRN yang difakturkan.';
@@ -450,7 +522,15 @@
 </div>
 
 <!-- Modal Create Invoice -->
-<M3Modal isOpen={createOpen} title="Buat Draf Faktur Pembelian (dari GRN Posted)" size="4xl" icon={FileSpreadsheet} onsubmit={handleCreate} onClose={() => (createOpen = false)}>
+<M3Modal
+  isOpen={createOpen}
+  title="Buat Draf Faktur Pembelian (dari GRN Posted)"
+  size="4xl"
+  icon={FileSpreadsheet}
+  closeOnEscape={!grnLookupOpen && !supplierLookupOpen}
+  onsubmit={handleCreate}
+  onClose={closeCreateModal}
+>
   {#if createErrorMsg}
     <div class="mb-3 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-300 text-xs flex items-center gap-2">
       <AlertTriangle class="w-4 h-4 shrink-0" />
@@ -460,19 +540,84 @@
   <div class="flex flex-col gap-4 text-xs">
     <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
       <div>
-        <label for="inv-sup" class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">Pemasok <span class="text-rose-600">*</span></label>
-        <select id="inv-sup" bind:value={formSupplierId} onchange={() => { selectedGRNId = ''; formLines = []; }} required class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]">
-          {#each suppliers as s (s.id)}<option value={s.id}>{s.code} — {s.name}</option>{/each}
-        </select>
+        <label for="inv-sup-lookup" class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">
+          Pemasok <span class="text-rose-600">*</span>
+        </label>
+        <div class="flex items-center gap-1.5">
+          <button
+            id="inv-sup-lookup"
+            type="button"
+            onclick={() => (supplierLookupOpen = true)}
+            class="flex-1 min-w-0 h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] hover:border-[#0b57d0] text-left flex items-center justify-between gap-2 cursor-pointer transition-colors"
+          >
+            <span class="truncate {selectedSupplier || formSupplierId ? 'font-semibold text-[#1f1f1f] dark:text-[#e3e3e3]' : 'text-[#747775]'}">
+              {#if selectedSupplier}
+                <span class="font-mono text-[#0b57d0] dark:text-[#a8c7fa]">{selectedSupplier.code}</span>
+                — {selectedSupplier.name}
+              {:else if formSupplierId}
+                {supplierMap.get(formSupplierId) || formSupplierId}
+              {:else}
+                Pilih pemasok...
+              {/if}
+            </span>
+            <Search class="w-3.5 h-3.5 text-[#747775] shrink-0" />
+          </button>
+          {#if formSupplierId}
+            <button
+              type="button"
+              onclick={clearSupplierSelection}
+              title="Kosongkan pemasok"
+              aria-label="Kosongkan pemasok"
+              class="h-9 w-9 shrink-0 rounded-xl border border-[#e1e5ea] dark:border-[#353738] hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[#747775] hover:text-rose-600 inline-flex items-center justify-center cursor-pointer"
+            >
+              <X class="w-3.5 h-3.5" />
+            </button>
+          {/if}
+        </div>
       </div>
       <div class="sm:col-span-2">
-        <label for="inv-grn" class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">Ambil Baris dari GRN POSTED <span class="text-rose-600">*</span></label>
-        <select id="inv-grn" bind:value={selectedGRNId} onchange={onSelectGRN} required class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3]">
-          <option value="">-- Pilih GRN POSTED --</option>
-          {#each supplierGRNs as g (g.id)}
-            <option value={g.id}>{g.grn_number} (SJ: {g.delivery_note_number}, {g.received_date})</option>
-          {/each}
-        </select>
+        <label for="inv-grn-lookup" class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">
+          Ambil Baris dari GRN POSTED <span class="text-rose-600">*</span>
+        </label>
+        <div class="flex items-center gap-1.5">
+          <button
+            id="inv-grn-lookup"
+            type="button"
+            onclick={() => (grnLookupOpen = true)}
+            disabled={isLoadingGRNItems}
+            class="flex-1 min-w-0 h-9 px-3 rounded-xl bg-white dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] hover:border-[#0b57d0] text-left flex items-center justify-between gap-2 cursor-pointer transition-colors disabled:opacity-60"
+          >
+            <span class="truncate {selectedGRN ? 'font-semibold text-[#1f1f1f] dark:text-[#e3e3e3]' : 'text-[#747775]'}">
+              {#if isLoadingGRNItems}
+                Memuat baris item GRN...
+              {:else if selectedGRN}
+                <span class="font-mono text-[#0b57d0] dark:text-[#a8c7fa]">{selectedGRN.grn_number}</span>
+                — SJ: {selectedGRN.delivery_note_number}
+              {:else if selectedGRNId}
+                {selectedGRNId}
+              {:else}
+                Cari &amp; pilih GRN POSTED...
+              {/if}
+            </span>
+            <Search class="w-3.5 h-3.5 text-[#747775] shrink-0" />
+          </button>
+          {#if selectedGRNId && !isLoadingGRNItems}
+            <button
+              type="button"
+              onclick={clearGRNSelection}
+              title="Kosongkan pilihan GRN"
+              aria-label="Kosongkan pilihan GRN"
+              class="h-9 w-9 shrink-0 rounded-xl border border-[#e1e5ea] dark:border-[#353738] hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[#747775] hover:text-rose-600 inline-flex items-center justify-center cursor-pointer"
+            >
+              <X class="w-3.5 h-3.5" />
+            </button>
+          {/if}
+        </div>
+        {#if selectedGRN}
+          <p class="text-[11px] text-[#747775] mt-1 truncate">
+            Tgl: {selectedGRN.received_date} • GR-IR: {selectedGRN.gr_ir_coa_code} • Total: {fmtIDR(selectedGRN.total_amount)}
+          </p>
+        {/if}
       </div>
       <div>
         <label for="inv-vno" class="block font-semibold mb-1 text-[#444746] dark:text-[#c4c7c5]">No. Faktur Vendor <span class="text-rose-600">*</span></label>
@@ -495,7 +640,12 @@
       </div>
     </div>
 
-    {#if formLines.length > 0}
+    {#if isLoadingGRNItems}
+      <div class="py-8 flex items-center justify-center gap-2 text-[#747775]">
+        <Loader2 class="w-4 h-4 animate-spin" />
+        <span>Memuat baris item GRN...</span>
+      </div>
+    {:else if formLines.length > 0}
       <div>
         <div class="mb-3">
           <div class="font-bold text-sm text-[#1f1f1f] dark:text-[#e3e3e3]">
@@ -619,10 +769,26 @@
   </div>
 
   {#snippet footer()}
-    <M3Button variant="text" onclick={() => (createOpen = false)}>Batal</M3Button>
-    <M3Button type="submit" disabled={isSaving || formLines.length === 0}>{isSaving ? 'Menyimpan...' : 'Simpan Draf Faktur'}</M3Button>
+    <M3Button variant="text" onclick={closeCreateModal}>Batal</M3Button>
+    <M3Button type="submit" disabled={isSaving || isLoadingGRNItems || formLines.length === 0}>{isSaving ? 'Menyimpan...' : 'Simpan Draf Faktur'}</M3Button>
   {/snippet}
 </M3Modal>
+
+<SupplierLookupModal
+  isOpen={supplierLookupOpen}
+  selectedId={formSupplierId}
+  onSelect={handleSelectSupplier}
+  onClose={() => (supplierLookupOpen = false)}
+/>
+
+<GRNLookupModal
+  isOpen={grnLookupOpen}
+  selectedId={selectedGRNId}
+  supplierId={formSupplierId}
+  {suppliers}
+  onSelect={handleSelectGRN}
+  onClose={() => (grnLookupOpen = false)}
+/>
 
 <!-- Modal Detail & 3-Way Match -->
 <M3Modal
