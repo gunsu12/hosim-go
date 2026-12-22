@@ -165,6 +165,7 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, ErrInvoiceNotFound),
 		errors.Is(err, receipt.ErrGRNItemNotFound),
+		errors.Is(err, receipt.ErrReturnNotFound),
 		errors.Is(err, supplier.ErrSupplierNotFound):
 		response.Error(c, http.StatusNotFound, err.Error(), nil)
 	case errors.Is(err, ErrInvoiceDuplicateVendorNo):
@@ -175,8 +176,15 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		errors.Is(err, ErrInvoiceNotPayable),
 		errors.Is(err, ErrVarianceCOARequired),
 		errors.Is(err, ErrInvoiceGRIRCOAMismatch),
+		errors.Is(err, ErrInvoiceCreditNoteInvalid),
+		errors.Is(err, ErrInvoiceCreditNoteExceedsTotal),
+		errors.Is(err, ErrInvoiceDuplicateCreditNote),
 		errors.Is(err, receipt.ErrOverInvoiceGRN),
 		errors.Is(err, receipt.ErrGRNNotPostedForInvoice),
+		errors.Is(err, receipt.ErrReturnNotCreditNote),
+		errors.Is(err, receipt.ErrReturnNotPosted),
+		errors.Is(err, receipt.ErrReturnSupplierMismatch),
+		errors.Is(err, receipt.ErrCreditNoteBalanceExceeded),
 		errors.Is(err, procurement.ErrDuplicateIdempotencyKey),
 		errors.Is(err, procurement.ErrAccountNotPostable),
 		errors.Is(err, procurement.ErrInvalidAccountType):

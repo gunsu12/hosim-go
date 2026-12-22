@@ -63,7 +63,7 @@ func (r *gormRepository) Create(ctx context.Context, inv *PurchaseInvoice) error
 
 func (r *gormRepository) FindByID(ctx context.Context, id string) (*PurchaseInvoice, error) {
 	var inv PurchaseInvoice
-	err := r.conn(ctx).Preload("Items").First(&inv, "id = ?", id).Error
+	err := r.conn(ctx).Preload("Items").Preload("CreditAllocations").First(&inv, "id = ?", id).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrInvoiceNotFound
@@ -110,13 +110,18 @@ func (r *gormRepository) FindByIDForUpdate(ctx context.Context, id string) (*Pur
 	if err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("purchase_invoice_id = ?", id).Find(&items).Error; err != nil {
 		return nil, err
 	}
+	var credits []PurchaseInvoiceCreditAllocation
+	if err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("purchase_invoice_id = ?", id).Find(&credits).Error; err != nil {
+		return nil, err
+	}
 	inv.Items = items
+	inv.CreditAllocations = credits
 	return &inv, nil
 }
 
 func (r *gormRepository) FindByIdempotencyKey(ctx context.Context, key string) (*PurchaseInvoice, error) {
 	var inv PurchaseInvoice
-	err := r.conn(ctx).Preload("Items").Where("idempotency_key = ?", key).First(&inv).Error
+	err := r.conn(ctx).Preload("Items").Preload("CreditAllocations").Where("idempotency_key = ?", key).First(&inv).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrInvoiceNotFound
@@ -321,7 +326,7 @@ func (r *gormRepository) GetPayableAging(ctx context.Context, asOfDate time.Time
 				s.code AS supplier_code,
 				s.name AS supplier_name,
 				pi.due_date,
-				(pi.total_amount - COALESCE(SUM(
+				(pi.total_amount - pi.credit_note_amount - COALESCE(SUM(
 					CASE
 						WHEN st.id IS NOT NULL
 						 AND st.payment_date <= ?::date
@@ -337,7 +342,7 @@ func (r *gormRepository) GetPayableAging(ctx context.Context, asOfDate time.Time
 			  AND pi.status = 'POSTED'
 			  AND pi.invoice_date <= ?::date
 			  ` + supplierFilter + `
-			GROUP BY pi.id, pi.supplier_id, s.code, s.name, pi.due_date, pi.total_amount
+			GROUP BY pi.id, pi.supplier_id, s.code, s.name, pi.due_date, pi.total_amount, pi.credit_note_amount
 		)
 		SELECT
 			supplier_id,
@@ -374,7 +379,7 @@ func (r *gormRepository) GetPayableSummaryKPI(ctx context.Context, asOfDate time
 			SELECT
 				pi.id,
 				pi.due_date,
-				(pi.total_amount - COALESCE(SUM(
+				(pi.total_amount - pi.credit_note_amount - COALESCE(SUM(
 					CASE
 						WHEN st.id IS NOT NULL
 						 AND st.payment_date <= ?::date
@@ -388,7 +393,7 @@ func (r *gormRepository) GetPayableSummaryKPI(ctx context.Context, asOfDate time
 			WHERE pi.deleted_at IS NULL
 			  AND pi.status = 'POSTED'
 			  AND pi.invoice_date <= ?::date
-			GROUP BY pi.id, pi.due_date, pi.total_amount
+			GROUP BY pi.id, pi.due_date, pi.total_amount, pi.credit_note_amount
 		)
 		SELECT
 			COALESCE(SUM(open_amount), 0) AS total_open_payable,

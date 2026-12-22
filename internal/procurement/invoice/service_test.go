@@ -551,3 +551,219 @@ func TestInvoice_ReversePaymentSettlementAndInvoiceStatus(t *testing.T) {
 		t.Fatalf("expected ErrPayableSettlementAlreadyReversed, got %v", err)
 	}
 }
+
+type fakeCreditPort struct {
+	credits  map[string]*receipt.ReturnCreditSummary
+	consumed int
+	released int
+}
+
+func (f *fakeCreditPort) GetReturnCreditForInvoice(_ context.Context, returnID string) (*receipt.ReturnCreditSummary, error) {
+	c, ok := f.credits[returnID]
+	if !ok {
+		return nil, receipt.ErrReturnNotFound
+	}
+	cp := *c
+	return &cp, nil
+}
+
+func (f *fakeCreditPort) ConsumeReturnCreditNotes(_ context.Context, allocs []receipt.ReturnCreditAllocation, _ string) ([]receipt.ReturnCreditSummary, error) {
+	f.consumed++
+	var out []receipt.ReturnCreditSummary
+	for _, a := range allocs {
+		c, ok := f.credits[a.PurchaseReturnID]
+		if !ok {
+			return nil, receipt.ErrReturnNotFound
+		}
+		if a.Amount.GreaterThan(c.RemainingCreditAmount) {
+			return nil, receipt.ErrCreditNoteBalanceExceeded
+		}
+		c.AppliedCreditAmount = c.AppliedCreditAmount.Add(a.Amount)
+		c.RemainingCreditAmount = c.TotalAmount.Sub(c.AppliedCreditAmount)
+		if c.RemainingCreditAmount.IsZero() {
+			c.SettlementStatus = receipt.ReturnSettlementStatusApplied
+		} else {
+			c.SettlementStatus = receipt.ReturnSettlementStatusPartiallyApplied
+		}
+		out = append(out, *c)
+	}
+	return out, nil
+}
+
+func (f *fakeCreditPort) ReleaseReturnCreditNotes(_ context.Context, allocs []receipt.ReturnCreditAllocation, _ string) error {
+	f.released++
+	for _, a := range allocs {
+		c, ok := f.credits[a.PurchaseReturnID]
+		if !ok {
+			return receipt.ErrReturnNotFound
+		}
+		c.AppliedCreditAmount = c.AppliedCreditAmount.Sub(a.Amount)
+		if c.AppliedCreditAmount.IsNegative() {
+			c.AppliedCreditAmount = decimal.Zero
+		}
+		c.RemainingCreditAmount = c.TotalAmount.Sub(c.AppliedCreditAmount)
+		if c.AppliedCreditAmount.IsZero() {
+			c.SettlementStatus = receipt.ReturnSettlementStatusOpen
+		} else {
+			c.SettlementStatus = receipt.ReturnSettlementStatusPartiallyApplied
+		}
+	}
+	return nil
+}
+
+func TestInvoice_CreditNoteDeductionAutoPaidSettlementAndVoidRelease(t *testing.T) {
+	repo := newFakeInvRepo()
+	matchPort := &fakeMatchPort{
+		grnItem: &receipt.GRNItemForMatch{
+			GRNItemID:    "grni-cn-1",
+			GRNID:        "grn-cn-1",
+			GRNNumber:    "GRN/202612/00010",
+			GRNStatus:    receipt.DocStatusPosted,
+			SupplierID:   "sup-1",
+			POItemID:     "poi-1",
+			ItemID:       "obat-1",
+			ReceivedQty:  decimal.NewFromInt(100),
+			RemainingQty: decimal.NewFromInt(100),
+			LineTotal:    decimal.NewFromInt(11100000),
+			GRIRCOACode:  "2119",
+		},
+	}
+	cnNo := "CN-001"
+	creditPort := &fakeCreditPort{
+		credits: map[string]*receipt.ReturnCreditSummary{
+			"ret-cn-1": {
+				ReturnID:               "ret-cn-1",
+				ReturnNumber:           "RET/202612/00001",
+				SupplierID:             "sup-1",
+				VendorCreditNoteNumber: &cnNo,
+				CreditCOACode:          "2118",
+				TotalAmount:            decimal.NewFromInt(1110000),
+				AppliedCreditAmount:    decimal.Zero,
+				RemainingCreditAmount:  decimal.NewFromInt(1110000),
+				Status:                 receipt.DocStatusPosted,
+				ResolutionType:         receipt.ReturnResolutionCreditNote,
+				SettlementStatus:       receipt.ReturnSettlementStatusOpen,
+			},
+		},
+	}
+	jp := &fakeJPort{}
+	svc := NewService(repo, fakeSupReader{}, matchPort, fakeCatReader{}, jp, fakeAccVer{}, WithReturnCreditPort(creditPort))
+	ctx := context.Background()
+
+	// 1. Create Invoice Rp 11.100.000 with Credit Note Rp 1.110.000 -> Net Payable Rp 9.990.000
+	inv, err := svc.CreateDraft(ctx, CreateInvoiceRequest{
+		VendorInvoiceNumber: "INV-PBF-001",
+		SupplierID:          "sup-1",
+		InvoiceDate:         "2026-12-20",
+		GRIRCOACode:         "2119",
+		Items: []InvoiceItemRequest{
+			{
+				GRNItemID:   "grni-cn-1",
+				InvoicedQty: decimal.NewFromInt(100),
+				UnitPrice:   decimal.NewFromInt(100000),
+				TaxAmount:   decimal.NewFromInt(1100000),
+			},
+		},
+		CreditAllocations: []InvoiceCreditAllocationRequest{
+			{PurchaseReturnID: "ret-cn-1", AllocatedAmount: decimal.NewFromInt(1110000)},
+		},
+	}, "finance")
+	if err != nil {
+		t.Fatalf("CreateDraft with credit note failed: %v", err)
+	}
+	if !inv.TotalAmount.Equal(decimal.NewFromInt(11100000)) ||
+		!inv.CreditNoteAmount.Equal(decimal.NewFromInt(1110000)) ||
+		!inv.NetPayableAmount.Equal(decimal.NewFromInt(9990000)) ||
+		!inv.RemainingAmount.Equal(decimal.NewFromInt(9990000)) {
+		t.Fatalf("unexpected invoice amounts: %+v", inv)
+	}
+
+	if _, err := svc.Match3Way(ctx, inv.ID, "finance"); err != nil {
+		t.Fatalf("Match3Way failed: %v", err)
+	}
+	posted, err := svc.PostInvoice(ctx, inv.ID, "pinv-cn-idem-1", "finance")
+	if err != nil {
+		t.Fatalf("PostInvoice failed: %v", err)
+	}
+	if posted.Status != InvoiceStatusPosted || posted.PaymentStatus != procurement.PayablePaymentStatusUnpaid || creditPort.consumed != 1 {
+		t.Fatalf("unexpected posted state: %+v consumed=%d", posted, creditPort.consumed)
+	}
+	if creditPort.credits["ret-cn-1"].SettlementStatus != receipt.ReturnSettlementStatusApplied {
+		t.Fatalf("expected credit note APPLIED, got %s", creditPort.credits["ret-cn-1"].SettlementStatus)
+	}
+
+	// 2. Settlement capped at NetPayableAmount (9.990.000)
+	if _, err := svc.RecordPaymentSettlement(ctx, procurement.RecordPayableSettlementCommand{
+		InvoiceID:      inv.ID,
+		PaymentRefID:   "PV-OVER",
+		PaymentDate:    time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC),
+		Amount:         decimal.NewFromInt(10000000),
+		IdempotencyKey: "pv-over-1",
+		Actor:          "treasury",
+	}); !errors.Is(err, procurement.ErrSettlementExceedsBalance) {
+		t.Fatalf("expected ErrSettlementExceedsBalance when exceeding net payable, got %v", err)
+	}
+
+	settled, err := svc.RecordPaymentSettlement(ctx, procurement.RecordPayableSettlementCommand{
+		InvoiceID:      inv.ID,
+		PaymentRefID:   "PV-NET",
+		PaymentDate:    time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC),
+		Amount:         decimal.NewFromInt(9990000),
+		IdempotencyKey: "pv-net-1",
+		Actor:          "treasury",
+	})
+	if err != nil || settled.PaymentStatus != procurement.PayablePaymentStatusPaid || !settled.RemainingAmount.IsZero() {
+		t.Fatalf("expected PAID at net payable, got %+v err=%v", settled, err)
+	}
+
+	// Reverse settlement so we can void invoice
+	if _, err := svc.ReversePaymentSettlement(ctx, procurement.ReversePayableSettlementCommand{
+		InvoiceID:      inv.ID,
+		SettlementID:   settled.SettlementID,
+		ReversalDate:   time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC),
+		Reason:         "Koreksi pembayaran",
+		IdempotencyKey: "pv-net-rev-1",
+		Actor:          "manager",
+	}); err != nil {
+		t.Fatalf("ReversePaymentSettlement failed: %v", err)
+	}
+
+	// 3. VoidInvoice releases Credit Note back to OPEN
+	if _, err := svc.VoidInvoice(ctx, inv.ID, "Faktur salah", "finance"); err != nil {
+		t.Fatalf("VoidInvoice failed: %v", err)
+	}
+	if creditPort.released != 1 || creditPort.credits["ret-cn-1"].SettlementStatus != receipt.ReturnSettlementStatusOpen {
+		t.Fatalf("expected credit note released back to OPEN, got released=%d state=%s", creditPort.released, creditPort.credits["ret-cn-1"].SettlementStatus)
+	}
+
+	// 4. Full Credit Note covering 100% of a new invoice -> auto PAID
+	matchPort.grnItem.RemainingQty = decimal.NewFromInt(10)
+	matchPort.grnItem.ReceivedQty = decimal.NewFromInt(10)
+	matchPort.grnItem.InvoicedQty = decimal.Zero
+	matchPort.grnItem.LineTotal = decimal.NewFromInt(1110000)
+	invFullCN, err := svc.CreateDraft(ctx, CreateInvoiceRequest{
+		VendorInvoiceNumber: "INV-PBF-FULLCN",
+		SupplierID:          "sup-1",
+		InvoiceDate:         "2026-12-22",
+		GRIRCOACode:         "2119",
+		Items: []InvoiceItemRequest{
+			{GRNItemID: "grni-cn-1", InvoicedQty: decimal.NewFromInt(10), UnitPrice: decimal.NewFromInt(100000), TaxAmount: decimal.NewFromInt(110000)},
+		},
+		CreditAllocations: []InvoiceCreditAllocationRequest{
+			{PurchaseReturnID: "ret-cn-1", AllocatedAmount: decimal.NewFromInt(1110000)},
+		},
+	}, "finance")
+	if err != nil {
+		t.Fatalf("CreateDraft full CN failed: %v", err)
+	}
+	if _, err := svc.Match3Way(ctx, invFullCN.ID, "finance"); err != nil {
+		t.Fatalf("Match3Way full CN failed: %v", err)
+	}
+	postedFullCN, err := svc.PostInvoice(ctx, invFullCN.ID, "pinv-fullcn-1", "finance")
+	if err != nil {
+		t.Fatalf("PostInvoice full CN failed: %v", err)
+	}
+	if postedFullCN.PaymentStatus != procurement.PayablePaymentStatusPaid || !postedFullCN.RemainingAmount.IsZero() {
+		t.Fatalf("expected auto PAID when net payable == 0, got %+v", postedFullCN)
+	}
+}

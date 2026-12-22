@@ -24,6 +24,7 @@
     postPurchaseInvoice,
     voidPurchaseInvoice,
     getGoodsReceiptById,
+    listPurchaseReturns,
     listSuppliers,
   } from '$lib/api/procurement';
   import { getItems } from '$lib/api/catalog';
@@ -32,6 +33,7 @@
   import M3Button from '$lib/components/m3/M3Button.svelte';
   import M3Modal from '$lib/components/m3/M3Modal.svelte';
   import M3DatePicker from '$lib/components/m3/M3DatePicker.svelte';
+  import M3Select from '$lib/components/m3/M3Select.svelte';
   import CoaLookupInput from '$lib/components/CoaLookupInput.svelte';
   import GRNLookupModal from '$lib/components/procurement/GRNLookupModal.svelte';
   import SupplierLookupModal from '$lib/components/procurement/SupplierLookupModal.svelte';
@@ -46,6 +48,7 @@
     InvoiceStatus,
     PayablePaymentStatus,
     GRNRecord,
+    ReturnRecord,
     SupplierRecord,
   } from '$lib/types/procurement';
   import type { ItemSummaryRecord } from '$lib/types/master/item';
@@ -93,6 +96,8 @@
       grn_item_id: string;
       item_id: string;
       unit_name: string;
+      batch_number?: string;
+      expired_date?: string;
       remaining_qty: number;
       invoiced_qty: string;
       unit_price: string;
@@ -100,6 +105,15 @@
       tax_amount: string;
     }>
   >([]);
+  let availableCredits = $state<
+    Array<{
+      ret: ReturnRecord;
+      include: boolean;
+      allocated_amount: string;
+    }>
+  >([]);
+  let isLoadingCredits = $state(false);
+  let creditLoadSeq = 0;
 
   // Detail Modal
   let detailOpen = $state(false);
@@ -129,6 +143,24 @@
       total += g - d + t;
     }
     return { count, gross, discount, tax, total };
+  });
+
+  const creditSummary = $derived.by(() => {
+    let count = 0;
+    let total = 0;
+    for (const c of availableCredits) {
+      if (!c.include) continue;
+      const amt = Number(c.allocated_amount || 0);
+      if (amt > 0) {
+        count += 1;
+        total += amt;
+      }
+    }
+    return {
+      count,
+      total: Math.round(total * 100) / 100,
+      netPayable: Math.round((invoiceSummary.total - total) * 100) / 100,
+    };
   });
 
   const statusBadge: Record<InvoiceStatus, string> = {
@@ -181,8 +213,39 @@
     }
   }
 
+  async function loadOpenCredits(supplierId: string) {
+    const seq = ++creditLoadSeq;
+    if (!supplierId) {
+      availableCredits = [];
+      isLoadingCredits = false;
+      return;
+    }
+    isLoadingCredits = true;
+    try {
+      const res = await listPurchaseReturns({
+        supplier_id: supplierId,
+        only_open_credit_notes: true,
+        limit: 100,
+      });
+      if (seq !== creditLoadSeq) return;
+      availableCredits = (res.data || [])
+        .filter((r) => Number(r.remaining_credit_amount || 0) > 0)
+        .map((r) => ({
+          ret: r,
+          include: false,
+          allocated_amount: String(Number(r.remaining_credit_amount || 0)),
+        }));
+    } catch {
+      if (seq !== creditLoadSeq) return;
+      availableCredits = [];
+    } finally {
+      if (seq === creditLoadSeq) isLoadingCredits = false;
+    }
+  }
+
   function openCreate() {
     grnLoadSeq++;
+    creditLoadSeq++;
     createErrorMsg = '';
     formSupplierId = '';
     selectedSupplier = null;
@@ -196,13 +259,17 @@
     grnLookupOpen = false;
     supplierLookupOpen = false;
     isLoadingGRNItems = false;
+    isLoadingCredits = false;
     formLines = [];
+    availableCredits = [];
     createOpen = true;
   }
 
   function closeCreateModal() {
     grnLoadSeq++;
+    creditLoadSeq++;
     isLoadingGRNItems = false;
+    isLoadingCredits = false;
     grnLookupOpen = false;
     supplierLookupOpen = false;
     createOpen = false;
@@ -216,6 +283,7 @@
       selectedGRNId = '';
       selectedGRN = null;
       formLines = [];
+      void loadOpenCredits(sup.id);
     }
     formSupplierId = sup.id;
     selectedSupplier = sup;
@@ -223,12 +291,15 @@
 
   function clearSupplierSelection() {
     grnLoadSeq++;
+    creditLoadSeq++;
     isLoadingGRNItems = false;
+    isLoadingCredits = false;
     formSupplierId = '';
     selectedSupplier = null;
     selectedGRNId = '';
     selectedGRN = null;
     formLines = [];
+    availableCredits = [];
   }
 
   async function handleSelectGRN(grn: GRNRecord) {
@@ -242,20 +313,23 @@
       const fullGRN = await getGoodsReceiptById(grn.id);
       if (seq !== grnLoadSeq) return;
       selectedGRN = fullGRN;
-      if (fullGRN.supplier_id) {
+      if (fullGRN.supplier_id && fullGRN.supplier_id !== formSupplierId) {
         formSupplierId = fullGRN.supplier_id;
         selectedSupplier = supplierByIdMap.get(fullGRN.supplier_id) ?? selectedSupplier;
+        void loadOpenCredits(fullGRN.supplier_id);
       }
       formGRIRCOA = fullGRN.gr_ir_coa_code || DEFAULT_GRIR_COA;
       formLines = (fullGRN.items || [])
-        .filter((it) => Number(it.received_qty) - Number(it.invoiced_qty) > 0)
+        .filter((it) => Number(it.received_qty) - Number(it.returned_grir_qty || 0) - Number(it.invoiced_qty) > 0)
         .map((it) => {
-          const rem = Number(it.received_qty) - Number(it.invoiced_qty);
+          const rem = Number(it.received_qty) - Number(it.returned_grir_qty || 0) - Number(it.invoiced_qty);
           return {
             include: true,
             grn_item_id: it.id,
             item_id: it.item_id,
             unit_name: it.unit_name,
+            batch_number: it.batch_number,
+            expired_date: it.expired_date,
             remaining_qty: rem,
             invoiced_qty: String(rem),
             unit_price: String(Number(it.unit_price)),
@@ -300,6 +374,11 @@
       createErrorMsg = 'Pilih minimal 1 baris GRN yang difakturkan.';
       return;
     }
+    const chosenCredits = availableCredits.filter((c) => c.include && Number(c.allocated_amount) > 0);
+    if (creditSummary.total > invoiceSummary.total + 0.01) {
+      createErrorMsg = 'Total potongan Nota Kredit tidak boleh melebihi total nilai faktur.';
+      return;
+    }
     isSaving = true;
     createErrorMsg = '';
     try {
@@ -316,6 +395,10 @@
           unit_price: l.unit_price,
           discount_amount: l.discount_amount || '0',
           tax_amount: l.tax_amount || '0',
+        })),
+        credit_allocations: chosenCredits.map((c) => ({
+          purchase_return_id: c.ret.id,
+          allocated_amount: c.allocated_amount,
         })),
       });
       createOpen = false;
@@ -359,9 +442,13 @@
   async function handlePost() {
     if (!selectedInv || isProcessing) return;
     const invId = selectedInv.id;
+    const cnAmt = Number(selectedInv.credit_note_amount || 0);
+    const netAP = Number(selectedInv.net_payable_amount ?? (Number(selectedInv.total_amount) - cnAmt));
     const ok = await confirmDialog({
       title: 'Post Faktur & Akui Hutang PBF',
-      message: `Post faktur ${selectedInv.invoice_number} (No. Vendor: ${selectedInv.vendor_invoice_number}) sebesar ${fmtIDR(selectedInv.total_amount)} ke akun ${selectedInv.payable_coa_code}?`,
+      message: cnAmt > 0
+        ? `Post faktur ${selectedInv.invoice_number} (No. Vendor: ${selectedInv.vendor_invoice_number})? Total Faktur ${fmtIDR(selectedInv.total_amount)} − Nota Kredit ${fmtIDR(cnAmt)} = Hutang Bersih ${fmtIDR(netAP)} ke akun ${selectedInv.payable_coa_code}.`
+        : `Post faktur ${selectedInv.invoice_number} (No. Vendor: ${selectedInv.vendor_invoice_number}) sebesar ${fmtIDR(selectedInv.total_amount)} ke akun ${selectedInv.payable_coa_code}?`,
       confirmText: 'Post Faktur',
     });
     if (!ok) return;
@@ -443,21 +530,33 @@
   {#if errorMsg}<div class="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2"><AlertTriangle class="w-4 h-4" /><span>{errorMsg}</span></div>{/if}
 
   <div class="p-4 rounded-2xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] grid grid-cols-1 md:grid-cols-3 gap-3">
-    <input type="text" bind:value={search} onkeydown={(e) => { if (e.key === 'Enter') { page = 1; fetchInvoices(); } }} placeholder="Cari No. Faktur / No. Vendor (Enter)..." class="h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] text-xs" />
-    <select bind:value={filterStatus} onchange={() => { page = 1; fetchInvoices(); }} class="h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] text-xs">
-      <option value="">Semua Status Dokumen</option>
-      <option value="DRAFT">DRAFT</option>
-      <option value="MATCHED">MATCHED</option>
-      <option value="POSTED">POSTED</option>
-      <option value="VOIDED">VOIDED</option>
-    </select>
-    <select bind:value={filterPayStatus} onchange={() => { page = 1; fetchInvoices(); }} class="h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] text-xs">
-      <option value="">Semua Status Pembayaran</option>
-      <option value="UNPAID">UNPAID</option>
-      <option value="PARTIALLY_PAID">PARTIALLY_PAID</option>
-      <option value="PAID">PAID</option>
-      <option value="VOIDED">VOIDED</option>
-    </select>
+    <input type="text" bind:value={search} onkeydown={(e) => { if (e.key === 'Enter') { page = 1; fetchInvoices(); } }} placeholder="Cari No. Faktur / No. Vendor (Enter)..." class="h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-xs" />
+    <M3Select
+      bind:value={filterStatus}
+      size="sm"
+      placeholder="Semua Status Dokumen"
+      options={[
+        { value: '', label: 'Semua Status Dokumen' },
+        { value: 'DRAFT', label: 'DRAFT' },
+        { value: 'MATCHED', label: 'MATCHED' },
+        { value: 'POSTED', label: 'POSTED' },
+        { value: 'VOIDED', label: 'VOIDED' },
+      ]}
+      onchange={() => { page = 1; fetchInvoices(); }}
+    />
+    <M3Select
+      bind:value={filterPayStatus}
+      size="sm"
+      placeholder="Semua Status Pembayaran"
+      options={[
+        { value: '', label: 'Semua Status Pembayaran' },
+        { value: 'UNPAID', label: 'UNPAID' },
+        { value: 'PARTIALLY_PAID', label: 'PARTIALLY_PAID' },
+        { value: 'PAID', label: 'PAID' },
+        { value: 'VOIDED', label: 'VOIDED' },
+      ]}
+      onchange={() => { page = 1; fetchInvoices(); }}
+    />
   </div>
 
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -489,6 +588,9 @@
               <td class="px-4 py-3 font-mono">{inv.due_date}</td>
               <td class="px-4 py-3 text-right font-mono">
                 <div class="font-bold">{fmtIDR(inv.total_amount)}</div>
+                {#if Number(inv.credit_note_amount || 0) > 0}
+                  <div class="text-[11px] text-indigo-700 dark:text-indigo-300">CN: -{fmtIDR(inv.credit_note_amount)}</div>
+                {/if}
                 <div class="text-[11px] text-[#747775]">Sisa: {fmtIDR(inv.remaining_amount)}</div>
               </td>
               <td class="px-4 py-3"><span class="px-2 py-0.5 rounded-full text-[11px] font-semibold {statusBadge[inv.status]}">{inv.status}</span></td>
@@ -668,6 +770,11 @@
                   <span class="font-semibold text-[#1f1f1f] dark:text-[#e3e3e3] truncate">
                     {itemMap.get(line.item_id) || line.item_id}
                   </span>
+                  {#if line.batch_number}
+                    <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-slate-200/80 text-slate-700 dark:bg-[#353738] dark:text-[#c4c7c5]">
+                      Batch: {line.batch_number} ({line.expired_date || '-'})
+                    </span>
+                  {/if}
                   <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#e8f0fe] text-[#0b57d0] dark:bg-[#0b57d0]/20 dark:text-[#a8c7fa]">
                     Sisa GRN: {line.remaining_qty} {line.unit_name}
                   </span>
@@ -746,6 +853,79 @@
           {/each}
         </div>
 
+        {#if formSupplierId && (isLoadingCredits || availableCredits.length > 0)}
+          <div class="mt-3 p-3.5 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-900 space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div class="font-bold text-indigo-950 dark:text-indigo-200">Potongan Nota Kredit (Retur Pembelian)</div>
+                <div class="text-[11px] text-indigo-800/80 dark:text-indigo-300/80">
+                  Pilih retur Nota Kredit terbuka milik pemasok ini untuk mengurangi Hutang Usaha (AP).
+                </div>
+              </div>
+              {#if creditSummary.count > 0}
+                <span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-200/80 dark:bg-indigo-900 text-indigo-900 dark:text-indigo-200">
+                  {creditSummary.count} CN dipilih (-{fmtIDR(creditSummary.total)})
+                </span>
+              {/if}
+            </div>
+            {#if isLoadingCredits}
+              <div class="text-[11px] text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
+                <Loader2 class="w-3.5 h-3.5 animate-spin" /><span>Memeriksa saldo Nota Kredit terbuka...</span>
+              </div>
+            {:else}
+              <div class="space-y-2">
+                {#each availableCredits as c (c.ret.id)}
+                  {@const remCN = Number(c.ret.remaining_credit_amount || 0)}
+                  <div class="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-white dark:bg-[#1e1f20] border border-indigo-100 dark:border-indigo-900/60">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                      <button
+                        type="button"
+                        aria-pressed={c.include}
+                        onclick={() => {
+                          c.include = !c.include;
+                          if (c.include) {
+                            const remInv = Math.max(0, invoiceSummary.total - creditSummary.total);
+                            if (remInv > 0 && Number(c.allocated_amount) > remInv) {
+                              c.allocated_amount = String(Math.round(Math.min(remCN, remInv) * 100) / 100);
+                            }
+                          }
+                        }}
+                        class="w-4 h-4 rounded border flex items-center justify-center shrink-0 cursor-pointer {c.include ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-[#b0b8c4] dark:border-[#5f6368] bg-white dark:bg-[#1e1f20]'}"
+                      >
+                        {#if c.include}<span class="text-[10px] font-bold">✓</span>{/if}
+                      </button>
+                      <div class="min-w-0">
+                        <div class="font-mono font-bold text-[#0b57d0] dark:text-[#a8c7fa] truncate">
+                          {c.ret.return_number}
+                          {#if c.ret.vendor_credit_note_number}
+                            <span class="text-indigo-700 dark:text-indigo-300"> • CN: {c.ret.vendor_credit_note_number}</span>
+                          {/if}
+                        </div>
+                        <div class="text-[11px] text-[#747775]">
+                          Tgl {c.ret.return_date} • COA {c.ret.credit_coa_code} • Saldo Tersedia: <strong class="font-mono">{fmtIDR(remCN)}</strong>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="flex items-center gap-2">
+                      <label for="cn-alloc-{c.ret.id}" class="text-[11px] text-[#747775]">Potong (Rp):</label>
+                      <input
+                        id="cn-alloc-{c.ret.id}"
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        max={remCN}
+                        bind:value={c.allocated_amount}
+                        disabled={!c.include}
+                        class="w-36 h-8 px-2.5 rounded-lg bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] font-mono text-right disabled:opacity-50"
+                      />
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/if}
+
         <div class="flex flex-wrap items-center justify-end gap-4 mt-3 pt-3 border-t border-[#e1e5ea] dark:border-[#353738] text-right">
           <div>
             <div class="text-[11px] text-[#747775]">Subtotal</div>
@@ -760,8 +940,18 @@
             <div class="font-mono font-semibold text-[#1f1f1f] dark:text-[#e3e3e3]">{fmtIDR(invoiceSummary.tax)}</div>
           </div>
           <div>
-            <div class="text-[11px] text-[#747775]">Estimasi Total Faktur</div>
-            <div class="text-sm font-bold font-mono text-[#0b57d0] dark:text-[#a8c7fa]">{fmtIDR(invoiceSummary.total)}</div>
+            <div class="text-[11px] text-[#747775]">Total Faktur PBF</div>
+            <div class="font-mono font-bold text-[#1f1f1f] dark:text-[#e3e3e3]">{fmtIDR(invoiceSummary.total)}</div>
+          </div>
+          {#if creditSummary.total > 0}
+            <div>
+              <div class="text-[11px] text-indigo-700 dark:text-indigo-300">Potongan Nota Kredit</div>
+              <div class="font-mono font-bold text-indigo-700 dark:text-indigo-300">-{fmtIDR(creditSummary.total)}</div>
+            </div>
+          {/if}
+          <div>
+            <div class="text-[11px] text-[#747775]">Hutang Bersih AP</div>
+            <div class="text-sm font-bold font-mono {creditSummary.netPayable < 0 ? 'text-rose-600' : 'text-[#0b57d0] dark:text-[#a8c7fa]'}">{fmtIDR(creditSummary.netPayable)}</div>
           </div>
         </div>
       </div>
@@ -807,12 +997,47 @@
   {/if}
   {#if selectedInv}
     <div class="flex flex-col gap-4 text-xs">
-      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 rounded-xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea]">
+      <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 p-3 rounded-xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738]">
         <div><span class="text-[#747775]">Pemasok:</span><div class="font-semibold">{supplierMap.get(selectedInv.supplier_id) || selectedInv.supplier_id}</div></div>
         <div><span class="text-[#747775]">Jatuh Tempo:</span><div class="font-mono font-semibold">{selectedInv.due_date}</div></div>
         <div><span class="text-[#747775]">COA AP / GR-IR:</span><div class="font-mono font-semibold">{selectedInv.payable_coa_code} / {selectedInv.gr_ir_coa_code}</div></div>
-        <div><span class="text-[#747775]">Sisa Hutang:</span><div class="font-mono font-bold text-[#0b57d0]">{fmtIDR(selectedInv.remaining_amount)}</div></div>
+        <div>
+          <span class="text-[#747775]">Faktur / CN:</span>
+          <div class="font-mono font-semibold">{fmtIDR(selectedInv.total_amount)}</div>
+          {#if Number(selectedInv.credit_note_amount || 0) > 0}
+            <div class="text-[11px] font-mono text-indigo-700 dark:text-indigo-300">CN: -{fmtIDR(selectedInv.credit_note_amount)}</div>
+          {/if}
+        </div>
+        <div><span class="text-[#747775]">Sisa Hutang AP:</span><div class="font-mono font-bold text-[#0b57d0] dark:text-[#a8c7fa]">{fmtIDR(selectedInv.remaining_amount)}</div></div>
       </div>
+
+      {#if (selectedInv.credit_allocations || []).length > 0}
+        <div class="rounded-xl border border-indigo-200 dark:border-indigo-900 overflow-hidden">
+          <div class="px-3 py-2 bg-indigo-50/80 dark:bg-indigo-950/40 font-bold text-indigo-900 dark:text-indigo-200">
+            Nota Kredit Retur yang Dialokasikan
+          </div>
+          <table class="w-full text-xs text-left border-collapse">
+            <thead class="bg-[#f8fafd] dark:bg-[#28292a] border-b border-indigo-100 dark:border-indigo-900/60">
+              <tr>
+                <th class="px-3 py-1.5">No. Retur</th>
+                <th class="px-3 py-1.5">No. CN PBF</th>
+                <th class="px-3 py-1.5">COA</th>
+                <th class="px-3 py-1.5 text-right">Potongan</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-indigo-100/70 dark:divide-indigo-900/40">
+              {#each selectedInv.credit_allocations || [] as ca (ca.id)}
+                <tr>
+                  <td class="px-3 py-1.5 font-mono font-semibold text-[#0b57d0] dark:text-[#a8c7fa]">{ca.return_number}</td>
+                  <td class="px-3 py-1.5 font-mono">{ca.vendor_credit_note_number || '-'}</td>
+                  <td class="px-3 py-1.5 font-mono">{ca.credit_coa_code}</td>
+                  <td class="px-3 py-1.5 text-right font-mono font-bold text-indigo-700 dark:text-indigo-300">-{fmtIDR(ca.allocated_amount)}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
 
       <div class="overflow-auto rounded-xl border border-[#e1e5ea]">
         <table class="w-full text-xs text-left border-collapse">

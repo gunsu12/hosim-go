@@ -5,6 +5,8 @@
     X,
     AlertTriangle,
     Loader2,
+    Plus,
+    Trash2,
   } from '@lucide/svelte';
   import {
     createGoodsReceipt,
@@ -22,9 +24,17 @@
     DEFAULT_GRIR_COA,
     formatIDR as fmtIDR,
   } from './utils';
-  import type { GRNRecord, PORecord, SupplierRecord } from '$lib/types/procurement';
+  import type { GRNItemRecord, GRNRecord, PORecord, SupplierRecord } from '$lib/types/procurement';
   import type { StorageRecord } from '$lib/types/inventory';
   import type { ItemSummaryRecord } from '$lib/types/master/item';
+
+  interface GRNBatchSplit {
+    key: string;
+    received_qty: string;
+    batch_number: string;
+    expired_date: string;
+    serial_number: string;
+  }
 
   interface GRNFormLine {
     include: boolean;
@@ -32,11 +42,10 @@
     item_id: string;
     item_type: string;
     unit_name: string;
+    ordered_qty: number;
+    po_received_qty: number;
     remaining_qty: number;
-    received_qty: string;
-    batch_number: string;
-    expired_date: string;
-    serial_number: string;
+    batches: GRNBatchSplit[];
   }
 
   interface Props {
@@ -78,7 +87,48 @@
   let errorMsg = $state('');
 
   let poLoadSeq = 0;
+  let batchKeySeq = 0;
   let wasOpen = false;
+
+  function nextBatchKey(): string {
+    batchKeySeq += 1;
+    return `b-${batchKeySeq}`;
+  }
+
+  function roundQty(n: number): number {
+    return Math.round(n * 10000) / 10000;
+  }
+
+  function lineTotalQty(line: GRNFormLine): number {
+    let sum = 0;
+    for (const b of line.batches) {
+      const q = Number(b.received_qty);
+      if (Number.isFinite(q) && q > 0) sum += q;
+    }
+    return roundQty(sum);
+  }
+
+  function addBatchRow(lineIdx: number) {
+    const line = formLines[lineIdx];
+    if (!line || line.item_type === 'ASSET') return;
+    const rem = roundQty(Math.max(0, line.remaining_qty - lineTotalQty(line)));
+    line.batches = [
+      ...line.batches,
+      {
+        key: nextBatchKey(),
+        received_qty: rem > 0 ? String(rem) : '',
+        batch_number: '',
+        expired_date: '',
+        serial_number: '',
+      },
+    ];
+  }
+
+  function removeBatchRow(lineIdx: number, batchKey: string) {
+    const line = formLines[lineIdx];
+    if (!line || line.batches.length <= 1) return;
+    line.batches = line.batches.filter((b) => b.key !== batchKey);
+  }
 
   const supplierMap = $derived(new Map(suppliers.map((s) => [s.id, s])));
   const storageMap = $derived(new Map(storages.map((s) => [s.id, s])));
@@ -131,28 +181,47 @@
       const fullPO = await getPurchaseOrderById(grn.purchase_order_id);
       if (seq !== poLoadSeq) return;
       selectedPO = fullPO;
-      const existingByPOItem = new Map(
-        (grn.items || [])
-          .filter((it) => Boolean(it.po_item_id))
-          .map((it) => [it.po_item_id as string, it])
-      );
+      const existingByPOItem = new Map<string, GRNItemRecord[]>();
+      for (const it of grn.items || []) {
+        if (!it.po_item_id) continue;
+        const list = existingByPOItem.get(it.po_item_id) ?? [];
+        list.push(it);
+        existingByPOItem.set(it.po_item_id, list);
+      }
       const nextLines: GRNFormLine[] = [];
       for (const poIt of fullPO.items || []) {
-        const ex = existingByPOItem.get(poIt.id);
+        const exList = existingByPOItem.get(poIt.id) ?? [];
         const rem = Number(poIt.remaining_qty);
-        if (!ex && rem <= 0) continue;
+        if (exList.length === 0 && rem <= 0) continue;
         const cat = itemMap.get(poIt.item_id);
+        const firstEx = exList[0];
         nextLines.push({
-          include: Boolean(ex),
+          include: exList.length > 0,
           po_item_id: poIt.id,
           item_id: poIt.item_id,
-          item_type: ex?.item_type || cat?.item_type || 'MEDICATION',
-          unit_name: ex?.unit_name || poIt.unit_name,
+          item_type: firstEx?.item_type || cat?.item_type || 'MEDICATION',
+          unit_name: firstEx?.unit_name || poIt.unit_name,
+          ordered_qty: Number(poIt.ordered_qty),
+          po_received_qty: Number(poIt.received_qty || 0),
           remaining_qty: rem,
-          received_qty: ex ? String(Number(ex.received_qty)) : String(rem),
-          batch_number: ex?.batch_number || '',
-          expired_date: ex?.expired_date || '',
-          serial_number: ex?.serial_number || '',
+          batches:
+            exList.length > 0
+              ? exList.map((ex) => ({
+                  key: nextBatchKey(),
+                  received_qty: String(Number(ex.received_qty)),
+                  batch_number: ex.batch_number || '',
+                  expired_date: ex.expired_date || '',
+                  serial_number: ex.serial_number || '',
+                }))
+              : [
+                  {
+                    key: nextBatchKey(),
+                    received_qty: String(rem),
+                    batch_number: '',
+                    expired_date: '',
+                    serial_number: '',
+                  },
+                ],
         });
       }
       formLines = nextLines;
@@ -210,11 +279,18 @@
             item_id: it.item_id,
             item_type: cat?.item_type || 'MEDICATION',
             unit_name: it.unit_name,
+            ordered_qty: Number(it.ordered_qty),
+            po_received_qty: Number(it.received_qty || 0),
             remaining_qty: Number(it.remaining_qty),
-            received_qty: String(Number(it.remaining_qty)),
-            batch_number: '',
-            expired_date: '',
-            serial_number: '',
+            batches: [
+              {
+                key: nextBatchKey(),
+                received_qty: String(Number(it.remaining_qty)),
+                batch_number: '',
+                expired_date: '',
+                serial_number: '',
+              },
+            ],
           };
         });
       formLines = nextLines;
@@ -271,27 +347,58 @@
       errorMsg = 'Pilih minimal 1 baris barang yang diterima.';
       return;
     }
+    const payloadItems: Array<{
+      po_item_id: string;
+      received_qty: string;
+      batch_number?: string;
+      expired_date?: string;
+      serial_number?: string;
+    }> = [];
     for (const line of chosen) {
       const itemLabel = itemMap.get(line.item_id)?.name || line.item_id;
-      const qty = Number(line.received_qty);
-      if (!Number.isFinite(qty) || qty <= 0) {
-        errorMsg = `Qty diterima untuk "${itemLabel}" harus lebih dari 0.`;
-        return;
-      }
-      if (qty > line.remaining_qty) {
-        errorMsg = `Qty diterima untuk "${itemLabel}" melebihi sisa PO (${line.remaining_qty} ${line.unit_name}).`;
-        return;
-      }
-      if (line.item_type !== 'ASSET') {
-        if (!line.batch_number.trim()) {
-          errorMsg = `Nomor batch pabrikan wajib diisi untuk "${itemLabel}".`;
+      let totalQty = 0;
+      const seenBatchKeys = new Set<string>();
+      for (let bIdx = 0; bIdx < line.batches.length; bIdx++) {
+        const b = line.batches[bIdx];
+        const qty = Number(b.received_qty);
+        if (!Number.isFinite(qty) || qty <= 0) {
+          errorMsg = `Qty diterima untuk "${itemLabel}" (Batch #${bIdx + 1}) harus lebih dari 0.`;
           return;
         }
-        if (!line.expired_date) {
-          errorMsg = `Tanggal kedaluwarsa (ED) wajib diisi untuk "${itemLabel}".`;
-          return;
+        totalQty += qty;
+        if (line.item_type !== 'ASSET') {
+          const batchNo = b.batch_number.trim();
+          if (!batchNo) {
+            errorMsg = `Nomor batch pabrikan wajib diisi untuk "${itemLabel}" (Batch #${bIdx + 1}).`;
+            return;
+          }
+          if (!b.expired_date) {
+            errorMsg = `Tanggal kedaluwarsa (ED) wajib diisi untuk "${itemLabel}" (Batch #${bIdx + 1}).`;
+            return;
+          }
+          const dupKey = `${batchNo.toLowerCase()}||${b.expired_date}`;
+          if (seenBatchKeys.has(dupKey)) {
+            errorMsg = `Duplikasi Batch "${batchNo}" & ED "${b.expired_date}" pada item "${itemLabel}".`;
+            return;
+          }
+          seenBatchKeys.add(dupKey);
         }
+        payloadItems.push({
+          po_item_id: line.po_item_id,
+          received_qty: b.received_qty,
+          batch_number: b.batch_number.trim() || undefined,
+          expired_date: b.expired_date || undefined,
+          serial_number: b.serial_number.trim() || undefined,
+        });
       }
+      if (roundQty(totalQty) > line.remaining_qty + 1e-6) {
+        errorMsg = `Total qty diterima untuk "${itemLabel}" (${roundQty(totalQty)} ${line.unit_name}) melebihi sisa PO (${line.remaining_qty} ${line.unit_name}).`;
+        return;
+      }
+    }
+    if (payloadItems.length > 200) {
+      errorMsg = 'Maksimal 200 baris item/batch per dokumen GRN.';
+      return;
     }
     isSaving = true;
     errorMsg = '';
@@ -302,13 +409,7 @@
         received_date: formReceivedDate,
         gr_ir_coa_code: formGRIRCOA.trim() || DEFAULT_GRIR_COA,
         notes: formNotes.trim() || undefined,
-        items: chosen.map((l) => ({
-          po_item_id: l.po_item_id,
-          received_qty: l.received_qty,
-          batch_number: l.batch_number.trim() || undefined,
-          expired_date: l.expired_date || undefined,
-          serial_number: l.serial_number.trim() || undefined,
-        })),
+        items: payloadItems,
       };
       if (editingGRN) {
         const updated = await updateGoodsReceipt(editingGRN.id, commonPayload);
@@ -498,7 +599,10 @@
 
         <div class="space-y-3">
           {#each formLines as line, idx (line.po_item_id)}
-            <div class="rounded-2xl bg-[#f8fafd] dark:bg-[#28292a] border border-[#e1e5ea] dark:border-[#353738] p-3.5 space-y-3 transition-opacity {!line.include ? 'opacity-60' : ''}">
+            {@const totalInput = lineTotalQty(line)}
+            {@const isOver = totalInput > line.remaining_qty + 1e-6}
+            {@const isExact = line.include && Math.abs(totalInput - line.remaining_qty) <= 1e-6}
+            <div class="rounded-2xl bg-[#f8fafd] dark:bg-[#28292a] border {isOver && line.include ? 'border-rose-400 dark:border-rose-700' : 'border-[#e1e5ea] dark:border-[#353738]'} p-3.5 space-y-3 transition-opacity {!line.include ? 'opacity-60' : ''}">
               <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#e1e5ea] dark:border-[#353738]">
                 <label for="grn-line-{idx}-inc" class="inline-flex items-center gap-2.5 cursor-pointer min-w-0">
                   <input id="grn-line-{idx}-inc" type="checkbox" bind:checked={line.include} class="rounded border-[#e1e5ea] dark:border-[#353738]" />
@@ -509,73 +613,117 @@
                     {line.item_type}
                   </span>
                 </label>
-                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#e8f0fe] text-[#0b57d0] dark:bg-[#0b57d0]/20 dark:text-[#a8c7fa]">
-                  Sisa PO: {line.remaining_qty} {line.unit_name}
-                </span>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700 dark:bg-[#353738] dark:text-[#e3e3e3]">
+                    Qty PO: {line.ordered_qty} {line.unit_name}
+                  </span>
+                  {#if line.po_received_qty > 0}
+                    <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                      Sudah Diterima: {line.po_received_qty} {line.unit_name}
+                    </span>
+                  {/if}
+                  <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#e8f0fe] text-[#0b57d0] dark:bg-[#0b57d0]/20 dark:text-[#a8c7fa]">
+                    Sisa PO: {line.remaining_qty} {line.unit_name}
+                  </span>
+                  {#if line.include}
+                    <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold font-mono {isOver ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300' : isExact ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'}">
+                      Total Input: {totalInput} / {line.remaining_qty}
+                    </span>
+                  {/if}
+                </div>
               </div>
 
-              <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                <div class="sm:col-span-4">
-                  <label for="grn-line-{idx}-qty" class="block text-[11px] font-semibold text-[#444746] dark:text-[#c4c7c5] mb-1">
-                    Qty Diterima ({line.unit_name}) <span class="text-rose-600">*</span>
-                  </label>
-                  <input
-                    id="grn-line-{idx}-qty"
-                    type="number"
-                    step="0.0001"
-                    min="0.0001"
-                    max={line.remaining_qty}
-                    bind:value={line.received_qty}
-                    required={line.include}
-                    disabled={!line.include}
-                    class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3] font-mono disabled:opacity-50"
-                  />
-                  <p class="text-[11px] text-[#747775] mt-1">
-                    Maksimal sisa PO: {line.remaining_qty} {line.unit_name}
-                  </p>
-                </div>
+              <div class="space-y-2.5">
+                {#each line.batches as batch, bIdx (batch.key)}
+                  <div class="{line.batches.length > 1 ? 'p-2.5 rounded-xl bg-white/70 dark:bg-[#1e1f20]/60 border border-[#e1e5ea]/80 dark:border-[#353738]' : ''} space-y-2">
+                    {#if line.item_type !== 'ASSET' && line.batches.length > 1}
+                      <div class="flex items-center justify-between">
+                        <span class="text-[11px] font-bold text-[#0b57d0] dark:text-[#a8c7fa]">Batch #{bIdx + 1}</span>
+                        <button
+                          type="button"
+                          disabled={!line.include}
+                          onclick={() => removeBatchRow(idx, batch.key)}
+                          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer disabled:opacity-40"
+                        >
+                          <Trash2 class="w-3 h-3" /><span>Hapus</span>
+                        </button>
+                      </div>
+                    {/if}
 
-                {#if line.item_type === 'ASSET'}
-                  <div class="sm:col-span-8">
-                    <label for="grn-line-{idx}-sn" class="block text-[11px] font-semibold text-[#444746] dark:text-[#c4c7c5] mb-1">
-                      Nomor Seri / Serial Number Aset (Opsional)
-                    </label>
-                    <input
-                      id="grn-line-{idx}-sn"
-                      type="text"
-                      bind:value={line.serial_number}
-                      disabled={!line.include}
-                      placeholder="Masukkan serial number aset jika ada"
-                      class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3] disabled:opacity-50"
-                    />
+                    <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                      <div class="sm:col-span-4">
+                        <label for="grn-line-{idx}-b-{bIdx}-qty" class="block text-[11px] font-semibold text-[#444746] dark:text-[#c4c7c5] mb-1">
+                          Qty Diterima ({line.unit_name}) <span class="text-rose-600">*</span>
+                        </label>
+                        <input
+                          id="grn-line-{idx}-b-{bIdx}-qty"
+                          type="number"
+                          step="0.0001"
+                          min="0.0001"
+                          max={line.remaining_qty}
+                          bind:value={batch.received_qty}
+                          required={line.include}
+                          disabled={!line.include}
+                          class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3] font-mono disabled:opacity-50"
+                        />
+                      </div>
+
+                      {#if line.item_type === 'ASSET'}
+                        <div class="sm:col-span-8">
+                          <label for="grn-line-{idx}-b-{bIdx}-sn" class="block text-[11px] font-semibold text-[#444746] dark:text-[#c4c7c5] mb-1">
+                            Nomor Seri / Serial Number Aset (Opsional)
+                          </label>
+                          <input
+                            id="grn-line-{idx}-b-{bIdx}-sn"
+                            type="text"
+                            bind:value={batch.serial_number}
+                            disabled={!line.include}
+                            placeholder="Masukkan serial number aset jika ada"
+                            class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3] disabled:opacity-50"
+                          />
+                        </div>
+                      {:else}
+                        <div class="sm:col-span-4">
+                          <label for="grn-line-{idx}-b-{bIdx}-batch" class="block text-[11px] font-semibold text-[#444746] dark:text-[#c4c7c5] mb-1">
+                            Nomor Batch Pabrikan <span class="text-rose-600">*</span>
+                          </label>
+                          <input
+                            id="grn-line-{idx}-b-{bIdx}-batch"
+                            type="text"
+                            bind:value={batch.batch_number}
+                            required={line.include}
+                            disabled={!line.include}
+                            placeholder="Misal: B202601A"
+                            class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3] font-mono disabled:opacity-50"
+                          />
+                        </div>
+                        <div class="sm:col-span-4">
+                          <label for="grn-line-{idx}-b-{bIdx}-ed" class="block text-[11px] font-semibold text-[#444746] dark:text-[#c4c7c5] mb-1">
+                            Tanggal Kedaluwarsa (ED) <span class="text-rose-600">*</span>
+                          </label>
+                          <M3DatePicker
+                            id="grn-line-{idx}-b-{bIdx}-ed"
+                            bind:value={batch.expired_date}
+                            required={line.include}
+                            disabled={!line.include}
+                            placeholder="Pilih tgl ED"
+                          />
+                        </div>
+                      {/if}
+                    </div>
                   </div>
-                {:else}
-                  <div class="sm:col-span-4">
-                    <label for="grn-line-{idx}-batch" class="block text-[11px] font-semibold text-[#444746] dark:text-[#c4c7c5] mb-1">
-                      Nomor Batch Pabrikan <span class="text-rose-600">*</span>
-                    </label>
-                    <input
-                      id="grn-line-{idx}-batch"
-                      type="text"
-                      bind:value={line.batch_number}
-                      required={line.include}
-                      disabled={!line.include}
-                      placeholder="Misal: B202601A"
-                      class="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] text-[#1f1f1f] dark:text-[#e3e3e3] font-mono disabled:opacity-50"
-                    />
-                  </div>
-                  <div class="sm:col-span-4">
-                    <label for="grn-line-{idx}-ed" class="block text-[11px] font-semibold text-[#444746] dark:text-[#c4c7c5] mb-1">
-                      Tanggal Kedaluwarsa (ED) <span class="text-rose-600">*</span>
-                    </label>
-                    <M3DatePicker
-                      id="grn-line-{idx}-ed"
-                      bind:value={line.expired_date}
-                      required={line.include}
-                      disabled={!line.include}
-                      placeholder="Pilih tgl ED"
-                    />
-                  </div>
+                {/each}
+              </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <p class="text-[11px] {isOver && line.include ? 'text-rose-600 dark:text-rose-400 font-semibold' : 'text-[#747775]'}">
+                  Qty PO: {line.ordered_qty} • Sisa PO: {line.remaining_qty} {line.unit_name}{#if isOver && line.include} — Melebihi sisa PO!{/if}
+                </p>
+                {#if line.item_type !== 'ASSET'}
+                  <M3Button variant="tonal" size="sm" disabled={!line.include} onclick={() => addBatchRow(idx)}>
+                    <Plus class="w-3.5 h-3.5" />
+                    <span>Tambah Batch</span>
+                  </M3Button>
                 {/if}
               </div>
             </div>

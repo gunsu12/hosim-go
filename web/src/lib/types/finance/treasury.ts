@@ -33,6 +33,7 @@ export interface OpenPayableRecord {
   invoice_date: string;
   due_date: string;
   total_amount: string | number;
+  credit_note_amount?: string | number;
   paid_amount: string | number;
   remaining_amount: string | number;
   pending_allocated_amount: string | number;

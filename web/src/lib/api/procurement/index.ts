@@ -31,8 +31,11 @@ import type {
   UpdateGRNDTO,
   CreateDirectCashGRNDTO,
   CreateDonationGRNDTO,
+  CreateReplacementGRNDTO,
   ReturnRecord,
   CreateReturnDTO,
+  UpdateReturnDTO,
+  UpdateReturnCreditNoteDTO,
   ReceiptListParams,
   InvoiceRecord,
   CreateInvoiceDTO,
@@ -461,6 +464,14 @@ export async function createDonationGRN(payload: CreateDonationGRNDTO): Promise<
   return res.data;
 }
 
+export async function createReplacementGRN(payload: CreateReplacementGRNDTO): Promise<GRNRecord> {
+  const res = await authFetch<GRNRecord>('/procurement/goods-receipts/return-replacement', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
 export async function postGoodsReceipt(id: string, idempotencyKey: string): Promise<GRNRecord> {
   const res = await authFetch<GRNRecord>(`/procurement/goods-receipts/${encodeURIComponent(id)}/post`, {
     method: 'POST',
@@ -486,7 +497,10 @@ export async function listPurchaseReturns(
   const q = new URLSearchParams();
   if (params?.search) q.set('search', params.search);
   if (params?.supplier_id) q.set('supplier_id', params.supplier_id);
+  if (params?.resolution_type) q.set('resolution_type', params.resolution_type);
+  if (params?.settlement_status) q.set('settlement_status', params.settlement_status);
   if (params?.status) q.set('status', params.status);
+  if (params?.only_open_credit_notes) q.set('only_open_credit_notes', 'true');
   if (params?.page) q.set('page', String(params.page));
   if (params?.limit) q.set('limit', String(params.limit));
   const qs = q.toString() ? `?${q.toString()}` : '';
@@ -497,6 +511,17 @@ export async function listPurchaseReturns(
   };
 }
 
+export async function updateReturnCreditNote(
+  id: string,
+  payload: UpdateReturnCreditNoteDTO,
+): Promise<ReturnRecord> {
+  const res = await authFetch<ReturnRecord>(`/procurement/returns/${encodeURIComponent(id)}/credit-note`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
 export async function getPurchaseReturnById(id: string): Promise<ReturnRecord> {
   const res = await authFetch<ReturnRecord>(`/procurement/returns/${encodeURIComponent(id)}`);
   return res.data;
@@ -505,6 +530,14 @@ export async function getPurchaseReturnById(id: string): Promise<ReturnRecord> {
 export async function createPurchaseReturn(payload: CreateReturnDTO): Promise<ReturnRecord> {
   const res = await authFetch<ReturnRecord>('/procurement/returns', {
     method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function updatePurchaseReturn(id: string, payload: UpdateReturnDTO): Promise<ReturnRecord> {
+  const res = await authFetch<ReturnRecord>(`/procurement/returns/${encodeURIComponent(id)}`, {
+    method: 'PUT',
     body: JSON.stringify(payload),
   });
   return res.data;

@@ -32,19 +32,22 @@ func (s InvoiceStatus) IsValid() bool {
 }
 
 var (
-	ErrInvoiceNotFound          = errors.New("faktur pembelian tidak ditemukan")
-	ErrInvoiceInvalidTransition = errors.New("transisi status faktur pembelian tidak diizinkan")
-	ErrInvoiceEmptyItems        = errors.New("faktur pembelian minimal harus memiliki 1 baris item")
-	ErrInvoiceDuplicateVendorNo = errors.New("nomor faktur vendor sudah terdaftar untuk supplier ini")
-	ErrInvoiceSupplierMismatch  = errors.New("baris GRN berasal dari supplier yang berbeda dengan header faktur")
-	ErrInvoiceVoidReasonReq     = errors.New("alasan pembatalan (void reason) wajib diisi")
-	ErrInvoiceAlreadyPaid       = errors.New("faktur yang sudah memiliki pembayaran tidak dapat di-void")
-	ErrInvoiceNotPayable        = errors.New("hanya faktur berstatus POSTED yang dapat menerima pelunasan")
-	ErrIdempotencyRequired      = errors.New("idempotency_key wajib diisi")
-	ErrVarianceCOARequired      = errors.New("akun COA selisih/diskon pembelian (purchase_discount_coa_code) belum dikonfigurasi untuk mencatat selisih faktur")
-	ErrInvoiceGRIRCOAMismatch   = errors.New("akun GR-IR faktur harus sama dengan akun GR-IR pada GRN yang dicocokkan")
-	ErrInvalidInvoiceInput      = errors.New("input nominal, kuantitas, atau diskon faktur tidak valid")
-	ErrInvalidDateFormat        = errors.New("format tanggal tidak valid (harus YYYY-MM-DD)")
+	ErrInvoiceNotFound               = errors.New("faktur pembelian tidak ditemukan")
+	ErrInvoiceInvalidTransition      = errors.New("transisi status faktur pembelian tidak diizinkan")
+	ErrInvoiceEmptyItems             = errors.New("faktur pembelian minimal harus memiliki 1 baris item")
+	ErrInvoiceDuplicateVendorNo      = errors.New("nomor faktur vendor sudah terdaftar untuk supplier ini")
+	ErrInvoiceSupplierMismatch       = errors.New("baris GRN berasal dari supplier yang berbeda dengan header faktur")
+	ErrInvoiceVoidReasonReq          = errors.New("alasan pembatalan (void reason) wajib diisi")
+	ErrInvoiceAlreadyPaid            = errors.New("faktur yang sudah memiliki pembayaran tidak dapat di-void")
+	ErrInvoiceNotPayable             = errors.New("hanya faktur berstatus POSTED yang dapat menerima pelunasan")
+	ErrIdempotencyRequired           = errors.New("idempotency_key wajib diisi")
+	ErrVarianceCOARequired           = errors.New("akun COA selisih/diskon pembelian (purchase_discount_coa_code) belum dikonfigurasi untuk mencatat selisih faktur")
+	ErrInvoiceGRIRCOAMismatch        = errors.New("akun GR-IR faktur harus sama dengan akun GR-IR pada GRN yang dicocokkan")
+	ErrInvoiceCreditNoteInvalid      = errors.New("alokasi Nota Kredit retur pada faktur tidak valid")
+	ErrInvoiceCreditNoteExceedsTotal = errors.New("total potongan Nota Kredit melebihi total nilai faktur pembelian")
+	ErrInvoiceDuplicateCreditNote    = errors.New("dokumen Nota Kredit retur tidak boleh dipilih lebih dari satu kali pada faktur yang sama")
+	ErrInvalidInvoiceInput           = errors.New("input nominal, kuantitas, atau diskon faktur tidak valid")
+	ErrInvalidDateFormat             = errors.New("format tanggal tidak valid (harus YYYY-MM-DD)")
 )
 
 // PurchaseInvoice adalah header dokumen faktur pembelian dari PBF / vendor.
@@ -63,6 +66,7 @@ type PurchaseInvoice struct {
 	TaxAmount            decimal.Decimal                  `gorm:"type:numeric(18,2);not null;default:0"`
 	AdditionalCostAmount decimal.Decimal                  `gorm:"column:additional_cost_amount;type:numeric(18,2);not null;default:0"`
 	TotalAmount          decimal.Decimal                  `gorm:"type:numeric(18,2);not null;default:0"`
+	CreditNoteAmount     decimal.Decimal                  `gorm:"column:credit_note_amount;type:numeric(18,2);not null;default:0"`
 	PaidAmount           decimal.Decimal                  `gorm:"type:numeric(18,2);not null;default:0"`
 	Status               InvoiceStatus                    `gorm:"size:20;not null;default:'DRAFT'"`
 	PaymentStatus        procurement.PayablePaymentStatus `gorm:"size:20;not null;default:'UNPAID'"`
@@ -83,7 +87,8 @@ type PurchaseInvoice struct {
 	DeletedAt            gorm.DeletedAt                   `gorm:"index"`
 	DeletedBy            *string                          `gorm:"size:50"`
 
-	Items []PurchaseInvoiceItem `gorm:"foreignKey:PurchaseInvoiceID;references:ID"`
+	Items             []PurchaseInvoiceItem             `gorm:"foreignKey:PurchaseInvoiceID;references:ID"`
+	CreditAllocations []PurchaseInvoiceCreditAllocation `gorm:"foreignKey:PurchaseInvoiceID;references:ID"`
 }
 
 // TableName mengembalikan nama tabel purchase_invoices.
@@ -99,9 +104,47 @@ func (p *PurchaseInvoice) BeforeCreate(_ *gorm.DB) error {
 	return nil
 }
 
-// RemainingAmount menghitung sisa hutang yang belum dibayar pada faktur.
+// NetPayableAmount mengembalikan nilai hutang bersih AP setelah dikurangi alokasi Nota Kredit retur.
+func (p *PurchaseInvoice) NetPayableAmount() decimal.Decimal {
+	net := p.TotalAmount.Sub(p.CreditNoteAmount)
+	if net.IsNegative() {
+		return decimal.Zero
+	}
+	return net
+}
+
+// RemainingAmount menghitung sisa hutang yang belum dibayar pada faktur (setelah potongan Nota Kredit & pembayaran).
 func (p *PurchaseInvoice) RemainingAmount() decimal.Decimal {
-	return p.TotalAmount.Sub(p.PaidAmount)
+	rem := p.TotalAmount.Sub(p.CreditNoteAmount).Sub(p.PaidAmount)
+	if rem.IsNegative() {
+		return decimal.Zero
+	}
+	return rem
+}
+
+// PurchaseInvoiceCreditAllocation mencatat alokasi pengurangan hutang AP dari dokumen Nota Kredit retur pembelian.
+type PurchaseInvoiceCreditAllocation struct {
+	ID                     string          `gorm:"primaryKey;size:36"`
+	PurchaseInvoiceID      string          `gorm:"column:purchase_invoice_id;size:36;not null"`
+	PurchaseReturnID       string          `gorm:"column:purchase_return_id;size:36;not null"`
+	ReturnNumber           string          `gorm:"column:return_number;size:50;not null"`
+	VendorCreditNoteNumber *string         `gorm:"column:vendor_credit_note_number;size:100"`
+	CreditCOACode          string          `gorm:"column:credit_coa_code;size:50;not null"`
+	AllocatedAmount        decimal.Decimal `gorm:"column:allocated_amount;type:numeric(18,2);not null"`
+	CreatedAt              time.Time       `gorm:"column:created_at;not null;default:CURRENT_TIMESTAMP"`
+}
+
+// TableName mengembalikan nama tabel purchase_invoice_credit_allocations.
+func (PurchaseInvoiceCreditAllocation) TableName() string {
+	return "purchase_invoice_credit_allocations"
+}
+
+// BeforeCreate mengisi UUID v7 jika belum diset.
+func (a *PurchaseInvoiceCreditAllocation) BeforeCreate(_ *gorm.DB) error {
+	if a.ID == "" {
+		a.ID = uuid.NewV7().String()
+	}
+	return nil
 }
 
 // PurchaseInvoiceItem adalah baris rincian faktur pembelian yang terhubung ke PO dan GRN (3-way match).

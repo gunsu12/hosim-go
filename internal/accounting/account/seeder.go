@@ -402,6 +402,19 @@ var DefaultDetailAccounts = []SeedCOAItem{
 		Description:      new("Hutang tagihan pembelian obat ke Pedagang Besar Farmasi"),
 	},
 	{
+		Code:             "2118",
+		ParentCode:       "2100",
+		Name:             "Nota Kredit / Klaim Retur PBF",
+		Type:             enums.AccountTypeLiability,
+		Position:         enums.AccountPositionDebit,
+		ReportCategory:   enums.ReportCategoryShortTermLiability,
+		CashFlowActivity: enums.CashFlowActivityOperating,
+		IsPostable:       true,
+		IsControlAccount: true,
+		Currency:         "IDR",
+		Description:      new("Akun kontrol kontra-liabilitas penampung Nota Kredit retur pembelian sebelum dialokasikan ke Faktur Pembelian (AP)"),
+	},
+	{
 		Code:             "2119",
 		ParentCode:       "2100",
 		Name:             "Hutang Penerimaan Barang Belum Difakturkan (GR-IR)",
@@ -619,6 +632,17 @@ var DefaultDetailAccounts = []SeedCOAItem{
 		Description: new("Piutang jaminan perusahaan rekanan dan asuransi komersial"),
 	},
 
+	{
+		Code:        "1129",
+		ParentCode:  "1100",
+		Name:        "Piutang Retur / Refund Pemasok",
+		Type:        enums.AccountTypeAsset,
+		Position:    enums.AccountPositionDebit,
+		IsPostable:  true,
+		Currency:    "IDR",
+		Description: new("Akun piutang klaim pengembalian dana tunai/transfer dari pemasok atas retur pembelian"),
+	},
+
 	// Level 4 Persediaan Leaf
 	{
 		Code:        "1131",
@@ -659,6 +683,19 @@ var DefaultDetailAccounts = []SeedCOAItem{
 		IsPostable:  true,
 		Currency:    "IDR",
 		Description: new("Persediaan bahan makanan dan logistik instalasi gizi/dapur"),
+	},
+	{
+		Code:             "1139",
+		ParentCode:       "1130",
+		Name:             "Persediaan Dalam Retur / Menunggu Barang Pengganti",
+		Type:             enums.AccountTypeAsset,
+		Position:         enums.AccountPositionDebit,
+		ReportCategory:   enums.ReportCategoryCurrentAsset,
+		CashFlowActivity: enums.CashFlowActivityOperating,
+		IsPostable:       true,
+		IsControlAccount: true,
+		Currency:         "IDR",
+		Description:      new("Akun kontrol sementara nilai barang yang diretur ke PBF dengan skema tukar guling (menunggu penerimaan barang pengganti)"),
 	},
 }
 

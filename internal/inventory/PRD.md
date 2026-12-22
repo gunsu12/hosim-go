@@ -122,11 +122,11 @@ Tabel ini bersifat **Append-Only** (hanya `INSERT`, dilarang `UPDATE` atau `DELE
 | `id` | `UUID` | Primary Key | UUID v7 |
 | `stock_balance_id` | `UUID` | Foreign Key, Not Null | Saldo item & lokasi terkait |
 | `stock_batch_id` | `UUID` | Foreign Key, Nullable | Batch fisik yang bergerak (jika ada) |
-| `movement_type` | `VARCHAR(30)` | Not Null | Jenis transaksi (`DISPENSING`, `PO_RECEIPT`, `DIRECT_PURCHASE`, `DONATION_RECEIPT`, `PO_RETURN`, `TRANSFER_IN`, `TRANSFER_OUT`, `ADJUSTMENT`) |
+| `movement_type` | `VARCHAR(30)` | Not Null | Jenis transaksi (`DISPENSE`, `PURCHASE_RECEIPT`, `DIRECT_PURCHASE`, `DONATION_RECEIPT`, `RETURN_REPLACEMENT`, `PURCHASE_RETURN`, `TRANSFER_IN`, `TRANSFER_OUT`, `OPNAME_ADJUSTMENT`) |
 | `quantity` | `NUMERIC(15,4)` | Not Null | Nilai pergerakan: Positif (+) atau Negatif (-) |
 | `balance_before` | `NUMERIC(15,4)` | Not Null | Saldo fisik sebelum mutasi |
 | `balance_after` | `NUMERIC(15,4)` | Not Null | Saldo fisik setelah mutasi |
-| `reference_type` | `VARCHAR(50)` | Not Null | Asal transaksi: `DISPENSING`, `PO_RECEIPT`, `DIRECT_PURCHASE`, `DONATION_RECEIPT`, `PO_RETURN`, `TRANSFER`, `OPNAME` |
+| `reference_type` | `VARCHAR(50)` | Not Null | Asal transaksi: `DISPENSING`, `PO_RECEIPT`, `DIRECT_PURCHASE`, `DONATION_RECEIPT`, `RETURN_REPLACEMENT`, `PO_RETURN`, `TRANSFER`, `OPNAME` |
 | `reference_id` | `VARCHAR(36)` | Not Null | UUID referensi transaksi asal |
 | `notes` | `TEXT` | Nullable | Catatan mutasi |
 | `created_at` | `TIMESTAMP` | Not Null | Waktu pencatatan mutasi |
@@ -239,7 +239,7 @@ Jika kuantitas yang dibutuhkan melebihi sisa 1 batch, sistem secara otomatis mem
 
 Modul lain (`pharmacy`, `inpatient`, `procurement`) berinteraksi dengan inventory melalui port sempit yang didefinisikan pada [`contracts.go`](file:///c:/laragon/www/hosim-go/internal/inventory/contracts.go). Seluruh implementasi mutasi wajib menghormati transaksi database dari context (`database.DBFromContextOr(ctx, db)`) agar dapat berpartisipasi dalam transaksi atomik milik use case pemanggil (`database.TransactionManager.WithTx`).
 
-Pada `ReceivePurchaseCommand`, pemanggil (`procurement/receipt`) dapat meneruskan `MovementType` dan `ReferenceType` opsional untuk membedakan mutasi penerimaan reguler (`PO_RECEIPT`), pembelian tunai (`DIRECT_PURCHASE`), dan penerimaan hibah/donasi (`DONATION_RECEIPT`).
+Pada `ReceivePurchaseCommand`, pemanggil (`procurement/receipt`) dapat meneruskan `MovementType` dan `ReferenceType` opsional untuk membedakan mutasi penerimaan reguler (`PO_RECEIPT`), pembelian tunai (`DIRECT_PURCHASE`), penerimaan hibah/donasi (`DONATION_RECEIPT`), dan penerimaan barang pengganti retur (`RETURN_REPLACEMENT`).
 
 ```go
 type PurchaseStockPort interface {

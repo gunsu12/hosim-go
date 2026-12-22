@@ -332,19 +332,20 @@ const (
 
 // PayableInvoiceSummary adalah read model faktur hutang PBF untuk modul finance/treasury.
 type PayableInvoiceSummary struct {
-	InvoiceID       string
-	InvoiceNumber   string
-	SupplierID      string
-	SupplierCode    string
-	SupplierName    string
-	PayableCOACode  string
-	InvoiceDate     time.Time
-	DueDate         time.Time
-	TotalAmount     decimal.Decimal
-	PaidAmount      decimal.Decimal
-	RemainingAmount decimal.Decimal
-	InvoiceStatus   string
-	PaymentStatus   PayablePaymentStatus
+	InvoiceID        string
+	InvoiceNumber    string
+	SupplierID       string
+	SupplierCode     string
+	SupplierName     string
+	PayableCOACode   string
+	InvoiceDate      time.Time
+	DueDate          time.Time
+	TotalAmount      decimal.Decimal
+	CreditNoteAmount decimal.Decimal
+	PaidAmount       decimal.Decimal
+	RemainingAmount  decimal.Decimal
+	InvoiceStatus    string
+	PaymentStatus    PayablePaymentStatus
 }
 
 // PayableAgingRow adalah agregasi umur hutang per pemasok berdasarkan as_of_date.

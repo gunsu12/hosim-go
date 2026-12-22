@@ -108,19 +108,20 @@ func (a *PayableInvoiceAdapter) GetPayableSummary(ctx context.Context, invoiceID
 		return nil, translateProcurementError(err)
 	}
 	return &treasury.PayableInvoiceInfo{
-		InvoiceID:       res.InvoiceID,
-		InvoiceNumber:   res.InvoiceNumber,
-		SupplierID:      res.SupplierID,
-		SupplierCode:    res.SupplierCode,
-		SupplierName:    res.SupplierName,
-		PayableCOACode:  res.PayableCOACode,
-		InvoiceDate:     res.InvoiceDate,
-		DueDate:         res.DueDate,
-		TotalAmount:     res.TotalAmount,
-		PaidAmount:      res.PaidAmount,
-		RemainingAmount: res.RemainingAmount,
-		InvoiceStatus:   res.InvoiceStatus,
-		PaymentStatus:   string(res.PaymentStatus),
+		InvoiceID:        res.InvoiceID,
+		InvoiceNumber:    res.InvoiceNumber,
+		SupplierID:       res.SupplierID,
+		SupplierCode:     res.SupplierCode,
+		SupplierName:     res.SupplierName,
+		PayableCOACode:   res.PayableCOACode,
+		InvoiceDate:      res.InvoiceDate,
+		DueDate:          res.DueDate,
+		TotalAmount:      res.TotalAmount,
+		CreditNoteAmount: res.CreditNoteAmount,
+		PaidAmount:       res.PaidAmount,
+		RemainingAmount:  res.RemainingAmount,
+		InvoiceStatus:    res.InvoiceStatus,
+		PaymentStatus:    string(res.PaymentStatus),
 	}, nil
 }
 
@@ -136,19 +137,20 @@ func (a *PayableInvoiceAdapter) GetPayableSummariesByIDs(ctx context.Context, in
 	out := make(map[string]*treasury.PayableInvoiceInfo, len(resMap))
 	for id, res := range resMap {
 		out[id] = &treasury.PayableInvoiceInfo{
-			InvoiceID:       res.InvoiceID,
-			InvoiceNumber:   res.InvoiceNumber,
-			SupplierID:      res.SupplierID,
-			SupplierCode:    res.SupplierCode,
-			SupplierName:    res.SupplierName,
-			PayableCOACode:  res.PayableCOACode,
-			InvoiceDate:     res.InvoiceDate,
-			DueDate:         res.DueDate,
-			TotalAmount:     res.TotalAmount,
-			PaidAmount:      res.PaidAmount,
-			RemainingAmount: res.RemainingAmount,
-			InvoiceStatus:   res.InvoiceStatus,
-			PaymentStatus:   string(res.PaymentStatus),
+			InvoiceID:        res.InvoiceID,
+			InvoiceNumber:    res.InvoiceNumber,
+			SupplierID:       res.SupplierID,
+			SupplierCode:     res.SupplierCode,
+			SupplierName:     res.SupplierName,
+			PayableCOACode:   res.PayableCOACode,
+			InvoiceDate:      res.InvoiceDate,
+			DueDate:          res.DueDate,
+			TotalAmount:      res.TotalAmount,
+			CreditNoteAmount: res.CreditNoteAmount,
+			PaidAmount:       res.PaidAmount,
+			RemainingAmount:  res.RemainingAmount,
+			InvoiceStatus:    res.InvoiceStatus,
+			PaymentStatus:    string(res.PaymentStatus),
 		}
 	}
 	return out, nil
@@ -183,19 +185,20 @@ func (a *PayableInvoiceAdapter) ListUnpaidPayables(ctx context.Context, filter t
 	out := make([]treasury.PayableInvoiceInfo, len(rows))
 	for i, r := range rows {
 		out[i] = treasury.PayableInvoiceInfo{
-			InvoiceID:       r.InvoiceID,
-			InvoiceNumber:   r.InvoiceNumber,
-			SupplierID:      r.SupplierID,
-			SupplierCode:    r.SupplierCode,
-			SupplierName:    r.SupplierName,
-			PayableCOACode:  r.PayableCOACode,
-			InvoiceDate:     r.InvoiceDate,
-			DueDate:         r.DueDate,
-			TotalAmount:     r.TotalAmount,
-			PaidAmount:      r.PaidAmount,
-			RemainingAmount: r.RemainingAmount,
-			InvoiceStatus:   r.InvoiceStatus,
-			PaymentStatus:   string(r.PaymentStatus),
+			InvoiceID:        r.InvoiceID,
+			InvoiceNumber:    r.InvoiceNumber,
+			SupplierID:       r.SupplierID,
+			SupplierCode:     r.SupplierCode,
+			SupplierName:     r.SupplierName,
+			PayableCOACode:   r.PayableCOACode,
+			InvoiceDate:      r.InvoiceDate,
+			DueDate:          r.DueDate,
+			TotalAmount:      r.TotalAmount,
+			CreditNoteAmount: r.CreditNoteAmount,
+			PaidAmount:       r.PaidAmount,
+			RemainingAmount:  r.RemainingAmount,
+			InvoiceStatus:    r.InvoiceStatus,
+			PaymentStatus:    string(r.PaymentStatus),
 		}
 	}
 	return out, total, nil

@@ -34,14 +34,72 @@ func (s DocStatus) IsValid() bool {
 type ReceiptType string
 
 const (
-	ReceiptTypePOReceipt  ReceiptType = "PO_RECEIPT"
-	ReceiptTypeDirectCash ReceiptType = "DIRECT_CASH"
-	ReceiptTypeDonation   ReceiptType = "DONATION"
+	ReceiptTypePOReceipt         ReceiptType = "PO_RECEIPT"
+	ReceiptTypeDirectCash        ReceiptType = "DIRECT_CASH"
+	ReceiptTypeDonation          ReceiptType = "DONATION"
+	ReceiptTypeReturnReplacement ReceiptType = "RETURN_REPLACEMENT"
 )
 
 // IsValid memeriksa apakah tipe penerimaan barang valid.
 func (r ReceiptType) IsValid() bool {
-	return r == ReceiptTypePOReceipt || r == ReceiptTypeDirectCash || r == ReceiptTypeDonation
+	return r == ReceiptTypePOReceipt || r == ReceiptTypeDirectCash || r == ReceiptTypeDonation || r == ReceiptTypeReturnReplacement
+}
+
+// ReturnResolutionType merepresentasikan mekanisme penyelesaian retur pembelian.
+type ReturnResolutionType string
+
+const (
+	ReturnResolutionCreditNote    ReturnResolutionType = "CREDIT_NOTE"
+	ReturnResolutionReplacement   ReturnResolutionType = "REPLACEMENT"
+	ReturnResolutionGRIRReduction ReturnResolutionType = "GRIR_REDUCTION"
+	ReturnResolutionCashRefund    ReturnResolutionType = "CASH_REFUND"
+)
+
+// IsValid memeriksa apakah opsi penyelesaian retur valid.
+func (t ReturnResolutionType) IsValid() bool {
+	switch t {
+	case ReturnResolutionCreditNote, ReturnResolutionReplacement, ReturnResolutionGRIRReduction, ReturnResolutionCashRefund:
+		return true
+	default:
+		return false
+	}
+}
+
+// ReturnSettlementStatus merepresentasikan status penyelesaian komersial/finansial dokumen retur pembelian.
+type ReturnSettlementStatus string
+
+const (
+	ReturnSettlementStatusPending             ReturnSettlementStatus = "PENDING"
+	ReturnSettlementStatusOpen                ReturnSettlementStatus = "OPEN"
+	ReturnSettlementStatusPartiallyApplied    ReturnSettlementStatus = "PARTIALLY_APPLIED"
+	ReturnSettlementStatusApplied             ReturnSettlementStatus = "APPLIED"
+	ReturnSettlementStatusAwaitingReplacement ReturnSettlementStatus = "AWAITING_REPLACEMENT"
+	ReturnSettlementStatusPartiallyReplaced   ReturnSettlementStatus = "PARTIALLY_REPLACED"
+	ReturnSettlementStatusReplaced            ReturnSettlementStatus = "REPLACED"
+	ReturnSettlementStatusAwaitingRefund      ReturnSettlementStatus = "AWAITING_REFUND"
+	ReturnSettlementStatusRefunded            ReturnSettlementStatus = "REFUNDED"
+	ReturnSettlementStatusSettled             ReturnSettlementStatus = "SETTLED"
+	ReturnSettlementStatusCancelled           ReturnSettlementStatus = "CANCELLED"
+)
+
+// IsValid memeriksa apakah status penyelesaian retur valid.
+func (s ReturnSettlementStatus) IsValid() bool {
+	switch s {
+	case ReturnSettlementStatusPending,
+		ReturnSettlementStatusOpen,
+		ReturnSettlementStatusPartiallyApplied,
+		ReturnSettlementStatusApplied,
+		ReturnSettlementStatusAwaitingReplacement,
+		ReturnSettlementStatusPartiallyReplaced,
+		ReturnSettlementStatusReplaced,
+		ReturnSettlementStatusAwaitingRefund,
+		ReturnSettlementStatusRefunded,
+		ReturnSettlementStatusSettled,
+		ReturnSettlementStatusCancelled:
+		return true
+	default:
+		return false
+	}
 }
 
 var (
@@ -66,6 +124,14 @@ var (
 	ErrInvalidReceiptType        = errors.New("tipe penerimaan (receipt_type) tidak valid")
 	ErrGRNNotMatchableForInvoice = errors.New("hanya penerimaan barang berbasis PO (PO_RECEIPT) yang dapat dilakukan 3-way matching faktur")
 	ErrInvalidAdditionalCost     = errors.New("biaya tambahan penerimaan tidak boleh negatif")
+	ErrInvalidReturnResolution   = errors.New("opsi penyelesaian retur (resolution_type) tidak valid")
+	ErrReturnNotCreditNote       = errors.New("dokumen retur bukan bertipe Nota Kredit (CREDIT_NOTE)")
+	ErrReturnNotPosted           = errors.New("hanya dokumen retur berstatus POSTED yang dapat digunakan")
+	ErrReturnSupplierMismatch    = errors.New("dokumen retur berasal dari pemasok yang berbeda")
+	ErrCreditNoteBalanceExceeded = errors.New("nominal alokasi Nota Kredit melebihi sisa saldo Nota Kredit retur")
+	ErrReturnNotReplacement      = errors.New("dokumen retur bukan bertipe Barang Pengganti (REPLACEMENT) atau sudah selesai diganti")
+	ErrReplacementAmountExceeded = errors.New("nilai penerimaan barang pengganti melebihi sisa nilai retur yang menunggu penggantian")
+	ErrInvalidReturnTax          = errors.New("persentase PPN retur tidak valid (harus 0-100 dan 0 untuk tipe REPLACEMENT)")
 )
 
 // GoodsReceipt adalah header dokumen penerimaan barang / BAST (GRN, Pembelian Tunai, maupun Donasi/Hibah).
@@ -74,6 +140,7 @@ type GoodsReceipt struct {
 	GRNNumber            string          `gorm:"column:grn_number;size:50;not null;uniqueIndex:idx_goods_receipts_number,where:deleted_at IS NULL"`
 	ReceiptType          ReceiptType     `gorm:"column:receipt_type;size:30;not null;default:'PO_RECEIPT'"`
 	PurchaseOrderID      *string         `gorm:"column:purchase_order_id;size:36"`
+	PurchaseReturnID     *string         `gorm:"column:purchase_return_id;size:36"`
 	SupplierID           *string         `gorm:"column:supplier_id;size:36"`
 	DonorName            *string         `gorm:"column:donor_name;size:200"`
 	StorageID            *string         `gorm:"column:storage_id;size:36"`
@@ -140,6 +207,8 @@ type GoodsReceiptItem struct {
 	ConversionFactor decimal.Decimal `gorm:"column:conversion_factor;type:numeric(15,4);not null"`
 	ReceivedQty      decimal.Decimal `gorm:"column:received_qty;type:numeric(15,4);not null"`
 	InvoicedQty      decimal.Decimal `gorm:"column:invoiced_qty;type:numeric(15,4);not null;default:0"`
+	ReturnedQty      decimal.Decimal `gorm:"column:returned_qty;type:numeric(15,4);not null;default:0"`
+	ReturnedGRIRQty  decimal.Decimal `gorm:"column:returned_grir_qty;type:numeric(15,4);not null;default:0"`
 	BaseQty          decimal.Decimal `gorm:"column:base_qty;type:numeric(15,4);not null"`
 	BatchNumber      *string         `gorm:"column:batch_number;size:50"`
 	ExpiredDate      *time.Time      `gorm:"column:expired_date;type:date"`
@@ -179,31 +248,65 @@ func (i *GoodsReceiptItem) InventoryValue(isTaxCapitalized bool) decimal.Decimal
 
 // PurchaseReturn adalah header dokumen retur pembelian barang ke pemasok/PBF.
 type PurchaseReturn struct {
-	ID             string          `gorm:"primaryKey;size:36"`
-	ReturnNumber   string          `gorm:"size:50;not null;uniqueIndex:idx_purchase_returns_number,where:deleted_at IS NULL"`
-	SupplierID     string          `gorm:"size:36;not null"`
-	GoodsReceiptID *string         `gorm:"size:36"`
-	StorageID      string          `gorm:"size:36;not null"`
-	ReturnDate     time.Time       `gorm:"type:date;not null"`
-	Reason         string          `gorm:"type:text;not null"`
-	CreditCOACode  string          `gorm:"column:credit_coa_code;size:50;not null"`
-	TotalAmount    decimal.Decimal `gorm:"type:numeric(18,2);not null;default:0"`
-	Status         DocStatus       `gorm:"size:20;not null;default:'DRAFT'"`
-	IdempotencyKey *string         `gorm:"size:120"`
-	JournalEntryID *string         `gorm:"size:36"`
-	PostedAt       *time.Time      `gorm:"type:timestamptz"`
-	PostedBy       *string         `gorm:"size:50"`
-	CancelledAt    *time.Time      `gorm:"type:timestamptz"`
-	CancelledBy    *string         `gorm:"size:50"`
-	CancelReason   *string         `gorm:"type:text"`
-	CreatedAt      time.Time       `gorm:"not null;default:CURRENT_TIMESTAMP"`
-	CreatedBy      string          `gorm:"size:50;not null;default:'SYSTEM'"`
-	UpdatedAt      time.Time       `gorm:"not null;default:CURRENT_TIMESTAMP"`
-	UpdatedBy      string          `gorm:"size:50;not null;default:'SYSTEM'"`
-	DeletedAt      gorm.DeletedAt  `gorm:"index"`
-	DeletedBy      *string         `gorm:"size:50"`
+	ID                     string                 `gorm:"primaryKey;size:36"`
+	ReturnNumber           string                 `gorm:"size:50;not null;uniqueIndex:idx_purchase_returns_number,where:deleted_at IS NULL"`
+	SupplierID             string                 `gorm:"size:36;not null"`
+	GoodsReceiptID         *string                `gorm:"size:36"`
+	StorageID              string                 `gorm:"size:36;not null"`
+	ReturnDate             time.Time              `gorm:"type:date;not null"`
+	Reason                 string                 `gorm:"type:text;not null"`
+	ResolutionType         ReturnResolutionType   `gorm:"column:resolution_type;size:30;not null;default:'CREDIT_NOTE'"`
+	SettlementStatus       ReturnSettlementStatus `gorm:"column:settlement_status;size:30;not null;default:'PENDING'"`
+	VendorCreditNoteNumber *string                `gorm:"column:vendor_credit_note_number;size:100"`
+	TaxReturnNoteNumber    *string                `gorm:"column:tax_return_note_number;size:100"`
+	CreditCOACode          string                 `gorm:"column:credit_coa_code;size:50;not null"`
+	Subtotal               decimal.Decimal        `gorm:"column:subtotal;type:numeric(18,2);not null;default:0"`
+	TaxAmount              decimal.Decimal        `gorm:"column:tax_amount;type:numeric(18,2);not null;default:0"`
+	TotalAmount            decimal.Decimal        `gorm:"type:numeric(18,2);not null;default:0"`
+	AppliedCreditAmount    decimal.Decimal        `gorm:"column:applied_credit_amount;type:numeric(18,2);not null;default:0"`
+	ReplacedAmount         decimal.Decimal        `gorm:"column:replaced_amount;type:numeric(18,2);not null;default:0"`
+	Status                 DocStatus              `gorm:"size:20;not null;default:'DRAFT'"`
+	IdempotencyKey         *string                `gorm:"size:120"`
+	JournalEntryID         *string                `gorm:"size:36"`
+	PostedAt               *time.Time             `gorm:"type:timestamptz"`
+	PostedBy               *string                `gorm:"size:50"`
+	CancelledAt            *time.Time             `gorm:"type:timestamptz"`
+	CancelledBy            *string                `gorm:"size:50"`
+	CancelReason           *string                `gorm:"type:text"`
+	CreatedAt              time.Time              `gorm:"not null;default:CURRENT_TIMESTAMP"`
+	CreatedBy              string                 `gorm:"size:50;not null;default:'SYSTEM'"`
+	UpdatedAt              time.Time              `gorm:"not null;default:CURRENT_TIMESTAMP"`
+	UpdatedBy              string                 `gorm:"size:50;not null;default:'SYSTEM'"`
+	DeletedAt              gorm.DeletedAt         `gorm:"index"`
+	DeletedBy              *string                `gorm:"size:50"`
 
 	Items []PurchaseReturnItem `gorm:"foreignKey:PurchaseReturnID;references:ID"`
+}
+
+// EffectiveResolutionType mengembalikan opsi penyelesaian retur efektif (default CREDIT_NOTE).
+func (r *PurchaseReturn) EffectiveResolutionType() ReturnResolutionType {
+	if r.ResolutionType == "" {
+		return ReturnResolutionCreditNote
+	}
+	return r.ResolutionType
+}
+
+// RemainingCreditAmount mengembalikan sisa saldo Nota Kredit yang belum dialokasikan ke faktur AP.
+func (r *PurchaseReturn) RemainingCreditAmount() decimal.Decimal {
+	rem := r.TotalAmount.Sub(r.AppliedCreditAmount)
+	if rem.IsNegative() {
+		return decimal.Zero
+	}
+	return rem
+}
+
+// RemainingReplacementAmount mengembalikan sisa nilai retur barang pengganti yang belum diterima kembali.
+func (r *PurchaseReturn) RemainingReplacementAmount() decimal.Decimal {
+	rem := r.TotalAmount.Sub(r.ReplacedAmount)
+	if rem.IsNegative() {
+		return decimal.Zero
+	}
+	return rem
 }
 
 // TableName mengembalikan nama tabel purchase_returns.
@@ -233,6 +336,8 @@ type PurchaseReturnItem struct {
 	BatchNumber      string          `gorm:"size:50;not null"`
 	ExpiredDate      time.Time       `gorm:"type:date;not null"`
 	UnitHPPSnapshot  decimal.Decimal `gorm:"column:unit_hpp_snapshot;type:numeric(18,4);not null;default:0"`
+	TaxPercent       decimal.Decimal `gorm:"column:tax_percent;type:numeric(5,2);not null;default:0"`
+	TaxAmount        decimal.Decimal `gorm:"column:tax_amount;type:numeric(18,2);not null;default:0"`
 	LineTotal        decimal.Decimal `gorm:"type:numeric(18,2);not null;default:0"`
 	StockBatchID     *string         `gorm:"size:36"`
 	StockMovementID  *string         `gorm:"size:36"`

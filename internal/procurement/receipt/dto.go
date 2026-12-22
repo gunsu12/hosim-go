@@ -10,13 +10,16 @@ import (
 
 // ListParams memuat kriteria filter dan paginasi GRN dan Purchase Return.
 type ListParams struct {
-	Search         string
-	SupplierID     string
-	ReceiptType    *ReceiptType
-	Status         *DocStatus
-	OnlyUninvoiced bool
-	Page           int
-	Limit          int
+	Search              string
+	SupplierID          string
+	ReceiptType         *ReceiptType
+	ResolutionType      *ReturnResolutionType
+	SettlementStatus    *ReturnSettlementStatus
+	Status              *DocStatus
+	OnlyUninvoiced      bool
+	OnlyOpenCreditNotes bool
+	Page                int
+	Limit               int
 }
 
 // GRNItemRequest adalah input satu baris barang pada pembuatan draf GRN.
@@ -51,8 +54,8 @@ type UpdateGRNRequest struct {
 
 // DirectReceiptItemRequest adalah input satu baris barang pada Pembelian Tunai Langsung atau Penerimaan Donasi.
 type DirectReceiptItemRequest struct {
-	ItemID          string          `json:"item_id" binding:"required"`
-	UnitID          string          `json:"unit_id"`
+	ItemID          string          `json:"item_id" binding:"required,max=36"`
+	UnitID          string          `json:"unit_id" binding:"omitempty,max=36"`
 	ReceivedQty     decimal.Decimal `json:"received_qty" binding:"required"`
 	UnitHNA         decimal.Decimal `json:"unit_hna"`
 	UnitPrice       decimal.Decimal `json:"unit_price"`
@@ -60,9 +63,9 @@ type DirectReceiptItemRequest struct {
 	Discount2Amount decimal.Decimal `json:"discount_2_amount"`
 	TaxPercent      decimal.Decimal `json:"tax_percent"`
 	IsBonus         bool            `json:"is_bonus"`
-	BatchNumber     *string         `json:"batch_number"`
-	ExpiredDate     *string         `json:"expired_date"`
-	SerialNumber    *string         `json:"serial_number"`
+	BatchNumber     *string         `json:"batch_number" binding:"omitempty,max=50"`
+	ExpiredDate     *string         `json:"expired_date" binding:"omitempty,max=10"`
+	SerialNumber    *string         `json:"serial_number" binding:"omitempty,max=100"`
 }
 
 // CreateDirectCashGRNRequest adalah payload HTTP untuk Pembelian Tunai Langsung (tanpa PO).
@@ -90,6 +93,16 @@ type CreateDonationGRNRequest struct {
 	Items              []DirectReceiptItemRequest `json:"items" binding:"required,min=1,max=200"`
 }
 
+// CreateReplacementGRNRequest adalah payload HTTP untuk penerimaan barang pengganti (tukar guling) atas Purchase Return.
+type CreateReplacementGRNRequest struct {
+	PurchaseReturnID   string                     `json:"purchase_return_id" binding:"required,max=36"`
+	StorageID          string                     `json:"storage_id" binding:"required,max=36"`
+	DeliveryNoteNumber string                     `json:"delivery_note_number" binding:"required,max=100"`
+	ReceivedDate       string                     `json:"received_date" binding:"required,max=10"`
+	Notes              *string                    `json:"notes" binding:"omitempty,max=2000"`
+	Items              []DirectReceiptItemRequest `json:"items" binding:"required,min=1,max=200,dive"`
+}
+
 // PostDocumentRequest adalah payload HTTP untuk mengesahkan (post) GRN atau Return dengan idempotency key.
 type PostDocumentRequest struct {
 	IdempotencyKey string `json:"idempotency_key" binding:"required"`
@@ -111,6 +124,8 @@ type GRNItemResponse struct {
 	ConversionFactor decimal.Decimal `json:"conversion_factor"`
 	ReceivedQty      decimal.Decimal `json:"received_qty"`
 	InvoicedQty      decimal.Decimal `json:"invoiced_qty"`
+	ReturnedQty      decimal.Decimal `json:"returned_qty"`
+	ReturnedGRIRQty  decimal.Decimal `json:"returned_grir_qty"`
 	BaseQty          decimal.Decimal `json:"base_qty"`
 	BatchNumber      *string         `json:"batch_number,omitempty"`
 	ExpiredDate      *string         `json:"expired_date,omitempty"`
@@ -133,6 +148,7 @@ type GRNResponse struct {
 	GRNNumber            string            `json:"grn_number"`
 	ReceiptType          ReceiptType       `json:"receipt_type"`
 	PurchaseOrderID      *string           `json:"purchase_order_id,omitempty"`
+	PurchaseReturnID     *string           `json:"purchase_return_id,omitempty"`
 	SupplierID           *string           `json:"supplier_id,omitempty"`
 	DonorName            *string           `json:"donor_name,omitempty"`
 	StorageID            *string           `json:"storage_id,omitempty"`
@@ -159,23 +175,36 @@ type GRNResponse struct {
 
 // ReturnItemRequest adalah input satu baris barang untuk draf Purchase Return.
 type ReturnItemRequest struct {
-	GRNItemID   *string         `json:"grn_item_id"`
-	ItemID      string          `json:"item_id" binding:"required"`
-	UnitID      string          `json:"unit_id"`
+	GRNItemID   *string         `json:"grn_item_id" binding:"omitempty,max=36"`
+	ItemID      string          `json:"item_id" binding:"required,max=36"`
+	UnitID      string          `json:"unit_id" binding:"omitempty,max=36"`
 	ReturnQty   decimal.Decimal `json:"return_qty" binding:"required"`
-	BatchNumber string          `json:"batch_number" binding:"required"`
-	ExpiredDate string          `json:"expired_date" binding:"required"`
+	TaxPercent  decimal.Decimal `json:"tax_percent"`
+	BatchNumber string          `json:"batch_number" binding:"required,max=50"`
+	ExpiredDate string          `json:"expired_date" binding:"required,max=10"`
 }
 
 // CreateReturnRequest adalah payload HTTP untuk membuat draf Purchase Return ke PBF.
 type CreateReturnRequest struct {
-	SupplierID     string              `json:"supplier_id" binding:"required"`
-	GoodsReceiptID *string             `json:"goods_receipt_id"`
-	StorageID      string              `json:"storage_id" binding:"required"`
-	ReturnDate     string              `json:"return_date" binding:"required"`
-	Reason         string              `json:"reason" binding:"required"`
-	CreditCOACode  string              `json:"credit_coa_code"`
-	Items          []ReturnItemRequest `json:"items" binding:"required,min=1,max=200"`
+	SupplierID             string               `json:"supplier_id" binding:"required,max=36"`
+	GoodsReceiptID         *string              `json:"goods_receipt_id" binding:"omitempty,max=36"`
+	StorageID              string               `json:"storage_id" binding:"required,max=36"`
+	ReturnDate             string               `json:"return_date" binding:"required,max=10"`
+	Reason                 string               `json:"reason" binding:"required,max=500"`
+	ResolutionType         ReturnResolutionType `json:"resolution_type" binding:"omitempty,max=30"`
+	VendorCreditNoteNumber *string              `json:"vendor_credit_note_number" binding:"omitempty,max=100"`
+	TaxReturnNoteNumber    *string              `json:"tax_return_note_number" binding:"omitempty,max=100"`
+	CreditCOACode          string               `json:"credit_coa_code" binding:"omitempty,max=50"`
+	Items                  []ReturnItemRequest  `json:"items" binding:"required,min=1,max=200,dive"`
+}
+
+// UpdateReturnRequest adalah payload HTTP untuk mengubah draf Purchase Return (status DRAFT).
+type UpdateReturnRequest CreateReturnRequest
+
+// UpdateReturnCreditNoteRequest memperbarui metadata nomor Nota Kredit PBF / Nota Retur Pajak pada retur CREDIT_NOTE.
+type UpdateReturnCreditNoteRequest struct {
+	VendorCreditNoteNumber *string `json:"vendor_credit_note_number" binding:"omitempty,max=100"`
+	TaxReturnNoteNumber    *string `json:"tax_return_note_number" binding:"omitempty,max=100"`
 }
 
 // ReturnItemResponse adalah kontrak JSON satu baris item retur pembelian.
@@ -191,6 +220,8 @@ type ReturnItemResponse struct {
 	BatchNumber      string          `json:"batch_number"`
 	ExpiredDate      string          `json:"expired_date"`
 	UnitHPPSnapshot  decimal.Decimal `json:"unit_hpp_snapshot"`
+	TaxPercent       decimal.Decimal `json:"tax_percent"`
+	TaxAmount        decimal.Decimal `json:"tax_amount"`
 	LineTotal        decimal.Decimal `json:"line_total"`
 	StockBatchID     *string         `json:"stock_batch_id,omitempty"`
 	StockMovementID  *string         `json:"stock_movement_id,omitempty"`
@@ -198,22 +229,32 @@ type ReturnItemResponse struct {
 
 // ReturnResponse adalah kontrak JSON dokumen Purchase Return.
 type ReturnResponse struct {
-	ID             string               `json:"id"`
-	ReturnNumber   string               `json:"return_number"`
-	SupplierID     string               `json:"supplier_id"`
-	GoodsReceiptID *string              `json:"goods_receipt_id,omitempty"`
-	StorageID      string               `json:"storage_id"`
-	ReturnDate     string               `json:"return_date"`
-	Reason         string               `json:"reason"`
-	CreditCOACode  string               `json:"credit_coa_code"`
-	TotalAmount    decimal.Decimal      `json:"total_amount"`
-	Status         DocStatus            `json:"status"`
-	JournalEntryID *string              `json:"journal_entry_id,omitempty"`
-	PostedAt       *time.Time           `json:"posted_at,omitempty"`
-	PostedBy       *string              `json:"posted_by,omitempty"`
-	Items          []ReturnItemResponse `json:"items,omitempty"`
-	CreatedAt      time.Time            `json:"created_at"`
-	CreatedBy      string               `json:"created_by"`
+	ID                         string                 `json:"id"`
+	ReturnNumber               string                 `json:"return_number"`
+	SupplierID                 string                 `json:"supplier_id"`
+	GoodsReceiptID             *string                `json:"goods_receipt_id,omitempty"`
+	StorageID                  string                 `json:"storage_id"`
+	ReturnDate                 string                 `json:"return_date"`
+	Reason                     string                 `json:"reason"`
+	ResolutionType             ReturnResolutionType   `json:"resolution_type"`
+	SettlementStatus           ReturnSettlementStatus `json:"settlement_status"`
+	VendorCreditNoteNumber     *string                `json:"vendor_credit_note_number,omitempty"`
+	TaxReturnNoteNumber        *string                `json:"tax_return_note_number,omitempty"`
+	CreditCOACode              string                 `json:"credit_coa_code"`
+	Subtotal                   decimal.Decimal        `json:"subtotal"`
+	TaxAmount                  decimal.Decimal        `json:"tax_amount"`
+	TotalAmount                decimal.Decimal        `json:"total_amount"`
+	AppliedCreditAmount        decimal.Decimal        `json:"applied_credit_amount"`
+	RemainingCreditAmount      decimal.Decimal        `json:"remaining_credit_amount"`
+	ReplacedAmount             decimal.Decimal        `json:"replaced_amount"`
+	RemainingReplacementAmount decimal.Decimal        `json:"remaining_replacement_amount"`
+	Status                     DocStatus              `json:"status"`
+	JournalEntryID             *string                `json:"journal_entry_id,omitempty"`
+	PostedAt                   *time.Time             `json:"posted_at,omitempty"`
+	PostedBy                   *string                `json:"posted_by,omitempty"`
+	Items                      []ReturnItemResponse   `json:"items,omitempty"`
+	CreatedAt                  time.Time              `json:"created_at"`
+	CreatedBy                  string                 `json:"created_by"`
 }
 
 // ToGRNResponse memetakan GoodsReceipt menjadi GRNResponse.
@@ -236,6 +277,8 @@ func ToGRNResponse(g *GoodsReceipt) GRNResponse {
 			ConversionFactor: it.ConversionFactor,
 			ReceivedQty:      it.ReceivedQty,
 			InvoicedQty:      it.InvoicedQty,
+			ReturnedQty:      it.ReturnedQty,
+			ReturnedGRIRQty:  it.ReturnedGRIRQty,
 			BaseQty:          it.BaseQty,
 			BatchNumber:      it.BatchNumber,
 			ExpiredDate:      expStr,
@@ -257,6 +300,7 @@ func ToGRNResponse(g *GoodsReceipt) GRNResponse {
 		GRNNumber:            g.GRNNumber,
 		ReceiptType:          g.EffectiveReceiptType(),
 		PurchaseOrderID:      g.PurchaseOrderID,
+		PurchaseReturnID:     g.PurchaseReturnID,
 		SupplierID:           g.SupplierID,
 		DonorName:            g.DonorName,
 		StorageID:            g.StorageID,
@@ -299,27 +343,39 @@ func ToReturnResponse(r *PurchaseReturn) ReturnResponse {
 			BatchNumber:      it.BatchNumber,
 			ExpiredDate:      it.ExpiredDate.Format("2006-01-02"),
 			UnitHPPSnapshot:  it.UnitHPPSnapshot,
+			TaxPercent:       it.TaxPercent,
+			TaxAmount:        it.TaxAmount,
 			LineTotal:        it.LineTotal,
 			StockBatchID:     it.StockBatchID,
 			StockMovementID:  it.StockMovementID,
 		}
 	}
 	return ReturnResponse{
-		ID:             r.ID,
-		ReturnNumber:   r.ReturnNumber,
-		SupplierID:     r.SupplierID,
-		GoodsReceiptID: r.GoodsReceiptID,
-		StorageID:      r.StorageID,
-		ReturnDate:     r.ReturnDate.Format("2006-01-02"),
-		Reason:         r.Reason,
-		CreditCOACode:  r.CreditCOACode,
-		TotalAmount:    r.TotalAmount,
-		Status:         r.Status,
-		JournalEntryID: r.JournalEntryID,
-		PostedAt:       r.PostedAt,
-		PostedBy:       r.PostedBy,
-		Items:          items,
-		CreatedAt:      r.CreatedAt,
-		CreatedBy:      r.CreatedBy,
+		ID:                         r.ID,
+		ReturnNumber:               r.ReturnNumber,
+		SupplierID:                 r.SupplierID,
+		GoodsReceiptID:             r.GoodsReceiptID,
+		StorageID:                  r.StorageID,
+		ReturnDate:                 r.ReturnDate.Format("2006-01-02"),
+		Reason:                     r.Reason,
+		ResolutionType:             r.EffectiveResolutionType(),
+		SettlementStatus:           r.SettlementStatus,
+		VendorCreditNoteNumber:     r.VendorCreditNoteNumber,
+		TaxReturnNoteNumber:        r.TaxReturnNoteNumber,
+		CreditCOACode:              r.CreditCOACode,
+		Subtotal:                   r.Subtotal,
+		TaxAmount:                  r.TaxAmount,
+		TotalAmount:                r.TotalAmount,
+		AppliedCreditAmount:        r.AppliedCreditAmount,
+		RemainingCreditAmount:      r.RemainingCreditAmount(),
+		ReplacedAmount:             r.ReplacedAmount,
+		RemainingReplacementAmount: r.RemainingReplacementAmount(),
+		Status:                     r.Status,
+		JournalEntryID:             r.JournalEntryID,
+		PostedAt:                   r.PostedAt,
+		PostedBy:                   r.PostedBy,
+		Items:                      items,
+		CreatedAt:                  r.CreatedAt,
+		CreatedBy:                  r.CreatedBy,
 	}
 }

@@ -149,6 +149,12 @@ func (f *fakeReceiptRepo) UpdateGRNItemInvoicedQty(_ context.Context, item *Good
 	return nil
 }
 
+func (f *fakeReceiptRepo) UpdateGRNItemReturnedQty(_ context.Context, item *GoodsReceiptItem) error {
+	cp := *item
+	f.grnItems[item.ID] = &cp
+	return nil
+}
+
 func (f *fakeReceiptRepo) NextReturnNumber(_ context.Context, date time.Time) (string, error) {
 	f.seq++
 	return fmt.Sprintf("RET/%s/%05d", date.Format("200601"), f.seq), nil
@@ -204,6 +210,29 @@ func (f *fakeReceiptRepo) ListReturns(_ context.Context, _ ListParams) ([]Purcha
 	return nil, 0, nil
 }
 
+func (f *fakeReceiptRepo) UpdateReturnDraft(_ context.Context, ret *PurchaseReturn) error {
+	existing, ok := f.returns[ret.ID]
+	if !ok || existing.Status != DocStatusDraft {
+		return ErrReturnInvalidTransition
+	}
+	for id, it := range f.retItems {
+		if it.PurchaseReturnID == ret.ID {
+			delete(f.retItems, id)
+		}
+	}
+	for i := range ret.Items {
+		if ret.Items[i].ID == "" {
+			ret.Items[i].ID = uuid.NewV7().String()
+		}
+		ret.Items[i].PurchaseReturnID = ret.ID
+		it := ret.Items[i]
+		f.retItems[it.ID] = &it
+	}
+	cp := *ret
+	f.returns[ret.ID] = &cp
+	return nil
+}
+
 func (f *fakeReceiptRepo) UpdateReturnPosted(_ context.Context, ret *PurchaseReturn) error {
 	for i := range ret.Items {
 		it := ret.Items[i]
@@ -215,6 +244,24 @@ func (f *fakeReceiptRepo) UpdateReturnPosted(_ context.Context, ret *PurchaseRet
 }
 
 func (f *fakeReceiptRepo) UpdateReturnStatus(_ context.Context, ret *PurchaseReturn) error {
+	cp := *ret
+	f.returns[ret.ID] = &cp
+	return nil
+}
+
+func (f *fakeReceiptRepo) UpdateReturnCreditApplication(_ context.Context, ret *PurchaseReturn) error {
+	cp := *ret
+	f.returns[ret.ID] = &cp
+	return nil
+}
+
+func (f *fakeReceiptRepo) UpdateReturnReplacementProgress(_ context.Context, ret *PurchaseReturn) error {
+	cp := *ret
+	f.returns[ret.ID] = &cp
+	return nil
+}
+
+func (f *fakeReceiptRepo) UpdateReturnCreditNoteMeta(_ context.Context, ret *PurchaseReturn) error {
 	cp := *ret
 	f.returns[ret.ID] = &cp
 	return nil
@@ -848,5 +895,451 @@ func TestGRN_UpdateDraftAndRejectNonDraft(t *testing.T) {
 		},
 	}, "gudang"); !errors.Is(err, ErrGRNInvalidTransition) {
 		t.Fatalf("expected ErrGRNInvalidTransition on POSTED GRN, got %v", err)
+	}
+}
+
+func TestPurchaseReturn_MultiResolutionWorkflows(t *testing.T) {
+	repo := newFakeReceiptRepo()
+	invPort := &fakeInvPort{}
+	journalPort := &fakeJournalPort{}
+	cat := &fakeCatalogReader{
+		items: map[string]*procurement.CatalogItemInfo{
+			"obat-1": {
+				ItemID:   "obat-1",
+				Code:     "OBT01",
+				ItemType: enums.ItemTypeMedication,
+				IsActive: true,
+				Units:    []procurement.CatalogUnitInfo{{UnitID: "u-box", UnitName: "Box", ConversionFactor: decimal.NewFromInt(10), IsPurchaseUnit: true}},
+				ProductLineCOA: &procurement.CatalogProductLineCOA{
+					InventoryCOACode:   strPtr("1131"),
+					PurchaseTaxCOACode: strPtr("1151"),
+				},
+			},
+		},
+	}
+	poPort := &fakePOPort{
+		order: &purchaseorder.OrderForReceipt{
+			POID:            "po-ret",
+			PONumber:        "PO/202612/00100",
+			SupplierID:      "sup-1",
+			TargetStorageID: strPtr("gudang-1"),
+			Status:          purchaseorder.POStatusIssued,
+			Items: []purchaseorder.OrderItemForReceipt{
+				{
+					POItemID:         "poi-1",
+					ItemID:           "obat-1",
+					UnitID:           "u-box",
+					UnitName:         "Box",
+					ConversionFactor: decimal.NewFromInt(10),
+					OrderedQty:       decimal.NewFromInt(20),
+					RemainingQty:     decimal.NewFromInt(20),
+					UnitPrice:        decimal.NewFromInt(10000),
+					TaxPercent:       decimal.NewFromInt(11),
+				},
+			},
+		},
+	}
+	svc := NewService(repo, poPort, fakeSupplierReader{}, cat, fakeStorageReader{}, invPort, journalPort, fakeAccountVerifier{})
+	ctx := context.Background()
+
+	// Seed posted GRN with 10 box, simulate 10 box already invoiced
+	grn, err := svc.CreateGRNDraft(ctx, CreateGRNRequest{
+		PurchaseOrderID:    "po-ret",
+		DeliveryNoteNumber: "SJ-RET-01",
+		ReceivedDate:       "2026-12-20",
+		GRIRCOACode:        "2119",
+		Items: []GRNItemRequest{
+			{POItemID: "poi-1", ReceivedQty: decimal.NewFromInt(10), BatchNumber: strPtr("BR1"), ExpiredDate: strPtr("2028-12-31")},
+		},
+	}, "gudang")
+	if err != nil {
+		t.Fatalf("CreateGRNDraft failed: %v", err)
+	}
+	postedGRN, err := svc.PostGRN(ctx, grn.ID, "grn-ret-seed-1", "gudang")
+	if err != nil {
+		t.Fatalf("PostGRN failed: %v", err)
+	}
+	grnItemID := postedGRN.Items[0].ID
+
+	// 1. GRIR_REDUCTION reduces GRN matchable qty
+	retGRIR, err := svc.CreateReturnDraft(ctx, CreateReturnRequest{
+		SupplierID:     "sup-1",
+		GoodsReceiptID: &postedGRN.ID,
+		StorageID:      "gudang-1",
+		ReturnDate:     "2026-12-20",
+		Reason:         "Retur sebelum faktur",
+		ResolutionType: ReturnResolutionGRIRReduction,
+		Items: []ReturnItemRequest{
+			{GRNItemID: &grnItemID, ItemID: "obat-1", ReturnQty: decimal.NewFromInt(2), BatchNumber: "BR1", ExpiredDate: "2028-12-31"},
+		},
+	}, "gudang")
+	if err != nil {
+		t.Fatalf("CreateReturnDraft GRIR_REDUCTION failed: %v", err)
+	}
+	if retGRIR.CreditCOACode != "2119" {
+		t.Fatalf("expected default GR-IR COA 2119, got %s", retGRIR.CreditCOACode)
+	}
+	postedGRIR, err := svc.PostReturn(ctx, retGRIR.ID, "ret-grir-1", "gudang")
+	if err != nil {
+		t.Fatalf("PostReturn GRIR_REDUCTION failed: %v", err)
+	}
+	if postedGRIR.SettlementStatus != ReturnSettlementStatusSettled {
+		t.Fatalf("expected SETTLED, got %s", postedGRIR.SettlementStatus)
+	}
+	matchInfo, err := svc.GetGRNItemForMatch(ctx, grnItemID)
+	if err != nil || !matchInfo.RemainingQty.Equal(decimal.NewFromInt(8)) {
+		t.Fatalf("expected remaining matchable qty 8 after GRIR_REDUCTION 2, got %v err=%v", matchInfo, err)
+	}
+
+	// Simulate full remaining 8 box invoiced
+	if err := svc.ConsumeGRNItemInvoicedQty(ctx, []InvoiceMatchAllocation{{GRNItemID: grnItemID, Quantity: decimal.NewFromInt(8)}}); err != nil {
+		t.Fatalf("ConsumeGRNItemInvoicedQty failed: %v", err)
+	}
+
+	// 2. Post-invoice CREDIT_NOTE return IS allowed, includes PPN 11%, debits 2118, sets OPEN
+	cnNo := "CN-PBF-001"
+	nrNo := "NR-PPN-001"
+	retCN, err := svc.CreateReturnDraft(ctx, CreateReturnRequest{
+		SupplierID:             "sup-1",
+		GoodsReceiptID:         &postedGRN.ID,
+		StorageID:              "gudang-1",
+		ReturnDate:             "2026-12-21",
+		Reason:                 "Obat mendekati ED",
+		ResolutionType:         ReturnResolutionCreditNote,
+		VendorCreditNoteNumber: &cnNo,
+		TaxReturnNoteNumber:    &nrNo,
+		Items: []ReturnItemRequest{
+			{GRNItemID: &grnItemID, ItemID: "obat-1", ReturnQty: decimal.NewFromInt(1), TaxPercent: decimal.NewFromInt(11), BatchNumber: "BR1", ExpiredDate: "2028-12-31"},
+		},
+	}, "gudang")
+	if err != nil {
+		t.Fatalf("CreateReturnDraft CREDIT_NOTE post-invoice failed: %v", err)
+	}
+	if retCN.CreditCOACode != "2118" {
+		t.Fatalf("expected default COA 2118, got %s", retCN.CreditCOACode)
+	}
+	postedCN, err := svc.PostReturn(ctx, retCN.ID, "ret-cn-1", "gudang")
+	if err != nil {
+		t.Fatalf("PostReturn CREDIT_NOTE failed: %v", err)
+	}
+	// 1 box = 10 base unit * 1000.00 = 10000.00 + PPN 11% (1100.00) = 11100.00
+	if !postedCN.Subtotal.Equal(decimal.RequireFromString("10000.00")) ||
+		!postedCN.TaxAmount.Equal(decimal.RequireFromString("1100.00")) ||
+		!postedCN.TotalAmount.Equal(decimal.RequireFromString("11100.00")) ||
+		postedCN.SettlementStatus != ReturnSettlementStatusOpen {
+		t.Fatalf("unexpected CREDIT_NOTE posted values: %+v", postedCN)
+	}
+
+	// Update CN meta
+	cnNo2 := "CN-PBF-001-REV"
+	metaUpdated, err := svc.UpdateReturnCreditNoteMeta(ctx, postedCN.ID, UpdateReturnCreditNoteRequest{VendorCreditNoteNumber: &cnNo2}, "gudang")
+	if err != nil || metaUpdated.VendorCreditNoteNumber == nil || *metaUpdated.VendorCreditNoteNumber != cnNo2 {
+		t.Fatalf("UpdateReturnCreditNoteMeta failed: %+v err=%v", metaUpdated, err)
+	}
+
+	// Consume partial -> PARTIALLY_APPLIED, consume rest -> APPLIED, release -> OPEN
+	if _, err := svc.ConsumeReturnCreditNotes(ctx, []ReturnCreditAllocation{{PurchaseReturnID: postedCN.ID, Amount: decimal.NewFromInt(5000)}}, "finance"); err != nil {
+		t.Fatalf("ConsumeReturnCreditNotes partial failed: %v", err)
+	}
+	sumPart, _ := svc.GetReturnCreditForInvoice(ctx, postedCN.ID)
+	if sumPart.SettlementStatus != ReturnSettlementStatusPartiallyApplied || !sumPart.RemainingCreditAmount.Equal(decimal.NewFromInt(6100)) {
+		t.Fatalf("unexpected partial credit state: %+v", sumPart)
+	}
+	if _, err := svc.ConsumeReturnCreditNotes(ctx, []ReturnCreditAllocation{{PurchaseReturnID: postedCN.ID, Amount: decimal.NewFromInt(7000)}}, "finance"); !errors.Is(err, ErrCreditNoteBalanceExceeded) {
+		t.Fatalf("expected ErrCreditNoteBalanceExceeded, got %v", err)
+	}
+	if _, err := svc.ConsumeReturnCreditNotes(ctx, []ReturnCreditAllocation{{PurchaseReturnID: postedCN.ID, Amount: decimal.NewFromInt(6100)}}, "finance"); err != nil {
+		t.Fatalf("ConsumeReturnCreditNotes rest failed: %v", err)
+	}
+	sumFull, _ := svc.GetReturnCreditForInvoice(ctx, postedCN.ID)
+	if sumFull.SettlementStatus != ReturnSettlementStatusApplied || !sumFull.RemainingCreditAmount.IsZero() {
+		t.Fatalf("expected APPLIED & 0 remaining, got %+v", sumFull)
+	}
+	if err := svc.ReleaseReturnCreditNotes(ctx, []ReturnCreditAllocation{{PurchaseReturnID: postedCN.ID, Amount: decimal.NewFromInt(11100)}}, "finance"); err != nil {
+		t.Fatalf("ReleaseReturnCreditNotes failed: %v", err)
+	}
+	sumRel, _ := svc.GetReturnCreditForInvoice(ctx, postedCN.ID)
+	if sumRel.SettlementStatus != ReturnSettlementStatusOpen {
+		t.Fatalf("expected OPEN after release, got %+v", sumRel)
+	}
+
+	// 3. REPLACEMENT return -> 1139 debit -> AWAITING_REPLACEMENT -> Receive RETURN_REPLACEMENT -> REPLACED
+	retRep, err := svc.CreateReturnDraft(ctx, CreateReturnRequest{
+		SupplierID:     "sup-1",
+		GoodsReceiptID: &postedGRN.ID,
+		StorageID:      "gudang-1",
+		ReturnDate:     "2026-12-21",
+		Reason:         "Tukar guling batch baru",
+		ResolutionType: ReturnResolutionReplacement,
+		Items: []ReturnItemRequest{
+			{GRNItemID: &grnItemID, ItemID: "obat-1", ReturnQty: decimal.NewFromInt(1), BatchNumber: "BR1", ExpiredDate: "2028-12-31"},
+		},
+	}, "gudang")
+	if err != nil || retRep.CreditCOACode != "1139" {
+		t.Fatalf("CreateReturnDraft REPLACEMENT failed: res=%+v err=%v", retRep, err)
+	}
+	postedRep, err := svc.PostReturn(ctx, retRep.ID, "ret-rep-1", "gudang")
+	if err != nil || postedRep.SettlementStatus != ReturnSettlementStatusAwaitingReplacement {
+		t.Fatalf("PostReturn REPLACEMENT failed: res=%+v err=%v", postedRep, err)
+	}
+	// Excess replacement draft rejected
+	if _, err := svc.CreateReplacementGRNDraft(ctx, CreateReplacementGRNRequest{
+		PurchaseReturnID:   postedRep.ID,
+		StorageID:          "gudang-1",
+		DeliveryNoteNumber: "SJ-REP-TOO-BIG",
+		ReceivedDate:       "2026-12-22",
+		Items: []DirectReceiptItemRequest{
+			{ItemID: "obat-1", ReceivedQty: decimal.NewFromInt(2), UnitPrice: decimal.NewFromInt(10000), BatchNumber: strPtr("BNEW"), ExpiredDate: strPtr("2029-12-31")},
+		},
+	}, "gudang"); !errors.Is(err, ErrReplacementAmountExceeded) {
+		t.Fatalf("expected ErrReplacementAmountExceeded, got %v", err)
+	}
+	repGRN, err := svc.CreateReplacementGRNDraft(ctx, CreateReplacementGRNRequest{
+		PurchaseReturnID:   postedRep.ID,
+		StorageID:          "gudang-1",
+		DeliveryNoteNumber: "SJ-REP-01",
+		ReceivedDate:       "2026-12-22",
+		Items: []DirectReceiptItemRequest{
+			{ItemID: "obat-1", ReceivedQty: decimal.NewFromInt(1), UnitPrice: decimal.NewFromInt(10000), BatchNumber: strPtr("BNEW"), ExpiredDate: strPtr("2029-12-31")},
+		},
+	}, "gudang")
+	if err != nil || repGRN.ReceiptType != ReceiptTypeReturnReplacement {
+		t.Fatalf("CreateReplacementGRNDraft failed: res=%+v err=%v", repGRN, err)
+	}
+	if _, err := svc.PostGRN(ctx, repGRN.ID, "grn-rep-post-1", "gudang"); err != nil {
+		t.Fatalf("PostGRN replacement failed: %v", err)
+	}
+	afterRep, _ := svc.GetReturnByID(ctx, postedRep.ID)
+	if afterRep.SettlementStatus != ReturnSettlementStatusReplaced || !afterRep.ReplacedAmount.Equal(decimal.NewFromInt(10000)) {
+		t.Fatalf("expected REPLACED with ReplacedAmount=10000, got %+v", afterRep)
+	}
+
+	// 4. CASH_REFUND return -> 1129 debit -> AWAITING_REFUND
+	retRef, err := svc.CreateReturnDraft(ctx, CreateReturnRequest{
+		SupplierID:     "sup-1",
+		StorageID:      "gudang-1",
+		ReturnDate:     "2026-12-22",
+		Reason:         "Refund tunai",
+		ResolutionType: ReturnResolutionCashRefund,
+		Items: []ReturnItemRequest{
+			{ItemID: "obat-1", ReturnQty: decimal.NewFromInt(1), BatchNumber: "BR1", ExpiredDate: "2028-12-31"},
+		},
+	}, "gudang")
+	if err != nil || retRef.CreditCOACode != "1129" {
+		t.Fatalf("CreateReturnDraft CASH_REFUND failed: res=%+v err=%v", retRef, err)
+	}
+	postedRef, err := svc.PostReturn(ctx, retRef.ID, "ret-ref-1", "gudang")
+	if err != nil || postedRef.SettlementStatus != ReturnSettlementStatusAwaitingRefund {
+		t.Fatalf("PostReturn CASH_REFUND failed: res=%+v err=%v", postedRef, err)
+	}
+}
+
+func TestPurchaseReturn_UpdateDraftAndRejectNonDraft(t *testing.T) {
+	repo := newFakeReceiptRepo()
+	invPort := &fakeInvPort{}
+	journalPort := &fakeJournalPort{}
+	cat := &fakeCatalogReader{
+		items: map[string]*procurement.CatalogItemInfo{
+			"obat-1": {
+				ItemID:   "obat-1",
+				Code:     "OBT01",
+				ItemType: enums.ItemTypeMedication,
+				IsActive: true,
+				Units:    []procurement.CatalogUnitInfo{{UnitID: "u-box", UnitName: "Box", ConversionFactor: decimal.NewFromInt(10), IsPurchaseUnit: true}},
+				ProductLineCOA: &procurement.CatalogProductLineCOA{
+					InventoryCOACode:   strPtr("1131"),
+					PurchaseTaxCOACode: strPtr("1151"),
+				},
+			},
+		},
+	}
+	poPort := &fakePOPort{}
+	svc := NewService(repo, poPort, fakeSupplierReader{}, cat, fakeStorageReader{}, invPort, journalPort, fakeAccountVerifier{})
+	ctx := context.Background()
+
+	draft, err := svc.CreateReturnDraft(ctx, CreateReturnRequest{
+		SupplierID:     "sup-1",
+		StorageID:      "gudang-1",
+		ReturnDate:     "2026-12-20",
+		Reason:         "Alasan awal",
+		ResolutionType: ReturnResolutionCreditNote,
+		Items: []ReturnItemRequest{
+			{ItemID: "obat-1", ReturnQty: decimal.NewFromInt(1), BatchNumber: "B-OLD", ExpiredDate: "2026-12-31"},
+		},
+	}, "gudang")
+	if err != nil {
+		t.Fatalf("CreateReturnDraft failed: %v", err)
+	}
+
+	cnNo := "CN-REV-001"
+	updated, err := svc.UpdateReturnDraft(ctx, draft.ID, UpdateReturnRequest{
+		SupplierID:             "sup-1",
+		StorageID:              "gudang-1",
+		ReturnDate:             "2026-12-22",
+		Reason:                 "Koreksi batch & qty",
+		ResolutionType:         ReturnResolutionCreditNote,
+		VendorCreditNoteNumber: &cnNo,
+		Items: []ReturnItemRequest{
+			{ItemID: "obat-1", ReturnQty: decimal.NewFromInt(2), TaxPercent: decimal.NewFromInt(11), BatchNumber: "B-NEW", ExpiredDate: "2027-06-30"},
+		},
+	}, "gudang")
+	if err != nil {
+		t.Fatalf("UpdateReturnDraft failed: %v", err)
+	}
+	if updated.Reason != "Koreksi batch & qty" || updated.VendorCreditNoteNumber == nil || *updated.VendorCreditNoteNumber != cnNo {
+		t.Fatalf("unexpected updated header: %+v", updated)
+	}
+	if len(updated.Items) != 1 || !updated.Items[0].ReturnQty.Equal(decimal.NewFromInt(2)) || updated.Items[0].BatchNumber != "B-NEW" || !updated.Items[0].TaxPercent.Equal(decimal.NewFromInt(11)) {
+		t.Fatalf("unexpected updated items: %+v", updated.Items)
+	}
+
+	if _, err := svc.PostReturn(ctx, draft.ID, "ret-upd-post-1", "gudang"); err != nil {
+		t.Fatalf("PostReturn failed: %v", err)
+	}
+	if _, err := svc.UpdateReturnDraft(ctx, draft.ID, UpdateReturnRequest{
+		SupplierID:     "sup-1",
+		StorageID:      "gudang-1",
+		ReturnDate:     "2026-12-22",
+		Reason:         "Tidak boleh edit",
+		ResolutionType: ReturnResolutionCreditNote,
+		Items: []ReturnItemRequest{
+			{ItemID: "obat-1", ReturnQty: decimal.NewFromInt(2), BatchNumber: "B-NEW", ExpiredDate: "2027-06-30"},
+		},
+	}, "gudang"); !errors.Is(err, ErrReturnInvalidTransition) {
+		t.Fatalf("expected ErrReturnInvalidTransition after post, got %v", err)
+	}
+}
+
+func TestPurchaseReturn_SecurityAndAccountingGuards(t *testing.T) {
+	repo := newFakeReceiptRepo()
+	invPort := &fakeInvPort{}
+	journalPort := &fakeJournalPort{}
+	cat := &fakeCatalogReader{
+		items: map[string]*procurement.CatalogItemInfo{
+			"obat-1": {
+				ItemID:   "obat-1",
+				Code:     "OBT01",
+				ItemType: enums.ItemTypeMedication,
+				IsActive: true,
+				Units:    []procurement.CatalogUnitInfo{{UnitID: "u-box", UnitName: "Box", ConversionFactor: decimal.NewFromInt(10), IsPurchaseUnit: true}},
+				ProductLineCOA: &procurement.CatalogProductLineCOA{
+					InventoryCOACode:   strPtr("1131"),
+					PurchaseTaxCOACode: strPtr("1151"),
+				},
+			},
+		},
+	}
+	svc := NewService(repo, &fakePOPort{}, fakeSupplierReader{}, cat, fakeStorageReader{}, invPort, journalPort, fakeAccountVerifier{})
+	ctx := context.Background()
+
+	// 1. GRIR_REDUCTION wajib menyertakan GRNItemID agar tidak memotong 2119 tanpa melacak returned_grir_qty
+	if _, err := svc.CreateReturnDraft(ctx, CreateReturnRequest{
+		SupplierID:     "sup-1",
+		StorageID:      "gudang-1",
+		ReturnDate:     "2026-12-22",
+		Reason:         "Retur potong GRIR tanpa referensi item GRN",
+		ResolutionType: ReturnResolutionGRIRReduction,
+		Items: []ReturnItemRequest{
+			{ItemID: "obat-1", ReturnQty: decimal.NewFromInt(1), BatchNumber: "B1", ExpiredDate: "2028-12-31"},
+		},
+	}, "gudang"); !errors.Is(err, ErrReturnGRNInvalid) {
+		t.Fatalf("expected ErrReturnGRNInvalid for GRIR_REDUCTION without grn_item_id, got %v", err)
+	}
+
+	// 2. CREDIT_NOTE dilarang memakai akun kontrol AP (2110) atau GR-IR (2119)
+	for _, forbiddenCOA := range []string{"2110", "2119"} {
+		if _, err := svc.CreateReturnDraft(ctx, CreateReturnRequest{
+			SupplierID:     "sup-1",
+			StorageID:      "gudang-1",
+			ReturnDate:     "2026-12-22",
+			Reason:         "Tes akun terlarang",
+			ResolutionType: ReturnResolutionCreditNote,
+			CreditCOACode:  forbiddenCOA,
+			Items: []ReturnItemRequest{
+				{ItemID: "obat-1", ReturnQty: decimal.NewFromInt(1), BatchNumber: "B1", ExpiredDate: "2028-12-31"},
+			},
+		}, "gudang"); !errors.Is(err, procurement.ErrInvalidAccountType) {
+			t.Fatalf("expected ErrInvalidAccountType for CREDIT_NOTE COA %s, got %v", forbiddenCOA, err)
+		}
+	}
+
+	// 3. Metadata Nota Kredit tidak boleh diubah setelah sebagian/seluruh saldo terpakai
+	cnDraft, err := svc.CreateReturnDraft(ctx, CreateReturnRequest{
+		SupplierID:     "sup-1",
+		StorageID:      "gudang-1",
+		ReturnDate:     "2026-12-22",
+		Reason:         "Retur CN",
+		ResolutionType: ReturnResolutionCreditNote,
+		Items: []ReturnItemRequest{
+			{ItemID: "obat-1", ReturnQty: decimal.NewFromInt(1), BatchNumber: "B-CN", ExpiredDate: "2028-12-31"},
+		},
+	}, "gudang")
+	if err != nil {
+		t.Fatalf("CreateReturnDraft CN failed: %v", err)
+	}
+	postedCN, err := svc.PostReturn(ctx, cnDraft.ID, "sec-cn-post-1", "gudang")
+	if err != nil {
+		t.Fatalf("PostReturn CN failed: %v", err)
+	}
+	// Sebelum dialokasikan, update metadata masih boleh
+	cnInit := "CN-INIT-1"
+	if _, err := svc.UpdateReturnCreditNoteMeta(ctx, postedCN.ID, UpdateReturnCreditNoteRequest{
+		VendorCreditNoteNumber: &cnInit,
+	}, "gudang"); err != nil {
+		t.Fatalf("UpdateReturnCreditNoteMeta before allocation failed: %v", err)
+	}
+	if _, err := svc.ConsumeReturnCreditNotes(ctx, []ReturnCreditAllocation{
+		{PurchaseReturnID: postedCN.ID, Amount: decimal.NewFromInt(5000)},
+	}, "finance"); err != nil {
+		t.Fatalf("ConsumeReturnCreditNotes failed: %v", err)
+	}
+	cnMutated := "CN-MUTATED"
+	if _, err := svc.UpdateReturnCreditNoteMeta(ctx, postedCN.ID, UpdateReturnCreditNoteRequest{
+		VendorCreditNoteNumber: &cnMutated,
+	}, "gudang"); !errors.Is(err, ErrReturnInvalidTransition) {
+		t.Fatalf("expected ErrReturnInvalidTransition after credit note applied, got %v", err)
+	}
+
+	// 4. RETURN_REPLACEMENT menolak item bonus atau total nilai 0
+	repDraft, err := svc.CreateReturnDraft(ctx, CreateReturnRequest{
+		SupplierID:     "sup-1",
+		StorageID:      "gudang-1",
+		ReturnDate:     "2026-12-22",
+		Reason:         "Tukar guling",
+		ResolutionType: ReturnResolutionReplacement,
+		Items: []ReturnItemRequest{
+			{ItemID: "obat-1", ReturnQty: decimal.NewFromInt(1), BatchNumber: "B-REP", ExpiredDate: "2028-12-31"},
+		},
+	}, "gudang")
+	if err != nil {
+		t.Fatalf("CreateReturnDraft replacement failed: %v", err)
+	}
+	postedRep, err := svc.PostReturn(ctx, repDraft.ID, "sec-rep-post-1", "gudang")
+	if err != nil {
+		t.Fatalf("PostReturn replacement failed: %v", err)
+	}
+	batchNo := "B-REP-NEW"
+	expDate := "2029-12-31"
+	if _, err := svc.CreateReplacementGRNDraft(ctx, CreateReplacementGRNRequest{
+		PurchaseReturnID:   postedRep.ID,
+		StorageID:          "gudang-1",
+		DeliveryNoteNumber: "SJ-REP-BONUS",
+		ReceivedDate:       "2026-12-22",
+		Items: []DirectReceiptItemRequest{
+			{ItemID: "obat-1", ReceivedQty: decimal.NewFromInt(1), IsBonus: true, BatchNumber: &batchNo, ExpiredDate: &expDate},
+		},
+	}, "gudang"); !errors.Is(err, ErrInvalidQuantity) {
+		t.Fatalf("expected ErrInvalidQuantity for bonus item in RETURN_REPLACEMENT, got %v", err)
+	}
+	if _, err := svc.CreateReplacementGRNDraft(ctx, CreateReplacementGRNRequest{
+		PurchaseReturnID:   postedRep.ID,
+		StorageID:          "gudang-1",
+		DeliveryNoteNumber: "SJ-REP-ZERO",
+		ReceivedDate:       "2026-12-22",
+		Items: []DirectReceiptItemRequest{
+			{ItemID: "obat-1", ReceivedQty: decimal.NewFromInt(1), UnitPrice: decimal.Zero, BatchNumber: &batchNo, ExpiredDate: &expDate},
+		},
+	}, "gudang"); !errors.Is(err, ErrInvalidQuantity) {
+		t.Fatalf("expected ErrInvalidQuantity for zero-total RETURN_REPLACEMENT, got %v", err)
 	}
 }

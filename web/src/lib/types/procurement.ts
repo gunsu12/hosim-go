@@ -535,7 +535,20 @@ export interface POListParams {
 // 4. GOODS RECEIPT (GRN) & PURCHASE RETURN
 // ==========================================
 export type ReceiptDocStatus = 'DRAFT' | 'POSTED' | 'CANCELLED';
-export type ReceiptType = 'PO_RECEIPT' | 'DIRECT_CASH' | 'DONATION';
+export type ReceiptType = 'PO_RECEIPT' | 'DIRECT_CASH' | 'DONATION' | 'RETURN_REPLACEMENT';
+export type ReturnResolutionType = 'CREDIT_NOTE' | 'REPLACEMENT' | 'GRIR_REDUCTION' | 'CASH_REFUND';
+export type ReturnSettlementStatus =
+  | 'PENDING'
+  | 'OPEN'
+  | 'PARTIALLY_APPLIED'
+  | 'APPLIED'
+  | 'AWAITING_REPLACEMENT'
+  | 'PARTIALLY_REPLACED'
+  | 'REPLACED'
+  | 'AWAITING_REFUND'
+  | 'REFUNDED'
+  | 'SETTLED'
+  | 'CANCELLED';
 
 export interface GRNItemRecord {
   id: string;
@@ -547,6 +560,8 @@ export interface GRNItemRecord {
   conversion_factor: DecimalValue;
   received_qty: DecimalValue;
   invoiced_qty: DecimalValue;
+  returned_qty?: DecimalValue;
+  returned_grir_qty?: DecimalValue;
   base_qty: DecimalValue;
   batch_number?: string;
   expired_date?: string;
@@ -568,6 +583,7 @@ export interface GRNRecord {
   grn_number: string;
   receipt_type: ReceiptType;
   purchase_order_id?: string;
+  purchase_return_id?: string;
   supplier_id?: string;
   donor_name?: string;
   storage_id?: string;
@@ -630,6 +646,15 @@ export interface CreateDonationGRNDTO {
   items: DirectReceiptItemInputDTO[];
 }
 
+export interface CreateReplacementGRNDTO {
+  purchase_return_id: string;
+  storage_id: string;
+  delivery_note_number: string;
+  received_date: string;
+  notes?: string;
+  items: DirectReceiptItemInputDTO[];
+}
+
 export interface GRNItemInputDTO {
   po_item_id: string;
   received_qty: DecimalValue;
@@ -669,6 +694,8 @@ export interface ReturnItemRecord {
   batch_number: string;
   expired_date: string;
   unit_hpp_snapshot: DecimalValue;
+  tax_percent?: DecimalValue;
+  tax_amount?: DecimalValue;
   line_total: DecimalValue;
   stock_batch_id?: string;
   stock_movement_id?: string;
@@ -682,8 +709,18 @@ export interface ReturnRecord {
   storage_id: string;
   return_date: string;
   reason: string;
+  resolution_type: ReturnResolutionType;
+  settlement_status: ReturnSettlementStatus;
+  vendor_credit_note_number?: string;
+  tax_return_note_number?: string;
   credit_coa_code: string;
+  subtotal?: DecimalValue;
+  tax_amount?: DecimalValue;
   total_amount: DecimalValue;
+  applied_credit_amount?: DecimalValue;
+  remaining_credit_amount?: DecimalValue;
+  replaced_amount?: DecimalValue;
+  remaining_replacement_amount?: DecimalValue;
   status: ReceiptDocStatus;
   journal_entry_id?: string;
   posted_at?: string;
@@ -698,6 +735,7 @@ export interface ReturnItemInputDTO {
   item_id: string;
   unit_id?: string;
   return_qty: DecimalValue;
+  tax_percent?: DecimalValue;
   batch_number: string;
   expired_date: string;
 }
@@ -708,16 +746,29 @@ export interface CreateReturnDTO {
   storage_id: string;
   return_date: string;
   reason: string;
+  resolution_type?: ReturnResolutionType;
+  vendor_credit_note_number?: string;
+  tax_return_note_number?: string;
   credit_coa_code?: string;
   items: ReturnItemInputDTO[];
+}
+
+export type UpdateReturnDTO = CreateReturnDTO;
+
+export interface UpdateReturnCreditNoteDTO {
+  vendor_credit_note_number?: string;
+  tax_return_note_number?: string;
 }
 
 export interface ReceiptListParams {
   search?: string;
   supplier_id?: string;
   receipt_type?: ReceiptType;
+  resolution_type?: ReturnResolutionType;
+  settlement_status?: ReturnSettlementStatus;
   status?: ReceiptDocStatus;
   only_uninvoiced?: boolean;
+  only_open_credit_notes?: boolean;
   page?: number;
   limit?: number;
 }
@@ -742,6 +793,20 @@ export interface InvoiceItemRecord {
   variance_amount: DecimalValue;
 }
 
+export interface InvoiceCreditAllocationRecord {
+  id: string;
+  purchase_return_id: string;
+  return_number: string;
+  vendor_credit_note_number?: string;
+  credit_coa_code: string;
+  allocated_amount: DecimalValue;
+}
+
+export interface InvoiceCreditAllocationInputDTO {
+  purchase_return_id: string;
+  allocated_amount: DecimalValue;
+}
+
 export interface InvoiceRecord {
   id: string;
   invoice_number: string;
@@ -757,6 +822,8 @@ export interface InvoiceRecord {
   tax_amount: DecimalValue;
   additional_cost_amount?: DecimalValue;
   total_amount: DecimalValue;
+  credit_note_amount?: DecimalValue;
+  net_payable_amount?: DecimalValue;
   paid_amount: DecimalValue;
   remaining_amount: DecimalValue;
   status: InvoiceStatus;
@@ -771,6 +838,7 @@ export interface InvoiceRecord {
   void_reason?: string;
   notes?: string;
   items?: InvoiceItemRecord[];
+  credit_allocations?: InvoiceCreditAllocationRecord[];
   created_at: string;
   created_by: string;
 }
@@ -793,6 +861,7 @@ export interface CreateInvoiceDTO {
   additional_cost_amount?: DecimalValue;
   notes?: string;
   items: InvoiceItemInputDTO[];
+  credit_allocations?: InvoiceCreditAllocationInputDTO[];
 }
 
 export interface InvoiceListParams {

@@ -147,6 +147,7 @@ type OpenPayableResponseDTO struct {
 	InvoiceDate            string          `json:"invoice_date"`
 	DueDate                string          `json:"due_date"`
 	TotalAmount            decimal.Decimal `json:"total_amount"`
+	CreditNoteAmount       decimal.Decimal `json:"credit_note_amount"`
 	PaidAmount             decimal.Decimal `json:"paid_amount"`
 	RemainingAmount        decimal.Decimal `json:"remaining_amount"`
 	PendingAllocatedAmount decimal.Decimal `json:"pending_allocated_amount"`

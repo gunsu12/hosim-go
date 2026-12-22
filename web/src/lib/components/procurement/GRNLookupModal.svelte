@@ -20,6 +20,7 @@
     selectedId?: string;
     supplierId?: string;
     suppliers?: SupplierRecord[];
+    onlyUninvoiced?: boolean;
     onSelect: (grn: GRNRecord) => void;
     onClose: () => void;
   }
@@ -29,6 +30,7 @@
     selectedId = '',
     supplierId = '',
     suppliers = [],
+    onlyUninvoiced = true,
     onSelect,
     onClose,
   }: Props = $props();
@@ -84,7 +86,7 @@
       const res = await listGoodsReceipts({
         status: 'POSTED',
         receipt_type: 'PO_RECEIPT',
-        only_uninvoiced: true,
+        only_uninvoiced: onlyUninvoiced,
         supplier_id: supplierId || undefined,
         search: q.trim() || undefined,
         page: targetPage,

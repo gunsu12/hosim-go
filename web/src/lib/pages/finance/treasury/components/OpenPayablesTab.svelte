@@ -176,7 +176,14 @@
                   {formatDate(rec.due_date)}
                   {#if isOverdue}<span class="ml-1 text-[10px] px-1.5 py-0.2 rounded bg-rose-100 dark:bg-rose-950/60">Overdue</span>{/if}
                 </td>
-                <td class="px-3 py-2.5 text-right font-mono text-[#444746] dark:text-[#c4c7c5] whitespace-nowrap">{formatCurrency(rec.total_amount)}</td>
+                <td class="px-3 py-2.5 text-right font-mono text-[#444746] dark:text-[#c4c7c5] whitespace-nowrap">
+                  <div>{formatCurrency(rec.total_amount)}</div>
+                  {#if toNum(rec.credit_note_amount) > 0}
+                    <div class="text-[10px] text-emerald-700 dark:text-emerald-400 font-semibold">
+                      CN: -{formatCurrency(rec.credit_note_amount)}
+                    </div>
+                  {/if}
+                </td>
                 <td class="px-3 py-2.5 text-right font-mono font-semibold text-[#1f1f1f] dark:text-[#e3e3e3] whitespace-nowrap">{formatCurrency(rec.remaining_amount)}</td>
                 <td class="px-3 py-2.5 text-right font-mono whitespace-nowrap {hasPending ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-[#747775] dark:text-[#9aa0a6]'}">
                   {formatCurrency(rec.pending_allocated_amount)}

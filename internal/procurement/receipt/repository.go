@@ -27,6 +27,7 @@ type Repository interface {
 	FindGRNItemByID(ctx context.Context, id string) (*GoodsReceiptItem, error)
 	FindGRNItemByIDForUpdate(ctx context.Context, id string) (*GoodsReceiptItem, error)
 	UpdateGRNItemInvoicedQty(ctx context.Context, item *GoodsReceiptItem) error
+	UpdateGRNItemReturnedQty(ctx context.Context, item *GoodsReceiptItem) error
 
 	NextReturnNumber(ctx context.Context, date time.Time) (string, error)
 	CreateReturn(ctx context.Context, ret *PurchaseReturn) error
@@ -34,8 +35,12 @@ type Repository interface {
 	FindReturnByIDForUpdate(ctx context.Context, id string) (*PurchaseReturn, error)
 	FindReturnByIdempotencyKey(ctx context.Context, key string) (*PurchaseReturn, error)
 	ListReturns(ctx context.Context, params ListParams) ([]PurchaseReturn, int64, error)
+	UpdateReturnDraft(ctx context.Context, ret *PurchaseReturn) error
 	UpdateReturnPosted(ctx context.Context, ret *PurchaseReturn) error
 	UpdateReturnStatus(ctx context.Context, ret *PurchaseReturn) error
+	UpdateReturnCreditApplication(ctx context.Context, ret *PurchaseReturn) error
+	UpdateReturnReplacementProgress(ctx context.Context, ret *PurchaseReturn) error
+	UpdateReturnCreditNoteMeta(ctx context.Context, ret *PurchaseReturn) error
 }
 
 type gormRepository struct {
@@ -117,7 +122,7 @@ func (r *gormRepository) ListGRNs(ctx context.Context, params ListParams) ([]Goo
 		q = q.Where("status = ?", *params.Status)
 	}
 	if params.OnlyUninvoiced {
-		q = q.Where("EXISTS (SELECT 1 FROM goods_receipt_items gri WHERE gri.goods_receipt_id = goods_receipts.id AND gri.received_qty > gri.invoiced_qty)")
+		q = q.Where("EXISTS (SELECT 1 FROM goods_receipt_items gri WHERE gri.goods_receipt_id = goods_receipts.id AND gri.received_qty > (gri.invoiced_qty + gri.returned_grir_qty))")
 	}
 
 	var total int64
@@ -224,6 +229,14 @@ func (r *gormRepository) UpdateGRNItemInvoicedQty(ctx context.Context, item *Goo
 		Update("invoiced_qty", item.InvoicedQty).Error
 }
 
+func (r *gormRepository) UpdateGRNItemReturnedQty(ctx context.Context, item *GoodsReceiptItem) error {
+	return r.conn(ctx).
+		Model(&GoodsReceiptItem{}).
+		Where("id = ?", item.ID).
+		Select("returned_qty", "returned_grir_qty").
+		Updates(item).Error
+}
+
 func (r *gormRepository) NextReturnNumber(ctx context.Context, date time.Time) (string, error) {
 	return procurement.NextDocumentNumber(ctx, r.db, "RET", date)
 }
@@ -277,16 +290,23 @@ func (r *gormRepository) ListReturns(ctx context.Context, params ListParams) ([]
 	page, limit := normPage(params.Page, params.Limit)
 	q := r.conn(ctx).Model(&PurchaseReturn{})
 	if s := strings.TrimSpace(params.Search); s != "" {
-		q = q.Where("return_number ILIKE ?", "%"+s+"%")
+		like := "%" + s + "%"
+		q = q.Where("return_number ILIKE ? OR vendor_credit_note_number ILIKE ?", like, like)
 	}
 	if params.SupplierID != "" {
 		q = q.Where("supplier_id = ?", params.SupplierID)
 	}
-	if params.ReceiptType != nil && params.ReceiptType.IsValid() {
-		q = q.Where("receipt_type = ?", *params.ReceiptType)
+	if params.ResolutionType != nil && params.ResolutionType.IsValid() {
+		q = q.Where("resolution_type = ?", *params.ResolutionType)
+	}
+	if params.SettlementStatus != nil && params.SettlementStatus.IsValid() {
+		q = q.Where("settlement_status = ?", *params.SettlementStatus)
 	}
 	if params.Status != nil && params.Status.IsValid() {
 		q = q.Where("status = ?", *params.Status)
+	}
+	if params.OnlyOpenCreditNotes {
+		q = q.Where("status = ? AND resolution_type = ? AND total_amount > applied_credit_amount", DocStatusPosted, ReturnResolutionCreditNote)
 	}
 
 	var total int64
@@ -300,20 +320,60 @@ func (r *gormRepository) ListReturns(ctx context.Context, params ListParams) ([]
 	return rows, total, nil
 }
 
+func (r *gormRepository) UpdateReturnDraft(ctx context.Context, ret *PurchaseReturn) error {
+	tx := r.conn(ctx)
+	res := tx.Model(&PurchaseReturn{}).
+		Where("id = ? AND status = ?", ret.ID, DocStatusDraft).
+		Updates(map[string]any{
+			"supplier_id":               ret.SupplierID,
+			"goods_receipt_id":          ret.GoodsReceiptID,
+			"storage_id":                ret.StorageID,
+			"return_date":               ret.ReturnDate,
+			"reason":                    ret.Reason,
+			"resolution_type":           ret.ResolutionType,
+			"vendor_credit_note_number": ret.VendorCreditNoteNumber,
+			"tax_return_note_number":    ret.TaxReturnNoteNumber,
+			"credit_coa_code":           ret.CreditCOACode,
+			"subtotal":                  ret.Subtotal,
+			"tax_amount":                ret.TaxAmount,
+			"total_amount":              ret.TotalAmount,
+			"updated_at":                ret.UpdatedAt,
+			"updated_by":                ret.UpdatedBy,
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrReturnInvalidTransition
+	}
+	if err := tx.Where("purchase_return_id = ?", ret.ID).Delete(&PurchaseReturnItem{}).Error; err != nil {
+		return err
+	}
+	if len(ret.Items) > 0 {
+		for i := range ret.Items {
+			ret.Items[i].PurchaseReturnID = ret.ID
+		}
+		if err := tx.Create(&ret.Items).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *gormRepository) UpdateReturnPosted(ctx context.Context, ret *PurchaseReturn) error {
 	tx := r.conn(ctx)
 	for i := range ret.Items {
 		it := &ret.Items[i]
 		if err := tx.Model(&PurchaseReturnItem{}).
 			Where("id = ?", it.ID).
-			Select("unit_hpp_snapshot", "line_total", "stock_batch_id", "stock_movement_id").
+			Select("unit_hpp_snapshot", "tax_amount", "line_total", "stock_batch_id", "stock_movement_id").
 			Updates(it).Error; err != nil {
 			return err
 		}
 	}
 	return tx.Model(&PurchaseReturn{}).
 		Where("id = ?", ret.ID).
-		Select("status", "total_amount", "idempotency_key", "journal_entry_id", "posted_at", "posted_by", "updated_at", "updated_by").
+		Select("status", "settlement_status", "subtotal", "tax_amount", "total_amount", "idempotency_key", "journal_entry_id", "posted_at", "posted_by", "updated_at", "updated_by").
 		Updates(ret).Error
 }
 
@@ -321,7 +381,31 @@ func (r *gormRepository) UpdateReturnStatus(ctx context.Context, ret *PurchaseRe
 	return r.conn(ctx).
 		Model(&PurchaseReturn{}).
 		Where("id = ?", ret.ID).
-		Select("status", "cancelled_at", "cancelled_by", "cancel_reason", "updated_at", "updated_by").
+		Select("status", "settlement_status", "cancelled_at", "cancelled_by", "cancel_reason", "updated_at", "updated_by").
+		Updates(ret).Error
+}
+
+func (r *gormRepository) UpdateReturnCreditApplication(ctx context.Context, ret *PurchaseReturn) error {
+	return r.conn(ctx).
+		Model(&PurchaseReturn{}).
+		Where("id = ?", ret.ID).
+		Select("applied_credit_amount", "settlement_status", "updated_at", "updated_by").
+		Updates(ret).Error
+}
+
+func (r *gormRepository) UpdateReturnReplacementProgress(ctx context.Context, ret *PurchaseReturn) error {
+	return r.conn(ctx).
+		Model(&PurchaseReturn{}).
+		Where("id = ?", ret.ID).
+		Select("replaced_amount", "settlement_status", "updated_at", "updated_by").
+		Updates(ret).Error
+}
+
+func (r *gormRepository) UpdateReturnCreditNoteMeta(ctx context.Context, ret *PurchaseReturn) error {
+	return r.conn(ctx).
+		Model(&PurchaseReturn{}).
+		Where("id = ?", ret.ID).
+		Select("vendor_credit_note_number", "tax_return_note_number", "updated_at", "updated_by").
 		Updates(ret).Error
 }
 

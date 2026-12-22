@@ -58,6 +58,7 @@ func (h *Handler) RegisterRoutes(router *gin.RouterGroup) {
 		grns.PUT("/:id", middleware.RequireAnyPermission("procurement:receipt:update", "procurement:receipt:create"), h.UpdateGRNDraft)
 		grns.POST("/direct-cash", middleware.RequirePermission("procurement:receipt:create"), h.CreateDirectCashGRNDraft)
 		grns.POST("/donation", middleware.RequirePermission("procurement:receipt:create"), h.CreateDonationGRNDraft)
+		grns.POST("/return-replacement", middleware.RequirePermission("procurement:receipt:create"), h.CreateReplacementGRNDraft)
 		grns.GET("/:id", middleware.RequirePermission("procurement:receipt:read"), h.GetGRNByID)
 		grns.POST("/:id/post", middleware.RequirePermission("procurement:receipt:post"), h.PostGRN)
 		grns.POST("/:id/cancel", middleware.RequirePermission("procurement:receipt:cancel"), h.CancelGRN)
@@ -67,7 +68,9 @@ func (h *Handler) RegisterRoutes(router *gin.RouterGroup) {
 	{
 		rets.GET("", middleware.RequirePermission("procurement:return:read"), h.ListReturns)
 		rets.POST("", middleware.RequirePermission("procurement:return:create"), h.CreateReturnDraft)
+		rets.PUT("/:id", middleware.RequireAnyPermission("procurement:return:update", "procurement:return:create"), h.UpdateReturnDraft)
 		rets.GET("/:id", middleware.RequirePermission("procurement:return:read"), h.GetReturnByID)
+		rets.PATCH("/:id/credit-note", middleware.RequireAnyPermission("procurement:return:update", "procurement:return:create", "procurement:return:post"), h.UpdateReturnCreditNoteMeta)
 		rets.POST("/:id/post", middleware.RequirePermission("procurement:return:post"), h.PostReturn)
 		rets.POST("/:id/cancel", middleware.RequirePermission("procurement:return:cancel"), h.CancelReturn)
 	}
@@ -141,6 +144,36 @@ func (h *Handler) CreateDonationGRNDraft(c *gin.Context) {
 	response.Success(c, http.StatusCreated, "Draf penerimaan donasi berhasil dibuat", res)
 }
 
+// CreateReplacementGRNDraft membuat draf penerimaan barang pengganti (tukar guling) atas Purchase Return.
+func (h *Handler) CreateReplacementGRNDraft(c *gin.Context) {
+	var req CreateReplacementGRNRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Format request penerimaan barang pengganti tidak valid", nil)
+		return
+	}
+	res, err := h.service.CreateReplacementGRNDraft(enrichAuditContext(c), req, getOperator(c))
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	response.Success(c, http.StatusCreated, "Draf penerimaan barang pengganti berhasil dibuat", res)
+}
+
+// UpdateReturnCreditNoteMeta memperbarui nomor Nota Kredit PBF / Nota Retur Pajak pada retur bertipe CREDIT_NOTE.
+func (h *Handler) UpdateReturnCreditNoteMeta(c *gin.Context) {
+	var req UpdateReturnCreditNoteRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Format request pembaruan nota kredit tidak valid", nil)
+		return
+	}
+	res, err := h.service.UpdateReturnCreditNoteMeta(enrichAuditContext(c), c.Param("id"), req, getOperator(c))
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, "Informasi nota kredit retur berhasil diperbarui", res)
+}
+
 func (h *Handler) GetGRNByID(c *gin.Context) {
 	res, err := h.service.GetGRNByID(c.Request.Context(), c.Param("id"))
 	if err != nil {
@@ -199,6 +232,20 @@ func (h *Handler) CreateReturnDraft(c *gin.Context) {
 	response.Success(c, http.StatusCreated, "Draf retur pembelian berhasil dibuat", res)
 }
 
+func (h *Handler) UpdateReturnDraft(c *gin.Context) {
+	var req UpdateReturnRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Format request pembaruan draf retur tidak valid", nil)
+		return
+	}
+	res, err := h.service.UpdateReturnDraft(enrichAuditContext(c), c.Param("id"), req, getOperator(c))
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, "Draf retur pembelian berhasil diperbarui", res)
+}
+
 func (h *Handler) GetReturnByID(c *gin.Context) {
 	res, err := h.service.GetReturnByID(c.Request.Context(), c.Param("id"))
 	if err != nil {
@@ -251,6 +298,12 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		errors.Is(err, ErrGRNNotPostedForInvoice),
 		errors.Is(err, ErrReturnGRNInvalid),
 		errors.Is(err, ErrGRNNotMatchableForInvoice),
+		errors.Is(err, ErrReturnNotCreditNote),
+		errors.Is(err, ErrReturnNotPosted),
+		errors.Is(err, ErrReturnSupplierMismatch),
+		errors.Is(err, ErrCreditNoteBalanceExceeded),
+		errors.Is(err, ErrReturnNotReplacement),
+		errors.Is(err, ErrReplacementAmountExceeded),
 		errors.Is(err, purchaseorder.ErrPOOverReceive),
 		errors.Is(err, purchaseorder.ErrPOOverReturn),
 		errors.Is(err, purchaseorder.ErrPONotReceivable),
@@ -267,6 +320,8 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		errors.Is(err, ErrReturnReasonRequired),
 		errors.Is(err, ErrDonorNameRequired),
 		errors.Is(err, ErrInvalidReceiptType),
+		errors.Is(err, ErrInvalidReturnResolution),
+		errors.Is(err, ErrInvalidReturnTax),
 		errors.Is(err, ErrInvalidAdditionalCost),
 		errors.Is(err, ErrIdempotencyRequired),
 		errors.Is(err, ErrInvalidQuantity),
@@ -284,16 +339,29 @@ func parseListParams(c *gin.Context) (ListParams, int, int) {
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
 	page, limit = normPage(page, limit)
 	params := ListParams{
-		Search:         strings.TrimSpace(c.Query("search")),
-		SupplierID:     strings.TrimSpace(c.Query("supplier_id")),
-		OnlyUninvoiced: c.Query("only_uninvoiced") == "true" || c.Query("only_uninvoiced") == "1",
-		Page:           page,
-		Limit:          limit,
+		Search:              strings.TrimSpace(c.Query("search")),
+		SupplierID:          strings.TrimSpace(c.Query("supplier_id")),
+		OnlyUninvoiced:      c.Query("only_uninvoiced") == "true" || c.Query("only_uninvoiced") == "1",
+		OnlyOpenCreditNotes: c.Query("only_open_credit_notes") == "true" || c.Query("only_open_credit_notes") == "1",
+		Page:                page,
+		Limit:               limit,
 	}
 	if rt := strings.TrimSpace(c.Query("receipt_type")); rt != "" {
 		r := ReceiptType(strings.ToUpper(rt))
 		if r.IsValid() {
 			params.ReceiptType = &r
+		}
+	}
+	if resType := strings.TrimSpace(c.Query("resolution_type")); resType != "" {
+		r := ReturnResolutionType(strings.ToUpper(resType))
+		if r.IsValid() {
+			params.ResolutionType = &r
+		}
+	}
+	if ss := strings.TrimSpace(c.Query("settlement_status")); ss != "" {
+		s := ReturnSettlementStatus(strings.ToUpper(ss))
+		if s.IsValid() {
+			params.SettlementStatus = &s
 		}
 	}
 	if st := strings.TrimSpace(c.Query("status")); st != "" {

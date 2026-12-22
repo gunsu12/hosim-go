@@ -21,6 +21,7 @@ type OpenPayableItem struct {
 	InvoiceDate            time.Time
 	DueDate                time.Time
 	TotalAmount            decimal.Decimal
+	CreditNoteAmount       decimal.Decimal
 	PaidAmount             decimal.Decimal
 	RemainingAmount        decimal.Decimal
 	PendingAllocatedAmount decimal.Decimal
@@ -114,6 +115,7 @@ func (q *QueryService) ListOpenPayables(ctx context.Context, filter PayableListF
 			InvoiceDate:            r.InvoiceDate,
 			DueDate:                r.DueDate,
 			TotalAmount:            r.TotalAmount,
+			CreditNoteAmount:       r.CreditNoteAmount,
 			PaidAmount:             r.PaidAmount,
 			RemainingAmount:        r.RemainingAmount,
 			PendingAllocatedAmount: pending,

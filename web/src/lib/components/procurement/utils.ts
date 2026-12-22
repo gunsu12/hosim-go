@@ -1,5 +1,8 @@
 export const DEFAULT_GRIR_COA = '2119';
 export const DEFAULT_PAYABLE_COA = '2110';
+export const DEFAULT_RETURN_CREDIT_COA = '2118';
+export const DEFAULT_RETURN_REPLACEMENT_COA = '1139';
+export const DEFAULT_RETURN_REFUND_COA = '1129';
 
 export function localTodayISO(date: Date = new Date()): string {
   const y = date.getFullYear();

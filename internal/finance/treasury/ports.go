@@ -77,19 +77,20 @@ type SupplierReader interface {
 
 // PayableInvoiceInfo membawa read model faktur hutang pembelian dari modul procurement.
 type PayableInvoiceInfo struct {
-	InvoiceID       string
-	InvoiceNumber   string
-	SupplierID      string
-	SupplierCode    string
-	SupplierName    string
-	PayableCOACode  string
-	InvoiceDate     time.Time
-	DueDate         time.Time
-	TotalAmount     decimal.Decimal
-	PaidAmount      decimal.Decimal
-	RemainingAmount decimal.Decimal
-	InvoiceStatus   string
-	PaymentStatus   string
+	InvoiceID        string
+	InvoiceNumber    string
+	SupplierID       string
+	SupplierCode     string
+	SupplierName     string
+	PayableCOACode   string
+	InvoiceDate      time.Time
+	DueDate          time.Time
+	TotalAmount      decimal.Decimal
+	CreditNoteAmount decimal.Decimal
+	PaidAmount       decimal.Decimal
+	RemainingAmount  decimal.Decimal
+	InvoiceStatus    string
+	PaymentStatus    string
 }
 
 // PayableListFilter memuat kriteria filter daftar hutang terbuka.

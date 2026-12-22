@@ -229,6 +229,7 @@ func (h *Handler) ListOpenPayables(c *gin.Context) {
 			InvoiceDate:            r.InvoiceDate.Format("2006-01-02"),
 			DueDate:                r.DueDate.Format("2006-01-02"),
 			TotalAmount:            r.TotalAmount,
+			CreditNoteAmount:       r.CreditNoteAmount,
 			PaidAmount:             r.PaidAmount,
 			RemainingAmount:        r.RemainingAmount,
 			PendingAllocatedAmount: r.PendingAllocatedAmount,

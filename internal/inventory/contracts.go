@@ -12,14 +12,15 @@ import (
 type MovementType string
 
 const (
-	MovementTypeDispense         MovementType = "DISPENSE"
-	MovementTypePurchaseReceipt  MovementType = "PURCHASE_RECEIPT"
-	MovementTypeDirectPurchase   MovementType = "DIRECT_PURCHASE"
-	MovementTypeDonationReceipt  MovementType = "DONATION_RECEIPT"
-	MovementTypePurchaseReturn   MovementType = "PURCHASE_RETURN"
-	MovementTypeTransferIn       MovementType = "TRANSFER_IN"
-	MovementTypeTransferOut      MovementType = "TRANSFER_OUT"
-	MovementTypeOpnameAdjustment MovementType = "OPNAME_ADJUSTMENT"
+	MovementTypeDispense          MovementType = "DISPENSE"
+	MovementTypePurchaseReceipt   MovementType = "PURCHASE_RECEIPT"
+	MovementTypeDirectPurchase    MovementType = "DIRECT_PURCHASE"
+	MovementTypeDonationReceipt   MovementType = "DONATION_RECEIPT"
+	MovementTypeReturnReplacement MovementType = "RETURN_REPLACEMENT"
+	MovementTypePurchaseReturn    MovementType = "PURCHASE_RETURN"
+	MovementTypeTransferIn        MovementType = "TRANSFER_IN"
+	MovementTypeTransferOut       MovementType = "TRANSFER_OUT"
+	MovementTypeOpnameAdjustment  MovementType = "OPNAME_ADJUSTMENT"
 )
 
 // IsValid memeriksa apakah nilai MovementType valid.
@@ -29,6 +30,7 @@ func (m MovementType) IsValid() bool {
 		MovementTypePurchaseReceipt,
 		MovementTypeDirectPurchase,
 		MovementTypeDonationReceipt,
+		MovementTypeReturnReplacement,
 		MovementTypePurchaseReturn,
 		MovementTypeTransferIn,
 		MovementTypeTransferOut,
@@ -43,13 +45,14 @@ func (m MovementType) IsValid() bool {
 type ReferenceType string
 
 const (
-	ReferenceTypeDispensing      ReferenceType = "DISPENSING"
-	ReferenceTypePOReceipt       ReferenceType = "PO_RECEIPT"
-	ReferenceTypeDirectPurchase  ReferenceType = "DIRECT_PURCHASE"
-	ReferenceTypeDonationReceipt ReferenceType = "DONATION_RECEIPT"
-	ReferenceTypePOReturn        ReferenceType = "PO_RETURN"
-	ReferenceTypeTransfer        ReferenceType = "TRANSFER"
-	ReferenceTypeOpname          ReferenceType = "OPNAME"
+	ReferenceTypeDispensing        ReferenceType = "DISPENSING"
+	ReferenceTypePOReceipt         ReferenceType = "PO_RECEIPT"
+	ReferenceTypeDirectPurchase    ReferenceType = "DIRECT_PURCHASE"
+	ReferenceTypeDonationReceipt   ReferenceType = "DONATION_RECEIPT"
+	ReferenceTypeReturnReplacement ReferenceType = "RETURN_REPLACEMENT"
+	ReferenceTypePOReturn          ReferenceType = "PO_RETURN"
+	ReferenceTypeTransfer          ReferenceType = "TRANSFER"
+	ReferenceTypeOpname            ReferenceType = "OPNAME"
 )
 
 // IsValid memeriksa apakah nilai ReferenceType valid.
@@ -59,6 +62,7 @@ func (r ReferenceType) IsValid() bool {
 		ReferenceTypePOReceipt,
 		ReferenceTypeDirectPurchase,
 		ReferenceTypeDonationReceipt,
+		ReferenceTypeReturnReplacement,
 		ReferenceTypePOReturn,
 		ReferenceTypeTransfer,
 		ReferenceTypeOpname:

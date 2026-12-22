@@ -47,10 +47,16 @@ func WithAuditWriter(aw audit.AuditWriter) ServiceOption {
 	return func(s *service) { s.auditWriter = aw }
 }
 
+// WithReturnCreditPort menyuntikkan port pengelola saldo Nota Kredit retur pembelian.
+func WithReturnCreditPort(p receipt.ReturnCreditPort) ServiceOption {
+	return func(s *service) { s.creditPort = p }
+}
+
 type service struct {
 	repo            Repository
 	supplierReader  supplier.Reader
 	receiptMatch    receipt.InvoiceMatchPort
+	creditPort      receipt.ReturnCreditPort
 	catalogReader   procurement.CatalogItemReader
 	journalPort     procurement.AccountingJournalPort
 	accountVerifier procurement.AccountVerifier
@@ -75,6 +81,9 @@ func NewService(
 		catalogReader:   catalogReader,
 		journalPort:     journalPort,
 		accountVerifier: accountVerifier,
+	}
+	if cp, ok := receiptMatch.(receipt.ReturnCreditPort); ok {
+		s.creditPort = cp
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -235,6 +244,61 @@ func (s *service) CreateDraft(ctx context.Context, req CreateInvoiceRequest, act
 		return nil, err
 	}
 
+	invoiceTotal := grandTotal.Add(req.AdditionalCostAmount.Round(2))
+	creditNoteTotal := decimal.Zero
+	creditAllocs := make([]PurchaseInvoiceCreditAllocation, 0, len(req.CreditAllocations))
+	if len(req.CreditAllocations) > 0 {
+		if s.creditPort == nil {
+			return nil, ErrInvoiceCreditNoteInvalid
+		}
+		seenReturns := make(map[string]struct{}, len(req.CreditAllocations))
+		for _, ca := range req.CreditAllocations {
+			retID := strings.TrimSpace(ca.PurchaseReturnID)
+			if retID == "" {
+				return nil, ErrInvoiceCreditNoteInvalid
+			}
+			if _, dup := seenReturns[retID]; dup {
+				return nil, ErrInvoiceDuplicateCreditNote
+			}
+			seenReturns[retID] = struct{}{}
+
+			amt := ca.AllocatedAmount.Round(2)
+			if !ca.AllocatedAmount.IsPositive() || !ca.AllocatedAmount.Equal(amt) {
+				return nil, ErrInvalidInvoiceInput
+			}
+			retSum, err := s.creditPort.GetReturnCreditForInvoice(ctx, retID)
+			if err != nil {
+				return nil, err
+			}
+			if retSum.Status != receipt.DocStatusPosted {
+				return nil, receipt.ErrReturnNotPosted
+			}
+			if retSum.ResolutionType != receipt.ReturnResolutionCreditNote {
+				return nil, receipt.ErrReturnNotCreditNote
+			}
+			if retSum.SupplierID != sup.ID {
+				return nil, receipt.ErrReturnSupplierMismatch
+			}
+			if amt.GreaterThan(retSum.RemainingCreditAmount) {
+				return nil, receipt.ErrCreditNoteBalanceExceeded
+			}
+			if err := s.resolveLiabilityCOA(ctx, retSum.CreditCOACode); err != nil {
+				return nil, err
+			}
+			creditNoteTotal = creditNoteTotal.Add(amt)
+			creditAllocs = append(creditAllocs, PurchaseInvoiceCreditAllocation{
+				PurchaseReturnID:       retSum.ReturnID,
+				ReturnNumber:           retSum.ReturnNumber,
+				VendorCreditNoteNumber: retSum.VendorCreditNoteNumber,
+				CreditCOACode:          retSum.CreditCOACode,
+				AllocatedAmount:        amt,
+			})
+		}
+		if creditNoteTotal.GreaterThan(invoiceTotal) {
+			return nil, ErrInvoiceCreditNoteExceedsTotal
+		}
+	}
+
 	op := normalizeActor(actor)
 	now := time.Now().UTC()
 	var inv *PurchaseInvoice
@@ -265,7 +329,8 @@ func (s *service) CreateDraft(ctx context.Context, req CreateInvoiceRequest, act
 			DiscountAmount:       discTotal,
 			TaxAmount:            taxTotal,
 			AdditionalCostAmount: req.AdditionalCostAmount.Round(2),
-			TotalAmount:          grandTotal.Add(req.AdditionalCostAmount.Round(2)),
+			TotalAmount:          invoiceTotal,
+			CreditNoteAmount:     creditNoteTotal,
 			PaidAmount:           decimal.Zero,
 			Status:               InvoiceStatusDraft,
 			PaymentStatus:        procurement.PayablePaymentStatusUnpaid,
@@ -275,6 +340,7 @@ func (s *service) CreateDraft(ctx context.Context, req CreateInvoiceRequest, act
 			UpdatedAt:            now,
 			UpdatedBy:            op,
 			Items:                items,
+			CreditAllocations:    creditAllocs,
 		}
 		if err := s.repo.Create(txCtx, inv); err != nil {
 			if procurement.IsUniqueViolation(err) {
@@ -340,6 +406,30 @@ func (s *service) Match3Way(ctx context.Context, id string, actor string) (*Invo
 			}
 			it.GRNMatchedAmount = grnMatch.LineTotal.Mul(it.InvoicedQty).Div(grnMatch.ReceivedQty).Round(2)
 			it.VarianceAmount = it.LineTotal.Sub(it.GRNMatchedAmount).Round(2)
+		}
+
+		if len(inv.CreditAllocations) > 0 {
+			if s.creditPort == nil {
+				return ErrInvoiceCreditNoteInvalid
+			}
+			for _, ca := range inv.CreditAllocations {
+				retSum, err := s.creditPort.GetReturnCreditForInvoice(txCtx, ca.PurchaseReturnID)
+				if err != nil {
+					return err
+				}
+				if retSum.Status != receipt.DocStatusPosted {
+					return receipt.ErrReturnNotPosted
+				}
+				if retSum.ResolutionType != receipt.ReturnResolutionCreditNote {
+					return receipt.ErrReturnNotCreditNote
+				}
+				if retSum.SupplierID != inv.SupplierID {
+					return receipt.ErrReturnSupplierMismatch
+				}
+				if ca.AllocatedAmount.GreaterThan(retSum.RemainingCreditAmount) {
+					return receipt.ErrCreditNoteBalanceExceeded
+				}
+			}
 		}
 
 		now := time.Now().UTC()
@@ -413,12 +503,31 @@ func (s *service) PostInvoice(ctx context.Context, id string, idempotencyKey str
 			return err
 		}
 
+		creditByCOA := make(map[string]decimal.Decimal)
+		if len(inv.CreditAllocations) > 0 {
+			if s.creditPort == nil {
+				return ErrInvoiceCreditNoteInvalid
+			}
+			retAllocs := make([]receipt.ReturnCreditAllocation, len(inv.CreditAllocations))
+			for i, ca := range inv.CreditAllocations {
+				retAllocs[i] = receipt.ReturnCreditAllocation{
+					PurchaseReturnID: ca.PurchaseReturnID,
+					Amount:           ca.AllocatedAmount,
+				}
+				creditByCOA[ca.CreditCOACode] = creditByCOA[ca.CreditCOACode].Add(ca.AllocatedAmount.Round(2))
+			}
+			if _, err := s.creditPort.ConsumeReturnCreditNotes(txCtx, retAllocs, op); err != nil {
+				return err
+			}
+		}
+
+		netPayable := inv.NetPayableAmount().Round(2)
 		if inv.TotalAmount.IsPositive() || grnMatchedTotal.IsPositive() {
 			if s.journalPort == nil || s.accountVerifier == nil {
 				return errors.New("accounting port dan account verifier wajib tersedia saat posting faktur")
 			}
 
-			lines := make([]procurement.ProcurementJournalLine, 0, 3)
+			lines := make([]procurement.ProcurementJournalLine, 0, 4+len(creditByCOA))
 			memo := fmt.Sprintf("Faktur Pembelian %s (Vendor Inv: %s)", inv.InvoiceNumber, inv.VendorInvoiceNumber)
 
 			if grnMatchedTotal.IsPositive() {
@@ -473,7 +582,30 @@ func (s *service) PostInvoice(ctx context.Context, id string, idempotencyKey str
 				})
 			}
 
-			if inv.TotalAmount.IsPositive() {
+			cnCOACodes := make([]string, 0, len(creditByCOA))
+			for code := range creditByCOA {
+				cnCOACodes = append(cnCOACodes, code)
+			}
+			sort.Strings(cnCOACodes)
+			for _, code := range cnCOACodes {
+				amt := creditByCOA[code].Round(2)
+				if !amt.IsPositive() {
+					continue
+				}
+				cnAcc, err := s.accountVerifier.ResolvePostableAccountByCode(txCtx, code)
+				if err != nil {
+					return err
+				}
+				cnMemo := fmt.Sprintf("Potongan Nota Kredit %s", memo)
+				lines = append(lines, procurement.ProcurementJournalLine{
+					AccountID:     cnAcc.ID,
+					EntryPosition: procurement.JournalEntryPositionCredit,
+					Amount:        amt,
+					Memo:          &cnMemo,
+				})
+			}
+
+			if netPayable.IsPositive() {
 				apAcc, err := s.accountVerifier.ResolvePostableAccountByCode(txCtx, inv.PayableCOACode)
 				if err != nil {
 					return err
@@ -481,7 +613,7 @@ func (s *service) PostInvoice(ctx context.Context, id string, idempotencyKey str
 				lines = append(lines, procurement.ProcurementJournalLine{
 					AccountID:     apAcc.ID,
 					EntryPosition: procurement.JournalEntryPositionCredit,
-					Amount:        inv.TotalAmount.Round(2),
+					Amount:        netPayable,
 					Memo:          &memo,
 				})
 			}
@@ -506,7 +638,11 @@ func (s *service) PostInvoice(ctx context.Context, id string, idempotencyKey str
 
 		now := time.Now().UTC()
 		inv.Status = InvoiceStatusPosted
-		inv.PaymentStatus = procurement.PayablePaymentStatusUnpaid
+		if netPayable.IsZero() {
+			inv.PaymentStatus = procurement.PayablePaymentStatusPaid
+		} else {
+			inv.PaymentStatus = procurement.PayablePaymentStatusUnpaid
+		}
 		inv.IdempotencyKey = &cleanKey
 		inv.PostedAt = &now
 		inv.PostedBy = &op
@@ -561,6 +697,21 @@ func (s *service) VoidInvoice(ctx context.Context, id string, reason string, act
 			if err := s.receiptMatch.ReleaseGRNItemInvoicedQty(txCtx, allocs); err != nil {
 				return err
 			}
+			if len(inv.CreditAllocations) > 0 {
+				if s.creditPort == nil {
+					return ErrInvoiceCreditNoteInvalid
+				}
+				retAllocs := make([]receipt.ReturnCreditAllocation, len(inv.CreditAllocations))
+				for i, ca := range inv.CreditAllocations {
+					retAllocs[i] = receipt.ReturnCreditAllocation{
+						PurchaseReturnID: ca.PurchaseReturnID,
+						Amount:           ca.AllocatedAmount,
+					}
+				}
+				if err := s.creditPort.ReleaseReturnCreditNotes(txCtx, retAllocs, op); err != nil {
+					return err
+				}
+			}
 			if inv.JournalEntryID != nil && strings.TrimSpace(*inv.JournalEntryID) != "" {
 				if s.journalPort == nil {
 					return errors.New("accounting port wajib tersedia untuk pembalikan jurnal faktur")
@@ -612,19 +763,20 @@ func (s *service) GetPayableSummary(ctx context.Context, invoiceID string) (*pro
 		return nil, err
 	}
 	return &procurement.PayableInvoiceSummary{
-		InvoiceID:       inv.ID,
-		InvoiceNumber:   inv.InvoiceNumber,
-		SupplierID:      inv.SupplierID,
-		SupplierCode:    sup.Code,
-		SupplierName:    sup.Name,
-		PayableCOACode:  inv.PayableCOACode,
-		InvoiceDate:     inv.InvoiceDate,
-		DueDate:         inv.DueDate,
-		TotalAmount:     inv.TotalAmount,
-		PaidAmount:      inv.PaidAmount,
-		RemainingAmount: inv.RemainingAmount(),
-		InvoiceStatus:   string(inv.Status),
-		PaymentStatus:   inv.PaymentStatus,
+		InvoiceID:        inv.ID,
+		InvoiceNumber:    inv.InvoiceNumber,
+		SupplierID:       inv.SupplierID,
+		SupplierCode:     sup.Code,
+		SupplierName:     sup.Name,
+		PayableCOACode:   inv.PayableCOACode,
+		InvoiceDate:      inv.InvoiceDate,
+		DueDate:          inv.DueDate,
+		TotalAmount:      inv.TotalAmount,
+		CreditNoteAmount: inv.CreditNoteAmount,
+		PaidAmount:       inv.PaidAmount,
+		RemainingAmount:  inv.RemainingAmount(),
+		InvoiceStatus:    string(inv.Status),
+		PaymentStatus:    inv.PaymentStatus,
 	}, nil
 }
 
@@ -669,19 +821,20 @@ func (s *service) GetPayableSummariesByIDs(ctx context.Context, invoiceIDs []str
 		inv := &rows[i]
 		sup := supMap[inv.SupplierID]
 		out[inv.ID] = procurement.PayableInvoiceSummary{
-			InvoiceID:       inv.ID,
-			InvoiceNumber:   inv.InvoiceNumber,
-			SupplierID:      inv.SupplierID,
-			SupplierCode:    sup.Code,
-			SupplierName:    sup.Name,
-			PayableCOACode:  inv.PayableCOACode,
-			InvoiceDate:     inv.InvoiceDate,
-			DueDate:         inv.DueDate,
-			TotalAmount:     inv.TotalAmount,
-			PaidAmount:      inv.PaidAmount,
-			RemainingAmount: inv.RemainingAmount(),
-			InvoiceStatus:   string(inv.Status),
-			PaymentStatus:   inv.PaymentStatus,
+			InvoiceID:        inv.ID,
+			InvoiceNumber:    inv.InvoiceNumber,
+			SupplierID:       inv.SupplierID,
+			SupplierCode:     sup.Code,
+			SupplierName:     sup.Name,
+			PayableCOACode:   inv.PayableCOACode,
+			InvoiceDate:      inv.InvoiceDate,
+			DueDate:          inv.DueDate,
+			TotalAmount:      inv.TotalAmount,
+			CreditNoteAmount: inv.CreditNoteAmount,
+			PaidAmount:       inv.PaidAmount,
+			RemainingAmount:  inv.RemainingAmount(),
+			InvoiceStatus:    string(inv.Status),
+			PaymentStatus:    inv.PaymentStatus,
 		}
 	}
 	return out, nil
@@ -741,19 +894,20 @@ func (s *service) ListUnpaidPayables(ctx context.Context, filter procurement.Pay
 			sName = sup.Name
 		}
 		out[i] = procurement.PayableInvoiceSummary{
-			InvoiceID:       inv.ID,
-			InvoiceNumber:   inv.InvoiceNumber,
-			SupplierID:      inv.SupplierID,
-			SupplierCode:    sCode,
-			SupplierName:    sName,
-			PayableCOACode:  inv.PayableCOACode,
-			InvoiceDate:     inv.InvoiceDate,
-			DueDate:         inv.DueDate,
-			TotalAmount:     inv.TotalAmount,
-			PaidAmount:      inv.PaidAmount,
-			RemainingAmount: inv.RemainingAmount(),
-			InvoiceStatus:   string(inv.Status),
-			PaymentStatus:   inv.PaymentStatus,
+			InvoiceID:        inv.ID,
+			InvoiceNumber:    inv.InvoiceNumber,
+			SupplierID:       inv.SupplierID,
+			SupplierCode:     sCode,
+			SupplierName:     sName,
+			PayableCOACode:   inv.PayableCOACode,
+			InvoiceDate:      inv.InvoiceDate,
+			DueDate:          inv.DueDate,
+			TotalAmount:      inv.TotalAmount,
+			CreditNoteAmount: inv.CreditNoteAmount,
+			PaidAmount:       inv.PaidAmount,
+			RemainingAmount:  inv.RemainingAmount(),
+			InvoiceStatus:    string(inv.Status),
+			PaymentStatus:    inv.PaymentStatus,
 		}
 	}
 	return out, total, nil
@@ -817,14 +971,15 @@ func (s *service) RecordPaymentSettlement(ctx context.Context, cmd procurement.R
 		}
 
 		nextPaid := inv.PaidAmount.Add(cmd.Amount.Round(2))
-		if nextPaid.GreaterThan(inv.TotalAmount) {
+		netPayable := inv.NetPayableAmount().Round(2)
+		if nextPaid.GreaterThan(netPayable) {
 			return procurement.ErrSettlementExceedsBalance
 		}
 
 		before := ToInvoiceResponse(inv)
 		now := time.Now().UTC()
 		inv.PaidAmount = nextPaid
-		if inv.PaidAmount.Equal(inv.TotalAmount) {
+		if inv.PaidAmount.Equal(netPayable) {
 			inv.PaymentStatus = procurement.PayablePaymentStatusPaid
 		} else {
 			inv.PaymentStatus = procurement.PayablePaymentStatusPartiallyPaid
@@ -965,10 +1120,11 @@ func (s *service) ReversePaymentSettlement(ctx context.Context, cmd procurement.
 			nextPaid = decimal.Zero
 		}
 		inv.PaidAmount = nextPaid
+		netPayable := inv.NetPayableAmount().Round(2)
 		switch {
-		case nextPaid.IsZero():
+		case nextPaid.IsZero() && netPayable.IsPositive():
 			inv.PaymentStatus = procurement.PayablePaymentStatusUnpaid
-		case nextPaid.LessThan(inv.TotalAmount):
+		case nextPaid.LessThan(netPayable):
 			inv.PaymentStatus = procurement.PayablePaymentStatusPartiallyPaid
 		default:
 			inv.PaymentStatus = procurement.PayablePaymentStatusPaid
