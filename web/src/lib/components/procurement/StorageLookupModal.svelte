@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import {
     Warehouse,
     Search,
@@ -37,6 +37,7 @@
   let searchInputEl = $state<HTMLInputElement | null>(null);
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   let fetchSeq = 0;
+  let wasOpen = false;
 
   const filteredRows = $derived(
     typeFilter ? rows.filter((st) => st.storage_type === typeFilter) : rows,
@@ -72,15 +73,22 @@
   }
 
   $effect(() => {
-    if (isOpen) {
-      search = '';
-      typeFilter = '';
-      void fetchData('');
-      tick().then(() => searchInputEl?.focus());
-    } else if (searchTimer) {
-      clearTimeout(searchTimer);
-      searchTimer = null;
+    const open = isOpen;
+    if (open && !wasOpen) {
+      untrack(() => {
+        search = '';
+        typeFilter = '';
+        void fetchData('');
+        tick().then(() => searchInputEl?.focus());
+      });
+    } else if (!open && wasOpen) {
+      if (searchTimer) {
+        clearTimeout(searchTimer);
+        searchTimer = null;
+      }
+      fetchSeq++;
     }
+    wasOpen = open;
     return () => {
       if (searchTimer) {
         clearTimeout(searchTimer);

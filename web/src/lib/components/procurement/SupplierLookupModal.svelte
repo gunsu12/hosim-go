@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import {
     Building2,
     Search,
@@ -42,6 +42,7 @@
   let searchInputEl = $state<HTMLInputElement | null>(null);
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   let fetchSeq = 0;
+  let wasOpen = false;
 
   const typeBadge: Record<SupplierType, string> = {
     PBF_FARMASI: 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300',
@@ -79,16 +80,23 @@
   }
 
   $effect(() => {
-    if (isOpen) {
-      search = '';
-      supplierType = '';
-      page = 1;
-      void fetchData(1, '', '');
-      tick().then(() => searchInputEl?.focus());
-    } else if (searchTimer) {
-      clearTimeout(searchTimer);
-      searchTimer = null;
+    const open = isOpen;
+    if (open && !wasOpen) {
+      untrack(() => {
+        search = '';
+        supplierType = '';
+        page = 1;
+        void fetchData(1, '', '');
+        tick().then(() => searchInputEl?.focus());
+      });
+    } else if (!open && wasOpen) {
+      if (searchTimer) {
+        clearTimeout(searchTimer);
+        searchTimer = null;
+      }
+      fetchSeq++;
     }
+    wasOpen = open;
     return () => {
       if (searchTimer) {
         clearTimeout(searchTimer);

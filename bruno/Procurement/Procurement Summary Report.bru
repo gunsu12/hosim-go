@@ -1,0 +1,15 @@
+meta {
+  name: Procurement Summary Report
+  type: http
+  seq: 5
+}
+
+get {
+  url: {{baseUrl}}/procurement/reports/summary?from=2026-12-01&to=2026-12-31&supplier_id=
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}

@@ -1,0 +1,15 @@
+meta {
+  name: List Purchase Orders
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/procurement/purchase-orders?page=1&limit=20&status=&order_category=
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}

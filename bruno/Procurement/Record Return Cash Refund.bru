@@ -1,0 +1,27 @@
+meta {
+  name: Record Return Cash Refund
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/procurement/returns/:returnId/refunds
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+body:json {
+  {
+    "refund_date": "2026-12-23",
+    "payment_method": "BANK_TRANSFER",
+    "treasury_coa_code": "1113",
+    "reference_number": "TRF-REFUND-001",
+    "amount": "100000.00",
+    "notes": "Pengembalian dana retur dari PBF",
+    "idempotency_key": "rrf-demo-001"
+  }
+}

@@ -120,6 +120,7 @@ var (
 	ErrInvalidQuantity          = errors.New("kuantitas order harus lebih besar dari nol")
 	ErrInvalidDateFormat        = errors.New("format tanggal tidak valid (harus YYYY-MM-DD)")
 	ErrPOInvalidAdditionalCost  = errors.New("biaya tambahan PO tidak valid atau nominal negatif")
+	ErrPOInvalidPaymentTerms    = errors.New("jadwal termin pembayaran PO tidak valid (minimal 2 termin, total persentase harus tepat 100%, dan data pemicu/tanggal wajib lengkap)")
 	ErrPOInvalidEnum            = errors.New("nilai purchase_type, delivery_term, budget_category, atau close_reason_code tidak valid")
 )
 
@@ -177,6 +178,7 @@ type PurchaseOrder struct {
 
 	Items           []PurchaseOrderItem           `gorm:"foreignKey:PurchaseOrderID;references:ID"`
 	AdditionalCosts []PurchaseOrderAdditionalCost `gorm:"foreignKey:PurchaseOrderID;references:ID"`
+	PaymentTerms    []PurchaseOrderPaymentTerm    `gorm:"foreignKey:PurchaseOrderID;references:ID"`
 }
 
 // TableName mengembalikan nama tabel purchase_orders.
@@ -258,6 +260,57 @@ func (PurchaseOrderAdditionalCost) TableName() string {
 func (c *PurchaseOrderAdditionalCost) BeforeCreate(_ *gorm.DB) error {
 	if c.ID == "" {
 		c.ID = uuid.NewV7().String()
+	}
+	return nil
+}
+
+// PaymentTermTrigger merepresentasikan pemicu jatuh tempo untuk setiap termin pembayaran PO.
+type PaymentTermTrigger string
+
+const (
+	PaymentTermTriggerOnPOIssue    PaymentTermTrigger = "ON_PO_ISSUE"
+	PaymentTermTriggerOnDelivery   PaymentTermTrigger = "ON_DELIVERY"
+	PaymentTermTriggerAfterInvoice PaymentTermTrigger = "AFTER_INVOICE"
+	PaymentTermTriggerFixedDate    PaymentTermTrigger = "FIXED_DATE"
+)
+
+// IsValid memeriksa apakah nilai PaymentTermTrigger valid.
+func (t PaymentTermTrigger) IsValid() bool {
+	switch t {
+	case PaymentTermTriggerOnPOIssue,
+		PaymentTermTriggerOnDelivery,
+		PaymentTermTriggerAfterInvoice,
+		PaymentTermTriggerFixedDate:
+		return true
+	default:
+		return false
+	}
+}
+
+// PurchaseOrderPaymentTerm mencatat jadwal termin/cicilan pembayaran terstruktur pada Purchase Order.
+type PurchaseOrderPaymentTerm struct {
+	ID              string             `gorm:"primaryKey;size:36"`
+	PurchaseOrderID string             `gorm:"column:purchase_order_id;size:36;not null"`
+	TermSequence    int                `gorm:"column:term_sequence;not null"`
+	TermName        string             `gorm:"column:term_name;size:100;not null"`
+	Percentage      decimal.Decimal    `gorm:"column:percentage;type:numeric(5,2);not null"`
+	Amount          decimal.Decimal    `gorm:"column:amount;type:numeric(18,2);not null;default:0"`
+	DueTrigger      PaymentTermTrigger `gorm:"column:due_trigger;size:30;not null;default:'AFTER_INVOICE'"`
+	DueDays         int                `gorm:"column:due_days;not null;default:0"`
+	DueDate         *time.Time         `gorm:"column:due_date;type:date"`
+	Notes           *string            `gorm:"column:notes;type:text"`
+	CreatedAt       time.Time          `gorm:"column:created_at;not null;default:CURRENT_TIMESTAMP"`
+}
+
+// TableName mengembalikan nama tabel purchase_order_payment_terms.
+func (PurchaseOrderPaymentTerm) TableName() string {
+	return "purchase_order_payment_terms"
+}
+
+// BeforeCreate mengisi UUID v7 jika belum diset.
+func (t *PurchaseOrderPaymentTerm) BeforeCreate(_ *gorm.DB) error {
+	if t.ID == "" {
+		t.ID = uuid.NewV7().String()
 	}
 	return nil
 }

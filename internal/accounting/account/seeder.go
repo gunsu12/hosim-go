@@ -272,6 +272,18 @@ var DefaultDetailAccounts = []SeedCOAItem{
 		Currency:    "IDR",
 		Description: new("Akumulasi laba/rugi periode berjalan dan periode lalu"),
 	},
+	{
+		Code:             "3109",
+		ParentCode:       "3000",
+		Name:             "Saldo Awal / Penyeimbang Persediaan",
+		Type:             enums.AccountTypeEquity,
+		Position:         enums.AccountPositionCredit,
+		ReportCategory:   enums.ReportCategoryOtherEquity,
+		CashFlowActivity: enums.CashFlowActivityFinancing,
+		IsPostable:       true,
+		Currency:         "IDR",
+		Description:      new("Akun penyeimbang ekuitas untuk pencatatan saldo awal fisik persediaan gudang dan depo"),
+	},
 
 	// Level 2 Beban Leaf
 	{
@@ -283,6 +295,18 @@ var DefaultDetailAccounts = []SeedCOAItem{
 		IsPostable:  true,
 		Currency:    "IDR",
 		Description: new("Harga pokok obat dan bahan medis habis pakai yang terjual"),
+	},
+	{
+		Code:             "5108",
+		ParentCode:       "5000",
+		Name:             "Selisih & Penyesuaian Persediaan",
+		Type:             enums.AccountTypeExpense,
+		Position:         enums.AccountPositionDebit,
+		ReportCategory:   enums.ReportCategoryOperatingExpense,
+		CashFlowActivity: enums.CashFlowActivityOperating,
+		IsPostable:       true,
+		Currency:         "IDR",
+		Description:      new("Beban/pendapatan penyesuaian selisih stock opname dan penghapusan barang rusak/kedaluwarsa"),
 	},
 	{
 		Code:        "5109",

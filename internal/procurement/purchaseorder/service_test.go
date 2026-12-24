@@ -607,3 +607,152 @@ func TestPO_TieredDiscountBonusAdditionalCostsWorkbenchAndCloseAndNew(t *testing
 		t.Fatalf("expected non-bonus item in replacement PO with latest price 9000, got %+v", cRes.NewPO.Items)
 	}
 }
+
+func TestCreateAndUpdateDraft_StructuredPaymentTerms(t *testing.T) {
+	repo := newFakePORepo()
+	cat := &fakeCatalogReader{
+		items: map[string]*procurement.CatalogItemInfo{
+			"amox": {
+				ItemID:   "amox",
+				Code:     "AMX",
+				Name:     "Amoxicillin",
+				ItemType: enums.ItemTypeMedication,
+				IsActive: true,
+				Units:    []procurement.CatalogUnitInfo{{UnitID: "u-box", UnitName: "Box", ConversionFactor: decimal.NewFromInt(10), IsPurchaseUnit: true}},
+			},
+		},
+	}
+	svc := NewService(repo, fakeSupplierReader{}, &fakePRConversion{}, cat, fakeStorageReader{})
+	ctx := context.Background()
+
+	// 1. Validation failures
+	badCases := []struct {
+		name  string
+		terms []POPaymentTermRequest
+	}{
+		{
+			name:  "only one term",
+			terms: []POPaymentTermRequest{{TermName: "Penuh", Percentage: decimal.NewFromInt(100), DueTrigger: PaymentTermTriggerAfterInvoice, DueDays: 30}},
+		},
+		{
+			name: "sum not 100",
+			terms: []POPaymentTermRequest{
+				{TermName: "DP", Percentage: decimal.NewFromInt(30), DueTrigger: PaymentTermTriggerOnPOIssue},
+				{TermName: "Pelunasan", Percentage: decimal.NewFromInt(60), DueTrigger: PaymentTermTriggerAfterInvoice, DueDays: 30},
+			},
+		},
+		{
+			name: "zero percentage",
+			terms: []POPaymentTermRequest{
+				{TermName: "DP", Percentage: decimal.Zero, DueTrigger: PaymentTermTriggerOnPOIssue},
+				{TermName: "Pelunasan", Percentage: decimal.NewFromInt(100), DueTrigger: PaymentTermTriggerAfterInvoice, DueDays: 30},
+			},
+		},
+		{
+			name: "fixed date missing due_date",
+			terms: []POPaymentTermRequest{
+				{TermName: "DP", Percentage: decimal.NewFromInt(50), DueTrigger: PaymentTermTriggerFixedDate},
+				{TermName: "Pelunasan", Percentage: decimal.NewFromInt(50), DueTrigger: PaymentTermTriggerAfterInvoice, DueDays: 30},
+			},
+		},
+	}
+	for _, tc := range badCases {
+		_, err := svc.CreateDraft(ctx, CreatePORequest{
+			SupplierID:          "sup-1",
+			OrderCategory:       procurement.OrderCategoryRegular,
+			OrderDate:           "2026-12-20",
+			UseInstallmentTerms: true,
+			PaymentTerms:        tc.terms,
+			Items:               []POItemRequest{{ItemID: "amox", OrderedQty: decimal.NewFromInt(1), UnitPrice: decimal.NewFromInt(10000)}},
+		}, "staff-1")
+		if !errors.Is(err, ErrPOInvalidPaymentTerms) {
+			t.Fatalf("%s: expected ErrPOInvalidPaymentTerms, got %v", tc.name, err)
+		}
+	}
+
+	// 2. Valid 3x split with non-divisible total to verify rounding reconciliation (33333.33)
+	// 33.33% = 11109.998889 -> 11110.00
+	// 33.33% = 11109.998889 -> 11110.00
+	// 33.34% (last) = 33333.33 - 22220.00 = 11113.33
+	po, err := svc.CreateDraft(ctx, CreatePORequest{
+		SupplierID:          "sup-1",
+		OrderCategory:       procurement.OrderCategoryRegular,
+		OrderDate:           "2026-12-20",
+		UseInstallmentTerms: true,
+		PaymentTerms: []POPaymentTermRequest{
+			{TermName: "Termin 1 (DP)", Percentage: decimal.RequireFromString("33.33"), DueTrigger: PaymentTermTriggerOnPOIssue, DueDays: 0},
+			{TermName: "Termin 2 (BAST)", Percentage: decimal.RequireFromString("33.33"), DueTrigger: PaymentTermTriggerOnDelivery, DueDays: 7},
+			{TermName: "Termin 3 (Pelunasan)", Percentage: decimal.RequireFromString("33.34"), DueTrigger: PaymentTermTriggerAfterInvoice, DueDays: 30},
+		},
+		Items: []POItemRequest{{ItemID: "amox", OrderedQty: decimal.NewFromInt(1), UnitPrice: decimal.RequireFromString("33333.33")}},
+	}, "staff-1")
+	if err != nil {
+		t.Fatalf("CreateDraft 3x payment terms failed: %v", err)
+	}
+	if len(po.PaymentTerms) != 3 {
+		t.Fatalf("expected 3 payment terms, got %d", len(po.PaymentTerms))
+	}
+	sumAmt := decimal.Zero
+	for i, pt := range po.PaymentTerms {
+		if pt.TermSequence != i+1 {
+			t.Fatalf("expected sequence %d, got %d", i+1, pt.TermSequence)
+		}
+		sumAmt = sumAmt.Add(pt.Amount)
+	}
+	if !sumAmt.Equal(po.TotalAmount) {
+		t.Fatalf("payment terms sum %s != PO total %s", sumAmt, po.TotalAmount)
+	}
+
+	// 3. Disabling use_installment_terms clears schedule on UpdateDraft
+	cleared, err := svc.UpdateDraft(ctx, po.ID, UpdatePORequest{
+		SupplierID:          "sup-1",
+		OrderCategory:       procurement.OrderCategoryRegular,
+		OrderDate:           "2026-12-20",
+		UseInstallmentTerms: false,
+		PaymentTerms:        []POPaymentTermRequest{{TermName: "Ignored", Percentage: decimal.NewFromInt(10)}},
+		Items:               []POItemRequest{{ItemID: "amox", OrderedQty: decimal.NewFromInt(1), UnitPrice: decimal.RequireFromString("33333.33")}},
+	}, "staff-1")
+	if err != nil {
+		t.Fatalf("UpdateDraft disabling installments failed: %v", err)
+	}
+	if len(cleared.PaymentTerms) != 0 {
+		t.Fatalf("expected 0 payment terms when disabled, got %d", len(cleared.PaymentTerms))
+	}
+
+	// 4. CloseAndNew clones & recalculates payment terms for replacement PO
+	withTerms, err := svc.UpdateDraft(ctx, po.ID, UpdatePORequest{
+		SupplierID:          "sup-1",
+		OrderCategory:       procurement.OrderCategoryRegular,
+		OrderDate:           "2026-12-20",
+		UseInstallmentTerms: true,
+		PaymentTerms: []POPaymentTermRequest{
+			{TermName: "DP", Percentage: decimal.NewFromInt(30), DueTrigger: PaymentTermTriggerOnPOIssue},
+			{TermName: "BAST", Percentage: decimal.NewFromInt(40), DueTrigger: PaymentTermTriggerOnDelivery},
+			{TermName: "Final", Percentage: decimal.NewFromInt(30), DueTrigger: PaymentTermTriggerAfterInvoice, DueDays: 30},
+		},
+		Items: []POItemRequest{{ItemID: "amox", OrderedQty: decimal.NewFromInt(2), UnitPrice: decimal.NewFromInt(10000)}},
+	}, "staff-1")
+	if err != nil {
+		t.Fatalf("UpdateDraft re-enabling 3x terms failed: %v", err)
+	}
+	_, _ = svc.Submit(ctx, withTerms.ID, "staff-1")
+	_, _ = svc.Approve(ctx, withTerms.ID, "approver-1")
+	_, _ = svc.Issue(ctx, withTerms.ID, "staff-1")
+	cRes, err := svc.CloseAndNew(ctx, withTerms.ID, CloseAndNewPORequest{
+		CloseReasonCode: POCloseReasonSupplierDelay,
+		CloseReason:     "Ganti pemasok",
+	}, "staff-2")
+	if err != nil {
+		t.Fatalf("CloseAndNew failed: %v", err)
+	}
+	if len(cRes.NewPO.PaymentTerms) != 3 {
+		t.Fatalf("expected 3 cloned payment terms on replacement PO, got %d", len(cRes.NewPO.PaymentTerms))
+	}
+	clonedSum := decimal.Zero
+	for _, pt := range cRes.NewPO.PaymentTerms {
+		clonedSum = clonedSum.Add(pt.Amount)
+	}
+	if !clonedSum.Equal(cRes.NewPO.TotalAmount) {
+		t.Fatalf("cloned terms sum %s != new PO total %s", clonedSum, cRes.NewPO.TotalAmount)
+	}
+}

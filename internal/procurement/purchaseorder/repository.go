@@ -73,6 +73,17 @@ func (r *gormRepository) UpdateDraft(ctx context.Context, po *PurchaseOrder) err
 			return err
 		}
 	}
+	if err := tx.Where("purchase_order_id = ?", po.ID).Delete(&PurchaseOrderPaymentTerm{}).Error; err != nil {
+		return err
+	}
+	if len(po.PaymentTerms) > 0 {
+		for i := range po.PaymentTerms {
+			po.PaymentTerms[i].PurchaseOrderID = po.ID
+		}
+		if err := tx.Create(&po.PaymentTerms).Error; err != nil {
+			return err
+		}
+	}
 	return tx.Model(&PurchaseOrder{}).
 		Where("id = ? AND status = ?", po.ID, POStatusDraft).
 		Select(
@@ -105,7 +116,13 @@ func (r *gormRepository) UpdateStatus(ctx context.Context, po *PurchaseOrder) er
 
 func (r *gormRepository) FindByID(ctx context.Context, id string) (*PurchaseOrder, error) {
 	var po PurchaseOrder
-	err := r.conn(ctx).Preload("Items").Preload("AdditionalCosts").First(&po, "id = ?", id).Error
+	err := r.conn(ctx).
+		Preload("Items").
+		Preload("AdditionalCosts").
+		Preload("PaymentTerms", func(db *gorm.DB) *gorm.DB {
+			return db.Order("term_sequence ASC")
+		}).
+		First(&po, "id = ?", id).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrPONotFound
@@ -146,6 +163,15 @@ func (r *gormRepository) FindByIDForUpdate(ctx context.Context, id string) (*Pur
 		return nil, err
 	}
 	po.AdditionalCosts = addCosts
+
+	var payTerms []PurchaseOrderPaymentTerm
+	if err := r.conn(ctx).
+		Where("purchase_order_id = ?", id).
+		Order("term_sequence ASC").
+		Find(&payTerms).Error; err != nil {
+		return nil, err
+	}
+	po.PaymentTerms = payTerms
 
 	if err := r.hydratePRNumbers(ctx, po.Items); err != nil {
 		return nil, err

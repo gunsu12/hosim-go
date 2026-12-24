@@ -381,6 +381,33 @@ export interface POItemRecord {
   specifications?: string;
 }
 
+export type PaymentTermTrigger =
+  | 'ON_PO_ISSUE'
+  | 'ON_DELIVERY'
+  | 'AFTER_INVOICE'
+  | 'FIXED_DATE';
+
+export interface POPaymentTermRecord {
+  id: string;
+  term_sequence: number;
+  term_name: string;
+  percentage: DecimalValue;
+  amount: DecimalValue;
+  due_trigger: PaymentTermTrigger;
+  due_days: number;
+  due_date?: string;
+  notes?: string;
+}
+
+export interface POPaymentTermInputDTO {
+  term_name: string;
+  percentage: DecimalValue;
+  due_trigger: PaymentTermTrigger;
+  due_days: number;
+  due_date?: string;
+  notes?: string;
+}
+
 export interface PORecord {
   id: string;
   po_number: string;
@@ -428,6 +455,7 @@ export interface PORecord {
   notes?: string;
   items?: POItemRecord[];
   additional_costs?: POAdditionalCostRecord[];
+  payment_terms?: POPaymentTermRecord[];
   created_at: string;
   created_by: string;
   updated_at: string;
@@ -475,6 +503,7 @@ export interface CreatePODTO {
   notes?: string;
   items: POItemInputDTO[];
   additional_costs?: POAdditionalCostInputDTO[];
+  payment_terms?: POPaymentTermInputDTO[];
 }
 
 export type UpdatePODTO = CreatePODTO;
@@ -546,6 +575,7 @@ export type ReturnSettlementStatus =
   | 'PARTIALLY_REPLACED'
   | 'REPLACED'
   | 'AWAITING_REFUND'
+  | 'PARTIALLY_REFUNDED'
   | 'REFUNDED'
   | 'SETTLED'
   | 'CANCELLED';
@@ -701,6 +731,41 @@ export interface ReturnItemRecord {
   stock_movement_id?: string;
 }
 
+export interface ReturnRefundRecord {
+  id: string;
+  purchase_return_id: string;
+  refund_number: string;
+  refund_date: string;
+  payment_method: 'BANK_TRANSFER' | 'CASH' | 'GIRO_CHEQUE' | 'VIRTUAL_ACCOUNT';
+  treasury_coa_code: string;
+  reference_number?: string;
+  amount: DecimalValue;
+  notes?: string;
+  status: 'POSTED' | 'VOIDED';
+  journal_entry_id?: string;
+  reversal_journal_entry_id?: string;
+  voided_at?: string;
+  voided_by?: string;
+  void_reason?: string;
+  created_at: string;
+  created_by: string;
+}
+
+export interface RecordReturnRefundDTO {
+  refund_date: string;
+  payment_method: 'BANK_TRANSFER' | 'CASH' | 'GIRO_CHEQUE' | 'VIRTUAL_ACCOUNT';
+  treasury_coa_code: string;
+  reference_number?: string;
+  amount: DecimalValue;
+  notes?: string;
+  idempotency_key: string;
+}
+
+export interface VoidReturnRefundDTO {
+  reason: string;
+  idempotency_key: string;
+}
+
 export interface ReturnRecord {
   id: string;
   return_number: string;
@@ -721,13 +786,76 @@ export interface ReturnRecord {
   remaining_credit_amount?: DecimalValue;
   replaced_amount?: DecimalValue;
   remaining_replacement_amount?: DecimalValue;
+  refunded_amount?: DecimalValue;
+  remaining_refund_amount?: DecimalValue;
   status: ReceiptDocStatus;
   journal_entry_id?: string;
   posted_at?: string;
   posted_by?: string;
   items?: ReturnItemRecord[];
+  refunds?: ReturnRefundRecord[];
   created_at: string;
   created_by: string;
+}
+
+export interface ProcurementSummaryKPI {
+  po_issued_count: number;
+  po_issued_total: DecimalValue;
+  grn_posted_count: number;
+  grn_posted_total: DecimalValue;
+  direct_cash_total: DecimalValue;
+  donation_total: DecimalValue;
+  return_posted_count: number;
+  return_posted_total: DecimalValue;
+  return_refunded_total: DecimalValue;
+  invoice_posted_count: number;
+  invoice_posted_total: DecimalValue;
+  credit_note_applied_total: DecimalValue;
+  open_payable_total: DecimalValue;
+}
+
+export interface ProcurementSupplierSummaryRow {
+  supplier_id: string;
+  supplier_code: string;
+  supplier_name: string;
+  po_count: number;
+  po_total: DecimalValue;
+  grn_count: number;
+  grn_total: DecimalValue;
+  return_total: DecimalValue;
+  invoice_total: DecimalValue;
+  credit_note_applied: DecimalValue;
+  open_payable_total: DecimalValue;
+}
+
+export interface ProcurementItemSummaryRow {
+  item_id: string;
+  item_code: string;
+  item_name: string;
+  total_base_qty: DecimalValue;
+  total_amount: DecimalValue;
+  min_unit_price: DecimalValue;
+  max_unit_price: DecimalValue;
+  last_unit_price: DecimalValue;
+  grn_count: number;
+}
+
+export interface ProcurementReturnResolutionRow {
+  resolution_type: ReturnResolutionType;
+  document_count: number;
+  total_amount: DecimalValue;
+  settled_amount: DecimalValue;
+  remaining_amount: DecimalValue;
+}
+
+export interface ProcurementReportSummary {
+  from_date: string;
+  to_date: string;
+  supplier_id?: string;
+  kpi: ProcurementSummaryKPI;
+  by_supplier: ProcurementSupplierSummaryRow[];
+  by_item: ProcurementItemSummaryRow[];
+  returns_by_resolution: ProcurementReturnResolutionRow[];
 }
 
 export interface ReturnItemInputDTO {

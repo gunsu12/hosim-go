@@ -1,0 +1,15 @@
+meta {
+  name: List AP Payments
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/finance/ap-payments?page=1&limit=20&status=
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}

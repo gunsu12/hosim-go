@@ -7,6 +7,7 @@
     PURCHASE_TYPE_LABEL,
     DELIVERY_TERM_LABEL,
     formatIDR,
+    formatPaymentTermDue,
   } from './poHelpers';
   import type { PORecord, SupplierRecord } from '$lib/types/procurement';
   import type { StorageRecord } from '$lib/types/inventory';
@@ -262,6 +263,40 @@
                   <span class="font-mono">{formatIDR(po.total_amount)}</span>
                 </div>
               </div>
+            </div>
+          {/if}
+
+          {#if po.use_installment_terms && (po.payment_terms?.length ?? 0) > 0}
+            <div class="space-y-1">
+              <div class="font-semibold text-[11px] text-slate-700">Jadwal Termin Pembayaran ({po.payment_terms?.length} Tahap):</div>
+              <table class="w-full border-collapse border border-slate-300 text-[10px]">
+                <thead>
+                  <tr class="bg-slate-100">
+                    <th class="border border-slate-300 px-2 py-1 text-center w-8">#</th>
+                    <th class="border border-slate-300 px-2 py-1 text-left">Termin</th>
+                    <th class="border border-slate-300 px-2 py-1 text-right w-16">%</th>
+                    {#if activeOption.showPrice}
+                      <th class="border border-slate-300 px-2 py-1 text-right w-28">Nominal</th>
+                    {/if}
+                    <th class="border border-slate-300 px-2 py-1 text-left">Pemicu / Jatuh Tempo</th>
+                    <th class="border border-slate-300 px-2 py-1 text-left">Catatan</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each po.payment_terms || [] as pt (pt.id)}
+                    <tr>
+                      <td class="border border-slate-300 px-2 py-1 text-center font-mono">{pt.term_sequence}</td>
+                      <td class="border border-slate-300 px-2 py-1 font-medium">{pt.term_name}</td>
+                      <td class="border border-slate-300 px-2 py-1 text-right font-mono">{Number(pt.percentage).toFixed(2)}%</td>
+                      {#if activeOption.showPrice}
+                        <td class="border border-slate-300 px-2 py-1 text-right font-mono font-semibold">{formatIDR(pt.amount)}</td>
+                      {/if}
+                      <td class="border border-slate-300 px-2 py-1">{formatPaymentTermDue(pt)}</td>
+                      <td class="border border-slate-300 px-2 py-1 text-slate-600">{pt.notes || '-'}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
             </div>
           {/if}
 

@@ -12,6 +12,7 @@
     CheckCircle,
     ChevronLeft,
     ChevronRight,
+    Printer,
   } from '@lucide/svelte';
   import {
     listGoodsReceipts,
@@ -27,6 +28,7 @@
   import M3Button from '$lib/components/m3/M3Button.svelte';
   import M3Modal from '$lib/components/m3/M3Modal.svelte';
   import GRNFormModal from '$lib/components/procurement/GRNFormModal.svelte';
+  import GRNPrintModal from '$lib/components/procurement/GRNPrintModal.svelte';
   import {
     createIdempotencyKey,
     formatIDR as fmtIDR,
@@ -66,6 +68,7 @@
   // Detail Modal
   let detailOpen = $state(false);
   let selectedGRN = $state<GRNRecord | null>(null);
+  let printOpen = $state(false);
 
   const supplierMap = $derived(new Map(suppliers.map((s) => [s.id, s.name])));
   const storageMap = $derived(new Map(storages.map((s) => [s.id, s.name])));
@@ -405,6 +408,9 @@
   {/if}
 
   {#snippet footer()}
+    {#if selectedGRN}
+      <M3Button variant="outlined" size="sm" onclick={() => (printOpen = true)}><Printer class="w-4 h-4" /><span>Cetak BAST</span></M3Button>
+    {/if}
     {#if selectedGRN && selectedGRN.status === 'DRAFT'}
       {#if auth.hasPermission('procurement:receipt:cancel')}
         <M3Button variant="outlined" size="sm" disabled={isProcessing} onclick={handleCancelGRN}><XCircle class="w-4 h-4 text-rose-600" /><span>Batalkan</span></M3Button>
@@ -418,3 +424,12 @@
     {/if}
   {/snippet}
 </M3Modal>
+
+<GRNPrintModal
+  isOpen={printOpen}
+  grn={selectedGRN}
+  supplierName={selectedGRN?.supplier_id ? (supplierMap.get(selectedGRN.supplier_id) || selectedGRN.supplier_id) : (selectedGRN?.donor_name || '')}
+  storageName={selectedGRN?.storage_id ? (storageMap.get(selectedGRN.storage_id) || selectedGRN.storage_id) : ''}
+  {catalogItems}
+  onClose={() => (printOpen = false)}
+/>

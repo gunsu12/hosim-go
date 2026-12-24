@@ -118,6 +118,11 @@ var DefaultPermissions = []Permission{
 	{Code: "storage:read", Name: "Lihat Daftar Gudang & Depo", Module: "Inventory"},
 	{Code: "inventory:read", Name: "Lihat Saldo & Kartu Stok", Module: "Inventory"},
 	{Code: "inventory:manage", Name: "Kelola Threshold & Mutasi Stok", Module: "Inventory"},
+	{Code: "inventory:opname:read", Name: "Lihat Dokumen Stock Opname & Penyesuaian", Module: "Inventory"},
+	{Code: "inventory:opname:manage", Name: "Kelola & Posting Stock Opname / Saldo Awal", Module: "Inventory"},
+	{Code: "inventory:transfer_request:read", Name: "Lihat Permintaan Mutasi Depo", Module: "Inventory"},
+	{Code: "inventory:transfer_request:create", Name: "Buat Permintaan Mutasi Depo", Module: "Inventory"},
+	{Code: "inventory:transfer_request:approve", Name: "Setujui & Penuhi Permintaan Mutasi Depo", Module: "Inventory"},
 
 	// Procurement - Supplier / PBF
 	{Code: "procurement:supplier:read", Name: "Lihat Master Pemasok/PBF", Module: "Pengadaan"},
@@ -154,7 +159,11 @@ var DefaultPermissions = []Permission{
 	{Code: "procurement:return:read", Name: "Lihat Retur Pembelian", Module: "Pengadaan"},
 	{Code: "procurement:return:create", Name: "Buat Draf Retur Pembelian", Module: "Pengadaan"},
 	{Code: "procurement:return:post", Name: "Sahkan Retur Pembelian", Module: "Pengadaan"},
+	{Code: "procurement:return:refund", Name: "Catat & Batalkan Penerimaan Refund Retur", Module: "Pengadaan"},
 	{Code: "procurement:return:cancel", Name: "Batalkan Draf Retur Pembelian", Module: "Pengadaan"},
+
+	// Procurement - Laporan Pengadaan
+	{Code: "procurement:report:read", Name: "Lihat Laporan Ringkasan Pengadaan", Module: "Pengadaan"},
 
 	// Procurement - Purchase Invoice (3-Way Matching & AP)
 	{Code: "procurement:invoice:read", Name: "Lihat Faktur Pembelian", Module: "Pengadaan"},

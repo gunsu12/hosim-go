@@ -64,6 +64,7 @@ var (
 	ErrDepartmentNotFound               = errors.New("departemen atau unit kerja tidak ditemukan atau non-aktif")
 	ErrAccountNotPostable               = errors.New("akun COA tidak ditemukan, non-aktif, atau bukan akun postable")
 	ErrInvalidAccountType               = errors.New("tipe akun COA tidak sesuai untuk transaksi pengadaan")
+	ErrInvalidTreasuryAccount           = errors.New("akun COA kas/bank tidak valid (harus aktif, postable, bertipe ASSET, dan bertanda is_treasury_account)")
 	ErrBatchAndExpiryRequired           = errors.New("nomor batch dan tanggal kedaluwarsa wajib diisi untuk item stok")
 	ErrInsufficientStockForReturn       = errors.New("stok bebas atau stok batch tidak mencukupi untuk retur pembelian")
 	ErrBatchNotFoundForReturn           = errors.New("batch stok target retur tidak ditemukan atau non-aktif")
@@ -307,12 +308,13 @@ type AccountingJournalPort interface {
 
 // COAAccountInfo membawa ringkasan akun COA hasil verifikasi kelayakan posting.
 type COAAccountInfo struct {
-	ID          string
-	Code        string
-	Name        string
-	AccountType enums.AccountType
-	IsActive    bool
-	IsPostable  bool
+	ID                string
+	Code              string
+	Name              string
+	AccountType       enums.AccountType
+	IsActive          bool
+	IsPostable        bool
+	IsTreasuryAccount bool
 }
 
 // AccountVerifier adalah outbound port untuk memvalidasi dan me-resolve akun COA berdasarkan kode akun.

@@ -37,6 +37,29 @@ type POAdditionalCostResponse struct {
 }
 
 // POItemRequest adalah input satu baris item pada Purchase Order.
+// POPaymentTermRequest adalah input satu tahap jadwal termin pembayaran pada PO.
+type POPaymentTermRequest struct {
+	TermName   string             `json:"term_name" binding:"required,max=100"`
+	Percentage decimal.Decimal    `json:"percentage" binding:"required"`
+	DueTrigger PaymentTermTrigger `json:"due_trigger" binding:"omitempty,max=30"`
+	DueDays    int                `json:"due_days"`
+	DueDate    *string            `json:"due_date"`
+	Notes      *string            `json:"notes" binding:"omitempty,max=500"`
+}
+
+// POPaymentTermResponse adalah kontrak JSON satu tahap jadwal termin pembayaran PO.
+type POPaymentTermResponse struct {
+	ID           string             `json:"id"`
+	TermSequence int                `json:"term_sequence"`
+	TermName     string             `json:"term_name"`
+	Percentage   decimal.Decimal    `json:"percentage"`
+	Amount       decimal.Decimal    `json:"amount"`
+	DueTrigger   PaymentTermTrigger `json:"due_trigger"`
+	DueDays      int                `json:"due_days"`
+	DueDate      *string            `json:"due_date,omitempty"`
+	Notes        *string            `json:"notes,omitempty"`
+}
+
 type POItemRequest struct {
 	PRItemID         *string         `json:"pr_item_id"`
 	ItemID           string          `json:"item_id" binding:"required"`
@@ -79,6 +102,7 @@ type CreatePORequest struct {
 	Notes                    *string                   `json:"notes"`
 	Items                    []POItemRequest           `json:"items" binding:"required,min=1,max=200"`
 	AdditionalCosts          []POAdditionalCostRequest `json:"additional_costs" binding:"max=50"`
+	PaymentTerms             []POPaymentTermRequest    `json:"payment_terms" binding:"max=24,dive"`
 }
 
 // UpdatePORequest adalah payload HTTP untuk memperbarui draf PO.
@@ -105,6 +129,7 @@ type UpdatePORequest struct {
 	Notes                    *string                   `json:"notes"`
 	Items                    []POItemRequest           `json:"items" binding:"required,min=1,max=200"`
 	AdditionalCosts          []POAdditionalCostRequest `json:"additional_costs" binding:"max=50"`
+	PaymentTerms             []POPaymentTermRequest    `json:"payment_terms" binding:"max=24,dive"`
 }
 
 // WorkbenchConvertItemRequest mewakili satu baris item PR APPROVED yang dipilih user untuk dibuatkan Draft PO.
@@ -235,6 +260,7 @@ type POResponse struct {
 	Notes                    *string                    `json:"notes,omitempty"`
 	Items                    []POItemResponse           `json:"items,omitempty"`
 	AdditionalCosts          []POAdditionalCostResponse `json:"additional_costs,omitempty"`
+	PaymentTerms             []POPaymentTermResponse    `json:"payment_terms,omitempty"`
 	CreatedAt                time.Time                  `json:"created_at"`
 	CreatedBy                string                     `json:"created_by"`
 	UpdatedAt                time.Time                  `json:"updated_at"`
@@ -309,6 +335,31 @@ func ToPOResponse(p *PurchaseOrder) POResponse {
 		}
 	}
 
+	payTerms := make([]POPaymentTermResponse, len(p.PaymentTerms))
+	for i := range p.PaymentTerms {
+		pt := &p.PaymentTerms[i]
+		var dueStr *string
+		if pt.DueDate != nil {
+			s := pt.DueDate.Format("2006-01-02")
+			dueStr = &s
+		}
+		trig := pt.DueTrigger
+		if trig == "" {
+			trig = PaymentTermTriggerAfterInvoice
+		}
+		payTerms[i] = POPaymentTermResponse{
+			ID:           pt.ID,
+			TermSequence: pt.TermSequence,
+			TermName:     pt.TermName,
+			Percentage:   pt.Percentage,
+			Amount:       pt.Amount,
+			DueTrigger:   trig,
+			DueDays:      pt.DueDays,
+			DueDate:      dueStr,
+			Notes:        pt.Notes,
+		}
+	}
+
 	purchaseType := p.PurchaseType
 	if purchaseType == "" {
 		purchaseType = PurchaseTypeRoutine
@@ -365,6 +416,7 @@ func ToPOResponse(p *PurchaseOrder) POResponse {
 		Notes:                    p.Notes,
 		Items:                    items,
 		AdditionalCosts:          addCosts,
+		PaymentTerms:             payTerms,
 		CreatedAt:                p.CreatedAt,
 		CreatedBy:                p.CreatedBy,
 		UpdatedAt:                p.UpdatedAt,

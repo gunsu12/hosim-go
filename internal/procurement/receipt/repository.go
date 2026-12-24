@@ -40,7 +40,16 @@ type Repository interface {
 	UpdateReturnStatus(ctx context.Context, ret *PurchaseReturn) error
 	UpdateReturnCreditApplication(ctx context.Context, ret *PurchaseReturn) error
 	UpdateReturnReplacementProgress(ctx context.Context, ret *PurchaseReturn) error
+	UpdateReturnRefundProgress(ctx context.Context, ret *PurchaseReturn) error
 	UpdateReturnCreditNoteMeta(ctx context.Context, ret *PurchaseReturn) error
+
+	NextRefundNumber(ctx context.Context, date time.Time) (string, error)
+	CreateReturnRefund(ctx context.Context, rf *PurchaseReturnRefund) error
+	UpdateReturnRefundJournal(ctx context.Context, rf *PurchaseReturnRefund) error
+	FindReturnRefundByIDForUpdate(ctx context.Context, id string) (*PurchaseReturnRefund, error)
+	FindReturnRefundByIdempotencyKey(ctx context.Context, key string) (*PurchaseReturnRefund, error)
+	FindReturnRefundByVoidIdempotencyKey(ctx context.Context, key string) (*PurchaseReturnRefund, error)
+	UpdateReturnRefundVoided(ctx context.Context, rf *PurchaseReturnRefund) error
 }
 
 type gormRepository struct {
@@ -247,7 +256,12 @@ func (r *gormRepository) CreateReturn(ctx context.Context, ret *PurchaseReturn) 
 
 func (r *gormRepository) FindReturnByID(ctx context.Context, id string) (*PurchaseReturn, error) {
 	var ret PurchaseReturn
-	err := r.conn(ctx).Preload("Items").First(&ret, "id = ?", id).Error
+	err := r.conn(ctx).
+		Preload("Items").
+		Preload("Refunds", func(db *gorm.DB) *gorm.DB {
+			return db.Order("created_at ASC")
+		}).
+		First(&ret, "id = ?", id).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrReturnNotFound
@@ -399,6 +413,74 @@ func (r *gormRepository) UpdateReturnReplacementProgress(ctx context.Context, re
 		Where("id = ?", ret.ID).
 		Select("replaced_amount", "settlement_status", "updated_at", "updated_by").
 		Updates(ret).Error
+}
+
+func (r *gormRepository) UpdateReturnRefundProgress(ctx context.Context, ret *PurchaseReturn) error {
+	return r.conn(ctx).
+		Model(&PurchaseReturn{}).
+		Where("id = ?", ret.ID).
+		Select("refunded_amount", "settlement_status", "updated_at", "updated_by").
+		Updates(ret).Error
+}
+
+func (r *gormRepository) NextRefundNumber(ctx context.Context, date time.Time) (string, error) {
+	return procurement.NextDocumentNumber(ctx, r.db, "RRF", date)
+}
+
+func (r *gormRepository) CreateReturnRefund(ctx context.Context, rf *PurchaseReturnRefund) error {
+	return r.conn(ctx).Create(rf).Error
+}
+
+func (r *gormRepository) UpdateReturnRefundJournal(ctx context.Context, rf *PurchaseReturnRefund) error {
+	return r.conn(ctx).
+		Model(&PurchaseReturnRefund{}).
+		Where("id = ?", rf.ID).
+		Select("journal_entry_id").
+		Updates(rf).Error
+}
+
+func (r *gormRepository) FindReturnRefundByIDForUpdate(ctx context.Context, id string) (*PurchaseReturnRefund, error) {
+	var rf PurchaseReturnRefund
+	err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&rf, "id = ?", id).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrRefundNotFound
+		}
+		return nil, err
+	}
+	return &rf, nil
+}
+
+func (r *gormRepository) FindReturnRefundByIdempotencyKey(ctx context.Context, key string) (*PurchaseReturnRefund, error) {
+	var rf PurchaseReturnRefund
+	err := r.conn(ctx).Where("idempotency_key = ?", key).First(&rf).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrRefundNotFound
+		}
+		return nil, err
+	}
+	return &rf, nil
+}
+
+func (r *gormRepository) FindReturnRefundByVoidIdempotencyKey(ctx context.Context, key string) (*PurchaseReturnRefund, error) {
+	var rf PurchaseReturnRefund
+	err := r.conn(ctx).Where("void_idempotency_key = ?", key).First(&rf).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrRefundNotFound
+		}
+		return nil, err
+	}
+	return &rf, nil
+}
+
+func (r *gormRepository) UpdateReturnRefundVoided(ctx context.Context, rf *PurchaseReturnRefund) error {
+	return r.conn(ctx).
+		Model(&PurchaseReturnRefund{}).
+		Where("id = ? AND status = ?", rf.ID, RefundStatusPosted).
+		Select("status", "void_idempotency_key", "reversal_journal_entry_id", "voided_at", "voided_by", "void_reason", "updated_at", "updated_by").
+		Updates(rf).Error
 }
 
 func (r *gormRepository) UpdateReturnCreditNoteMeta(ctx context.Context, ret *PurchaseReturn) error {

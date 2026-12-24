@@ -1,0 +1,15 @@
+meta {
+  name: List Expiring Batches
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/inventory/batches/expiring?days=90&include_expired=true&only_active=true&page=1&limit=20
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}

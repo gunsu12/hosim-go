@@ -59,6 +59,50 @@ func TestGORMColumnNamesMatchMigrations(t *testing.T) {
 				"idempotency_key", "operation", "reference_id", "response_payload", "created_at",
 			},
 		},
+		{
+			name:      "inventory.StockOpname",
+			model:     &inventory.StockOpname{},
+			wantTable: "stock_opnames",
+			wantColumns: []string{
+				"id", "opname_number", "opname_type", "storage_id", "opname_date",
+				"contra_coa_code", "reason", "total_variance_value", "status",
+				"idempotency_key", "journal_entry_id", "posted_at", "posted_by",
+				"cancelled_at", "cancelled_by", "cancel_reason",
+				"created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by",
+			},
+		},
+		{
+			name:      "inventory.StockOpnameItem",
+			model:     &inventory.StockOpnameItem{},
+			wantTable: "stock_opname_items",
+			wantColumns: []string{
+				"id", "stock_opname_id", "item_id", "batch_number", "expired_date",
+				"system_qty", "physical_qty", "variance_qty", "unit_hna", "unit_cost",
+				"variance_value", "stock_balance_id", "stock_batch_id", "stock_movement_id", "notes",
+			},
+		},
+		{
+			name:      "inventory.StockTransferRequest",
+			model:     &inventory.StockTransferRequest{},
+			wantTable: "stock_transfer_requests",
+			wantColumns: []string{
+				"id", "request_number", "from_storage_id", "to_storage_id", "request_date",
+				"priority", "status", "notes", "idempotency_key",
+				"submitted_at", "submitted_by", "approved_at", "approved_by",
+				"fulfilled_at", "fulfilled_by", "rejected_at", "rejected_by", "rejection_reason",
+				"cancelled_at", "cancelled_by", "cancel_reason",
+				"created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by",
+			},
+		},
+		{
+			name:      "inventory.StockTransferRequestItem",
+			model:     &inventory.StockTransferRequestItem{},
+			wantTable: "stock_transfer_request_items",
+			wantColumns: []string{
+				"id", "transfer_request_id", "item_id", "requested_qty",
+				"approved_qty", "fulfilled_qty", "notes",
+			},
+		},
 
 		// Migration 00021: procurement
 		{
@@ -151,6 +195,15 @@ func TestGORMColumnNamesMatchMigrations(t *testing.T) {
 			},
 		},
 		{
+			name:      "purchaseorder.PurchaseOrderPaymentTerm",
+			model:     &purchaseorder.PurchaseOrderPaymentTerm{},
+			wantTable: "purchase_order_payment_terms",
+			wantColumns: []string{
+				"id", "purchase_order_id", "term_sequence", "term_name", "percentage",
+				"amount", "due_trigger", "due_days", "due_date", "notes", "created_at",
+			},
+		},
+		{
 			name:      "receipt.GoodsReceipt",
 			model:     &receipt.GoodsReceipt{},
 			wantTable: "goods_receipts",
@@ -184,7 +237,7 @@ func TestGORMColumnNamesMatchMigrations(t *testing.T) {
 				"id", "return_number", "supplier_id", "goods_receipt_id", "storage_id",
 				"return_date", "reason", "resolution_type", "settlement_status",
 				"vendor_credit_note_number", "tax_return_note_number", "credit_coa_code",
-				"subtotal", "tax_amount", "total_amount", "applied_credit_amount", "replaced_amount", "status",
+				"subtotal", "tax_amount", "total_amount", "applied_credit_amount", "replaced_amount", "refunded_amount", "status",
 				"idempotency_key", "journal_entry_id", "posted_at", "posted_by",
 				"cancelled_at", "cancelled_by", "cancel_reason", "created_at", "created_by",
 				"updated_at", "updated_by", "deleted_at", "deleted_by",
@@ -198,6 +251,18 @@ func TestGORMColumnNamesMatchMigrations(t *testing.T) {
 				"id", "purchase_return_id", "grn_item_id", "item_id", "unit_id", "unit_name",
 				"conversion_factor", "return_qty", "base_qty", "batch_number", "expired_date",
 				"unit_hpp_snapshot", "tax_percent", "tax_amount", "line_total", "stock_batch_id", "stock_movement_id",
+			},
+		},
+		{
+			name:      "receipt.PurchaseReturnRefund",
+			model:     &receipt.PurchaseReturnRefund{},
+			wantTable: "purchase_return_refunds",
+			wantColumns: []string{
+				"id", "purchase_return_id", "refund_number", "refund_date", "payment_method",
+				"treasury_coa_code", "reference_number", "amount", "notes", "status",
+				"idempotency_key", "void_idempotency_key", "journal_entry_id", "reversal_journal_entry_id",
+				"voided_at", "voided_by", "void_reason", "created_at", "created_by",
+				"updated_at", "updated_by", "deleted_at",
 			},
 		},
 		{

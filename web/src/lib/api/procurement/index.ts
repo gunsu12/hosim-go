@@ -33,6 +33,9 @@ import type {
   CreateDonationGRNDTO,
   CreateReplacementGRNDTO,
   ReturnRecord,
+  ReturnRefundRecord,
+  RecordReturnRefundDTO,
+  VoidReturnRefundDTO,
   CreateReturnDTO,
   UpdateReturnDTO,
   UpdateReturnCreditNoteDTO,
@@ -41,6 +44,7 @@ import type {
   CreateInvoiceDTO,
   InvoiceListParams,
   ProcurementPaginatedResult,
+  ProcurementReportSummary,
 } from '../../types/procurement';
 
 function defaultMeta(len: number, page = 1, limit = 20): InventoryPaginationMeta {
@@ -556,6 +560,49 @@ export async function cancelPurchaseReturn(id: string, reason?: string): Promise
     method: 'POST',
     body: JSON.stringify({ reason: reason || '' }),
   });
+  return res.data;
+}
+
+export async function recordReturnRefund(
+  returnId: string,
+  payload: RecordReturnRefundDTO,
+): Promise<ReturnRefundRecord> {
+  const res = await authFetch<ReturnRefundRecord>(
+    `/procurement/returns/${encodeURIComponent(returnId)}/refunds`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+  return res.data;
+}
+
+export async function voidReturnRefund(
+  returnId: string,
+  refundId: string,
+  payload: VoidReturnRefundDTO,
+): Promise<ReturnRefundRecord> {
+  const res = await authFetch<ReturnRefundRecord>(
+    `/procurement/returns/${encodeURIComponent(returnId)}/refunds/${encodeURIComponent(refundId)}/void`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+  return res.data;
+}
+
+export async function getProcurementReportSummary(params?: {
+  from?: string;
+  to?: string;
+  supplier_id?: string;
+}): Promise<ProcurementReportSummary> {
+  const q = new URLSearchParams();
+  if (params?.from) q.set('from', params.from);
+  if (params?.to) q.set('to', params.to);
+  if (params?.supplier_id) q.set('supplier_id', params.supplier_id);
+  const qs = q.toString() ? `?${q.toString()}` : '';
+  const res = await authFetch<ProcurementReportSummary>(`/procurement/reports/summary${qs}`);
   return res.data;
 }
 

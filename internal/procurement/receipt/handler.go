@@ -73,6 +73,8 @@ func (h *Handler) RegisterRoutes(router *gin.RouterGroup) {
 		rets.PATCH("/:id/credit-note", middleware.RequireAnyPermission("procurement:return:update", "procurement:return:create", "procurement:return:post"), h.UpdateReturnCreditNoteMeta)
 		rets.POST("/:id/post", middleware.RequirePermission("procurement:return:post"), h.PostReturn)
 		rets.POST("/:id/cancel", middleware.RequirePermission("procurement:return:cancel"), h.CancelReturn)
+		rets.POST("/:id/refunds", middleware.RequireAnyPermission("procurement:return:refund", "procurement:return:post"), h.RecordReturnRefund)
+		rets.POST("/:id/refunds/:refund_id/void", middleware.RequireAnyPermission("procurement:return:refund", "procurement:return:post"), h.VoidReturnRefund)
 	}
 }
 
@@ -280,11 +282,40 @@ func (h *Handler) CancelReturn(c *gin.Context) {
 	response.Success(c, http.StatusOK, "Draf retur pembelian berhasil dibatalkan", res)
 }
 
+func (h *Handler) RecordReturnRefund(c *gin.Context) {
+	var req RecordReturnRefundRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Format request penerimaan refund tidak valid", nil)
+		return
+	}
+	res, err := h.service.RecordReturnRefund(enrichAuditContext(c), c.Param("id"), req, getOperator(c))
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	response.Success(c, http.StatusCreated, "Penerimaan dana refund retur berhasil dicatat", res)
+}
+
+func (h *Handler) VoidReturnRefund(c *gin.Context) {
+	var req VoidReturnRefundRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "Format request pembatalan refund tidak valid", nil)
+		return
+	}
+	res, err := h.service.VoidReturnRefund(enrichAuditContext(c), c.Param("id"), c.Param("refund_id"), req, getOperator(c))
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, "Penerimaan dana refund berhasil dibatalkan", res)
+}
+
 func (h *Handler) handleError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, ErrGRNNotFound),
 		errors.Is(err, ErrGRNItemNotFound),
 		errors.Is(err, ErrReturnNotFound),
+		errors.Is(err, ErrRefundNotFound),
 		errors.Is(err, purchaseorder.ErrPONotFound),
 		errors.Is(err, purchaseorder.ErrPOItemNotFound),
 		errors.Is(err, supplier.ErrSupplierNotFound):
@@ -304,6 +335,9 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		errors.Is(err, ErrCreditNoteBalanceExceeded),
 		errors.Is(err, ErrReturnNotReplacement),
 		errors.Is(err, ErrReplacementAmountExceeded),
+		errors.Is(err, ErrReturnNotCashRefund),
+		errors.Is(err, ErrRefundAmountExceeded),
+		errors.Is(err, ErrRefundInvalidTransition),
 		errors.Is(err, purchaseorder.ErrPOOverReceive),
 		errors.Is(err, purchaseorder.ErrPOOverReturn),
 		errors.Is(err, purchaseorder.ErrPONotReceivable),
@@ -313,7 +347,8 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		errors.Is(err, procurement.ErrBatchNotFoundForReturn),
 		errors.Is(err, procurement.ErrDuplicateIdempotencyKey),
 		errors.Is(err, procurement.ErrAccountNotPostable),
-		errors.Is(err, procurement.ErrInvalidAccountType):
+		errors.Is(err, procurement.ErrInvalidAccountType),
+		errors.Is(err, procurement.ErrInvalidTreasuryAccount):
 		response.Error(c, http.StatusUnprocessableEntity, err.Error(), nil)
 	case errors.Is(err, ErrGRNEmptyItems),
 		errors.Is(err, ErrReturnEmptyItems),
@@ -322,6 +357,10 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		errors.Is(err, ErrInvalidReceiptType),
 		errors.Is(err, ErrInvalidReturnResolution),
 		errors.Is(err, ErrInvalidReturnTax),
+		errors.Is(err, ErrInvalidPaymentMethod),
+		errors.Is(err, ErrReferenceNumberRequired),
+		errors.Is(err, ErrInvalidRefundAmount),
+		errors.Is(err, ErrRefundDateInvalid),
 		errors.Is(err, ErrInvalidAdditionalCost),
 		errors.Is(err, ErrIdempotencyRequired),
 		errors.Is(err, ErrInvalidQuantity),

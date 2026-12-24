@@ -30,6 +30,7 @@
     PURCHASE_TYPE_LABEL,
     DELIVERY_TERM_LABEL,
     formatIDR,
+    formatPaymentTermDue,
     getBaseUnitName,
     extractPOPRNumbers,
   } from './poHelpers';
@@ -694,6 +695,42 @@
           </tfoot>
         </table>
       </div>
+
+      {#if selectedPO.use_installment_terms && (selectedPO.payment_terms?.length ?? 0) > 0}
+        <div class="rounded-xl border border-[#e1e5ea] dark:border-[#353738] bg-white dark:bg-[#1e1f20] overflow-hidden">
+          <div class="px-3.5 py-2 bg-[#f8fafd] dark:bg-[#28292a] border-b border-[#e1e5ea] dark:border-[#353738] flex items-center justify-between">
+            <span class="font-semibold text-xs text-[#1f1f1f] dark:text-[#e3e3e3]">
+              Jadwal Termin Pembayaran ({selectedPO.payment_terms?.length} Tahap)
+            </span>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-xs text-left border-collapse">
+              <thead class="bg-[#f8fafd]/60 dark:bg-[#28292a]/60 border-b border-[#e1e5ea] dark:border-[#353738] text-[#444746] dark:text-[#c4c7c5]">
+                <tr>
+                  <th scope="col" class="px-3 py-1.5 w-10 text-center">#</th>
+                  <th scope="col" class="px-3 py-1.5">Nama Termin</th>
+                  <th scope="col" class="px-3 py-1.5 text-right">Porsi</th>
+                  <th scope="col" class="px-3 py-1.5 text-right">Nominal</th>
+                  <th scope="col" class="px-3 py-1.5">Pemicu / Jatuh Tempo</th>
+                  <th scope="col" class="px-3 py-1.5">Catatan</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-[#e1e5ea]/60 dark:divide-[#353738]">
+                {#each selectedPO.payment_terms || [] as pt (pt.id)}
+                  <tr>
+                    <td class="px-3 py-2 text-center font-mono font-bold text-[#0b57d0] dark:text-[#a8c7fa]">{pt.term_sequence}</td>
+                    <td class="px-3 py-2 font-semibold text-[#1f1f1f] dark:text-[#e3e3e3]">{pt.term_name}</td>
+                    <td class="px-3 py-2 text-right font-mono">{Number(pt.percentage).toFixed(2)}%</td>
+                    <td class="px-3 py-2 text-right font-mono font-semibold whitespace-nowrap">{formatIDR(pt.amount)}</td>
+                    <td class="px-3 py-2 whitespace-nowrap">{formatPaymentTermDue(pt)}</td>
+                    <td class="px-3 py-2 text-[#747775] dark:text-[#9aa0a6]">{pt.notes || '-'}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      {/if}
 
       <!-- Informasi Audit -->
       <div

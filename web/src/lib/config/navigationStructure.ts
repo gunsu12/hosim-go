@@ -331,6 +331,18 @@ export const navigationStructure: MenuItem[] = [
         badge: "Transfer",
         permission: "inventory:manage",
       },
+      {
+        id: "inventory-opnames",
+        label: "Stock Opname & Penyesuaian",
+        badge: "Opname",
+        permission: "inventory:read",
+      },
+      {
+        id: "inventory-expiring",
+        label: "Monitoring Near-Expiry",
+        badge: "ED",
+        permission: "inventory:read",
+      },
     ],
   },
   {
@@ -442,6 +454,12 @@ export const navigationStructure: MenuItem[] = [
         label: "Faktur & 3-Way Match",
         badge: "AP",
         permission: "procurement:invoice:read",
+      },
+      {
+        id: "procurement-reports",
+        label: "Laporan Ringkasan P2P",
+        badge: "Laporan",
+        permission: "procurement:po:read",
       },
     ],
   },

@@ -12,6 +12,15 @@ import type {
   InventoryPaginatedResult,
   InventoryPaginationMeta,
   ItemStockIntelligence,
+  ExpiringBatchRecord,
+  ExpiringBatchListParams,
+  StockBatchRecord,
+  OpnameRecord,
+  CreateOpnameDTO,
+  OpnameListParams,
+  TransferRequestRecord,
+  CreateTransferRequestDTO,
+  TransferRequestListParams,
 } from '../../types/inventory';
 
 function defaultMeta(len: number, page = 1, limit = 20): InventoryPaginationMeta {
@@ -111,4 +120,193 @@ export async function getStockIntelligence(params: {
     `/inventory/stock-intelligence?${q.toString()}`,
   );
   return res.data || {};
+}
+
+// ==================== Near-Expiry & Batch Status ====================
+export async function listExpiringBatches(
+  params?: ExpiringBatchListParams,
+): Promise<InventoryPaginatedResult<ExpiringBatchRecord>> {
+  const q = new URLSearchParams();
+  if (params?.storage_id) q.set('storage_id', params.storage_id);
+  if (params?.days !== undefined) q.set('days', String(params.days));
+  if (params?.include_expired !== undefined) q.set('include_expired', String(params.include_expired));
+  if (params?.only_active !== undefined) q.set('only_active', String(params.only_active));
+  if (params?.page) q.set('page', String(params.page));
+  if (params?.limit) q.set('limit', String(params.limit));
+  const qs = q.toString() ? `?${q.toString()}` : '';
+  const res = await authFetch<ExpiringBatchRecord[]>(`/inventory/batches/expiring${qs}`);
+  return {
+    data: res.data || [],
+    meta: res.meta || defaultMeta(res.data?.length || 0, params?.page, params?.limit),
+  };
+}
+
+export async function updateBatchStatus(
+  batchId: string,
+  payload: { is_active: boolean; reason: string },
+): Promise<StockBatchRecord> {
+  const res = await authFetch<StockBatchRecord>(
+    `/inventory/batches/${encodeURIComponent(batchId)}/status`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+  );
+  return res.data;
+}
+
+// ==================== Stock Opnames / Opening / Write-Off ====================
+export async function listStockOpnames(
+  params?: OpnameListParams,
+): Promise<InventoryPaginatedResult<OpnameRecord>> {
+  const q = new URLSearchParams();
+  if (params?.storage_id) q.set('storage_id', params.storage_id);
+  if (params?.opname_type) q.set('opname_type', params.opname_type);
+  if (params?.status) q.set('status', params.status);
+  if (params?.search) q.set('search', params.search);
+  if (params?.page) q.set('page', String(params.page));
+  if (params?.limit) q.set('limit', String(params.limit));
+  const qs = q.toString() ? `?${q.toString()}` : '';
+  const res = await authFetch<OpnameRecord[]>(`/inventory/opnames${qs}`);
+  return {
+    data: res.data || [],
+    meta: res.meta || defaultMeta(res.data?.length || 0, params?.page, params?.limit),
+  };
+}
+
+export async function getStockOpnameById(id: string): Promise<OpnameRecord> {
+  const res = await authFetch<OpnameRecord>(`/inventory/opnames/${encodeURIComponent(id)}`);
+  return res.data;
+}
+
+export async function createStockOpname(payload: CreateOpnameDTO): Promise<OpnameRecord> {
+  const res = await authFetch<OpnameRecord>('/inventory/opnames', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function updateStockOpname(id: string, payload: CreateOpnameDTO): Promise<OpnameRecord> {
+  const res = await authFetch<OpnameRecord>(`/inventory/opnames/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function postStockOpname(id: string, idempotencyKey: string): Promise<OpnameRecord> {
+  const res = await authFetch<OpnameRecord>(`/inventory/opnames/${encodeURIComponent(id)}/post`, {
+    method: 'POST',
+    body: JSON.stringify({ idempotency_key: idempotencyKey }),
+  });
+  return res.data;
+}
+
+export async function cancelStockOpname(id: string, reason?: string): Promise<OpnameRecord> {
+  const res = await authFetch<OpnameRecord>(`/inventory/opnames/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST',
+    body: JSON.stringify({ reason: reason || '' }),
+  });
+  return res.data;
+}
+
+// ==================== Stock Transfer Requests ====================
+export async function listTransferRequests(
+  params?: TransferRequestListParams,
+): Promise<InventoryPaginatedResult<TransferRequestRecord>> {
+  const q = new URLSearchParams();
+  if (params?.from_storage_id) q.set('from_storage_id', params.from_storage_id);
+  if (params?.to_storage_id) q.set('to_storage_id', params.to_storage_id);
+  if (params?.status) q.set('status', params.status);
+  if (params?.search) q.set('search', params.search);
+  if (params?.page) q.set('page', String(params.page));
+  if (params?.limit) q.set('limit', String(params.limit));
+  const qs = q.toString() ? `?${q.toString()}` : '';
+  const res = await authFetch<TransferRequestRecord[]>(`/inventory/transfer-requests${qs}`);
+  return {
+    data: res.data || [],
+    meta: res.meta || defaultMeta(res.data?.length || 0, params?.page, params?.limit),
+  };
+}
+
+export async function getTransferRequestById(id: string): Promise<TransferRequestRecord> {
+  const res = await authFetch<TransferRequestRecord>(
+    `/inventory/transfer-requests/${encodeURIComponent(id)}`,
+  );
+  return res.data;
+}
+
+export async function createTransferRequest(
+  payload: CreateTransferRequestDTO,
+): Promise<TransferRequestRecord> {
+  const res = await authFetch<TransferRequestRecord>('/inventory/transfer-requests', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function submitTransferRequest(id: string): Promise<TransferRequestRecord> {
+  const res = await authFetch<TransferRequestRecord>(
+    `/inventory/transfer-requests/${encodeURIComponent(id)}/submit`,
+    { method: 'POST' },
+  );
+  return res.data;
+}
+
+export async function approveTransferRequest(
+  id: string,
+  items?: Array<{ id: string; approved_qty: number | string }>,
+): Promise<TransferRequestRecord> {
+  const res = await authFetch<TransferRequestRecord>(
+    `/inventory/transfer-requests/${encodeURIComponent(id)}/approve`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ items: items || [] }),
+    },
+  );
+  return res.data;
+}
+
+export async function rejectTransferRequest(
+  id: string,
+  reason: string,
+): Promise<TransferRequestRecord> {
+  const res = await authFetch<TransferRequestRecord>(
+    `/inventory/transfer-requests/${encodeURIComponent(id)}/reject`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    },
+  );
+  return res.data;
+}
+
+export async function fulfillTransferRequest(
+  id: string,
+  idempotencyKey: string,
+): Promise<TransferRequestRecord> {
+  const res = await authFetch<TransferRequestRecord>(
+    `/inventory/transfer-requests/${encodeURIComponent(id)}/fulfill`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ idempotency_key: idempotencyKey }),
+    },
+  );
+  return res.data;
+}
+
+export async function cancelTransferRequest(
+  id: string,
+  reason?: string,
+): Promise<TransferRequestRecord> {
+  const res = await authFetch<TransferRequestRecord>(
+    `/inventory/transfer-requests/${encodeURIComponent(id)}/cancel`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ reason: reason || '' }),
+    },
+  );
+  return res.data;
 }

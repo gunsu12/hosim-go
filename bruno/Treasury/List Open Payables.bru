@@ -1,0 +1,15 @@
+meta {
+  name: List Open Payables
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/finance/payables/open?page=1&limit=20&only_overdue=false
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}

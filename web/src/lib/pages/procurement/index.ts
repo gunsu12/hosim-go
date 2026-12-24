@@ -10,3 +10,4 @@ export { default as DirectCashPurchasePage } from './DirectCashPurchasePage.svel
 export { default as DonationReceiptsPage } from './DonationReceiptsPage.svelte';
 export { default as PurchaseReturnsPage } from './PurchaseReturnsPage.svelte';
 export { default as PurchaseInvoicesPage } from './PurchaseInvoicesPage.svelte';
+export { default as ProcurementReportsPage } from './ProcurementReportsPage.svelte';

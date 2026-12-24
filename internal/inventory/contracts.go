@@ -21,6 +21,8 @@ const (
 	MovementTypeTransferIn        MovementType = "TRANSFER_IN"
 	MovementTypeTransferOut       MovementType = "TRANSFER_OUT"
 	MovementTypeOpnameAdjustment  MovementType = "OPNAME_ADJUSTMENT"
+	MovementTypeOpeningStock      MovementType = "OPENING_STOCK"
+	MovementTypeExpiredWriteOff   MovementType = "EXPIRED_WRITEOFF"
 )
 
 // IsValid memeriksa apakah nilai MovementType valid.
@@ -34,7 +36,9 @@ func (m MovementType) IsValid() bool {
 		MovementTypePurchaseReturn,
 		MovementTypeTransferIn,
 		MovementTypeTransferOut,
-		MovementTypeOpnameAdjustment:
+		MovementTypeOpnameAdjustment,
+		MovementTypeOpeningStock,
+		MovementTypeExpiredWriteOff:
 		return true
 	default:
 		return false
@@ -52,7 +56,10 @@ const (
 	ReferenceTypeReturnReplacement ReferenceType = "RETURN_REPLACEMENT"
 	ReferenceTypePOReturn          ReferenceType = "PO_RETURN"
 	ReferenceTypeTransfer          ReferenceType = "TRANSFER"
+	ReferenceTypeTransferRequest   ReferenceType = "TRANSFER_REQUEST"
 	ReferenceTypeOpname            ReferenceType = "OPNAME"
+	ReferenceTypeOpeningStock      ReferenceType = "OPENING_STOCK"
+	ReferenceTypeAdjustment        ReferenceType = "ADJUSTMENT"
 )
 
 // IsValid memeriksa apakah nilai ReferenceType valid.
@@ -65,7 +72,10 @@ func (r ReferenceType) IsValid() bool {
 		ReferenceTypeReturnReplacement,
 		ReferenceTypePOReturn,
 		ReferenceTypeTransfer,
-		ReferenceTypeOpname:
+		ReferenceTypeTransferRequest,
+		ReferenceTypeOpname,
+		ReferenceTypeOpeningStock,
+		ReferenceTypeAdjustment:
 		return true
 	default:
 		return false

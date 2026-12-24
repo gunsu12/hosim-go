@@ -323,6 +323,7 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		errors.Is(err, ErrPOInvalidCategory),
 		errors.Is(err, ErrPOInvalidPriceOrDiscount),
 		errors.Is(err, ErrPOInvalidAdditionalCost),
+		errors.Is(err, ErrPOInvalidPaymentTerms),
 		errors.Is(err, ErrPOInvalidEnum),
 		errors.Is(err, ErrPOReasonRequired),
 		errors.Is(err, supplier.ErrInvalidPaymentTerm),

@@ -60,7 +60,9 @@
   // Domain Inventory & Procurement Pages
   import {
     InventoryBalancesPage,
-    InventoryTransfersPage
+    InventoryTransfersPage,
+    InventoryOpnamesPage,
+    InventoryExpiringPage
   } from '$lib/pages/inventory';
   import {
     SuppliersPage,
@@ -74,7 +76,8 @@
     DirectCashPurchasePage,
     DonationReceiptsPage,
     PurchaseReturnsPage,
-    PurchaseInvoicesPage
+    PurchaseInvoicesPage,
+    ProcurementReportsPage
   } from '$lib/pages/procurement';
 
   // Inisialisasi langsung dari window.location.hash browser agar persisten saat di-refresh (F5)
@@ -353,6 +356,10 @@
           <InventoryBalancesPage onNavigate={(navId) => { activeNav = navId; }} />
         {:else if activeNav === 'inventory-transfers'}
           <InventoryTransfersPage />
+        {:else if activeNav === 'inventory-opnames'}
+          <InventoryOpnamesPage />
+        {:else if activeNav === 'inventory-expiring'}
+          <InventoryExpiringPage onNavigate={(navId) => { activeNav = navId; }} />
 
         <!-- 4.5 PROCUREMENT (P2P) DOMAIN MODULES -->
         {:else if activeNav === 'procurement-suppliers'}
@@ -379,6 +386,8 @@
           <PurchaseReturnsPage />
         {:else if activeNav === 'procurement-invoices'}
           <PurchaseInvoicesPage />
+        {:else if activeNav === 'procurement-reports'}
+          <ProcurementReportsPage />
 
         {:else if activeNav === 'billing-workspace'}
           <ModulePlaceholder

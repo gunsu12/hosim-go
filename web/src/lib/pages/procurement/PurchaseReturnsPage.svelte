@@ -17,6 +17,8 @@
     X,
     PackagePlus,
     Save,
+    Printer,
+    Banknote,
   } from '@lucide/svelte';
   import {
     listPurchaseReturns,
@@ -41,6 +43,8 @@
   import GRNLookupModal from '$lib/components/procurement/GRNLookupModal.svelte';
   import SupplierLookupModal from '$lib/components/procurement/SupplierLookupModal.svelte';
   import ReplacementGRNModal from '$lib/components/procurement/ReplacementGRNModal.svelte';
+  import ReturnPrintModal from '$lib/components/procurement/ReturnPrintModal.svelte';
+  import ReturnRefundModal from '$lib/components/procurement/ReturnRefundModal.svelte';
   import {
     localTodayISO,
     createIdempotencyKey,
@@ -192,6 +196,8 @@
   let editCNNo = $state('');
   let editTaxRetNo = $state('');
   let replacementOpen = $state(false);
+  let printOpen = $state(false);
+  let refundOpen = $state(false);
 
   const supplierMap = $derived(new Map(suppliers.map((s) => [s.id, s.name])));
   const storageMap = $derived(new Map(storages.map((s) => [s.id, s.name])));
@@ -979,6 +985,8 @@
             <div class="text-[11px] text-emerald-700 dark:text-emerald-400">Terpakai: {fmtIDR(selectedReturn.applied_credit_amount ?? 0)} • Sisa: {fmtIDR(selectedReturn.remaining_credit_amount ?? 0)}</div>
           {:else if rType === 'REPLACEMENT' && selectedReturn.status === 'POSTED'}
             <div class="text-[11px] text-sky-700 dark:text-sky-400">Diganti: {fmtIDR(selectedReturn.replaced_amount ?? 0)} • Sisa: {fmtIDR(selectedReturn.remaining_replacement_amount ?? 0)}</div>
+          {:else if rType === 'CASH_REFUND' && selectedReturn.status === 'POSTED'}
+            <div class="text-[11px] text-amber-700 dark:text-amber-400">Refund: {fmtIDR(selectedReturn.refunded_amount ?? 0)} • Sisa: {fmtIDR(selectedReturn.remaining_refund_amount ?? 0)}</div>
           {/if}
         </div>
       </div>
@@ -1052,6 +1060,11 @@
   {/if}
 
   {#snippet footer()}
+    {#if selectedReturn}
+      <M3Button variant="outlined" size="sm" onclick={() => (printOpen = true)}>
+        <Printer class="w-4 h-4" /><span>Cetak Nota Retur</span>
+      </M3Button>
+    {/if}
     {#if selectedReturn && selectedReturn.status === 'DRAFT'}
       {#if auth.hasPermission('procurement:return:cancel')}
         <M3Button variant="outlined" size="sm" disabled={isProcessing} onclick={handleCancelReturn}><XCircle class="w-4 h-4 text-rose-600" /><span>Batalkan</span></M3Button>
@@ -1066,6 +1079,10 @@
       <M3Button size="sm" onclick={() => (replacementOpen = true)}>
         <PackagePlus class="w-4 h-4" /><span>Terima Barang Pengganti</span>
       </M3Button>
+    {:else if selectedReturn && selectedReturn.status === 'POSTED' && selectedReturn.resolution_type === 'CASH_REFUND' && (auth.hasPermission('procurement:return:refund') || auth.hasPermission('procurement:return:post'))}
+      <M3Button size="sm" onclick={() => (refundOpen = true)}>
+        <Banknote class="w-4 h-4" /><span>{selectedReturn.settlement_status === 'REFUNDED' ? 'Riwayat Refund' : 'Terima Refund'}</span>
+      </M3Button>
     {/if}
   {/snippet}
 </M3Modal>
@@ -1077,4 +1094,26 @@
   {catalogItems}
   onClose={() => (replacementOpen = false)}
   onSuccess={handleReplacementSuccess}
+/>
+
+<ReturnPrintModal
+  isOpen={printOpen}
+  returnDoc={selectedReturn}
+  supplierName={selectedReturn ? (supplierMap.get(selectedReturn.supplier_id) || selectedReturn.supplier_id) : ''}
+  storageName={selectedReturn ? (storageMap.get(selectedReturn.storage_id) || selectedReturn.storage_id) : ''}
+  {catalogItems}
+  onClose={() => (printOpen = false)}
+/>
+
+<ReturnRefundModal
+  isOpen={refundOpen}
+  returnDoc={selectedReturn}
+  onClose={() => (refundOpen = false)}
+  onSuccess={async (msg) => {
+    showSuccess(msg);
+    if (selectedReturn) {
+      selectedReturn = await getPurchaseReturnById(selectedReturn.id);
+    }
+    await fetchReturns();
+  }}
 />

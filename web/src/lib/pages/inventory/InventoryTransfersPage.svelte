@@ -5,12 +5,14 @@
   import { getItems } from '$lib/api/catalog';
   import M3Button from '$lib/components/m3/M3Button.svelte';
   import M3Card from '$lib/components/m3/M3Card.svelte';
+  import TransferRequestsTab from './components/TransferRequestsTab.svelte';
   import { createIdempotencyKey } from '$lib/components/procurement/utils';
   import type { StorageRecord, TransferStockResult } from '$lib/types/inventory';
   import type { ItemSummaryRecord } from '$lib/types/master/item';
 
   let storages = $state<StorageRecord[]>([]);
   let items = $state<ItemSummaryRecord[]>([]);
+  let activeTab = $state<'direct' | 'requests'>('direct');
 
   let fromStorageId = $state('');
   let toStorageId = $state('');
@@ -99,20 +101,42 @@
   }
 </script>
 
-<div class="flex flex-col gap-5 max-w-3xl">
-  <div class="flex items-center gap-3">
-    <div class="w-11 h-11 rounded-2xl bg-amber-100 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
-      <ArrowLeftRight class="w-5 h-5" />
+<div class="flex flex-col gap-5 w-full max-w-6xl">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div class="flex items-center gap-3">
+      <div class="w-11 h-11 rounded-2xl bg-amber-100 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+        <ArrowLeftRight class="w-5 h-5" />
+      </div>
+      <div>
+        <h1 class="text-lg font-bold text-[#1f1f1f] dark:text-[#e3e3e3]">
+          Mutasi Stok Antar-Depo (FEFO)
+        </h1>
+        <p class="text-xs text-[#444746] dark:text-[#c4c7c5]">
+          Distribusi stok dari gudang utama ke depo pelayanan secara langsung atau melalui permintaan & persetujuan.
+        </p>
+      </div>
     </div>
-    <div>
-      <h1 class="text-lg font-bold text-[#1f1f1f] dark:text-[#e3e3e3]">
-        Mutasi Stok Antar-Depo (FEFO)
-      </h1>
-      <p class="text-xs text-[#444746] dark:text-[#c4c7c5]">
-        Distribusi stok dari gudang utama ke depo pelayanan secara FEFO dalam satu transaksi atomik tanpa mengganggu stok terbooking.
-      </p>
+    <div class="flex items-center gap-1.5">
+      <button
+        type="button"
+        class="px-3.5 h-9 rounded-full text-xs font-semibold cursor-pointer {activeTab === 'direct' ? 'bg-[#0b57d0] text-white dark:bg-[#a8c7fa] dark:text-[#062e6f]' : 'bg-[#f0f4f9] dark:bg-[#28292a] text-[#444746] dark:text-[#c4c7c5]'}"
+        onclick={() => (activeTab = 'direct')}
+      >
+        Transfer Langsung
+      </button>
+      <button
+        type="button"
+        class="px-3.5 h-9 rounded-full text-xs font-semibold cursor-pointer {activeTab === 'requests' ? 'bg-[#0b57d0] text-white dark:bg-[#a8c7fa] dark:text-[#062e6f]' : 'bg-[#f0f4f9] dark:bg-[#28292a] text-[#444746] dark:text-[#c4c7c5]'}"
+        onclick={() => (activeTab = 'requests')}
+      >
+        Permintaan Mutasi Depo
+      </button>
     </div>
   </div>
+
+  {#if activeTab === 'requests'}
+    <TransferRequestsTab {storages} catalogItems={items} />
+  {:else}
 
   {#if errorMsg}
     <div class="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-300 text-xs flex items-center gap-2">
@@ -238,4 +262,5 @@
       </div>
     </form>
   </M3Card>
+  {/if}
 </div>

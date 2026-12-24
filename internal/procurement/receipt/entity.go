@@ -77,6 +77,7 @@ const (
 	ReturnSettlementStatusPartiallyReplaced   ReturnSettlementStatus = "PARTIALLY_REPLACED"
 	ReturnSettlementStatusReplaced            ReturnSettlementStatus = "REPLACED"
 	ReturnSettlementStatusAwaitingRefund      ReturnSettlementStatus = "AWAITING_REFUND"
+	ReturnSettlementStatusPartiallyRefunded ReturnSettlementStatus = "PARTIALLY_REFUNDED"
 	ReturnSettlementStatusRefunded            ReturnSettlementStatus = "REFUNDED"
 	ReturnSettlementStatusSettled             ReturnSettlementStatus = "SETTLED"
 	ReturnSettlementStatusCancelled           ReturnSettlementStatus = "CANCELLED"
@@ -93,6 +94,7 @@ func (s ReturnSettlementStatus) IsValid() bool {
 		ReturnSettlementStatusPartiallyReplaced,
 		ReturnSettlementStatusReplaced,
 		ReturnSettlementStatusAwaitingRefund,
+		ReturnSettlementStatusPartiallyRefunded,
 		ReturnSettlementStatusRefunded,
 		ReturnSettlementStatusSettled,
 		ReturnSettlementStatusCancelled:
@@ -132,6 +134,14 @@ var (
 	ErrReturnNotReplacement      = errors.New("dokumen retur bukan bertipe Barang Pengganti (REPLACEMENT) atau sudah selesai diganti")
 	ErrReplacementAmountExceeded = errors.New("nilai penerimaan barang pengganti melebihi sisa nilai retur yang menunggu penggantian")
 	ErrInvalidReturnTax          = errors.New("persentase PPN retur tidak valid (harus 0-100 dan 0 untuk tipe REPLACEMENT)")
+	ErrReturnNotCashRefund       = errors.New("dokumen retur bukan bertipe Pengembalian Dana (CASH_REFUND)")
+	ErrRefundAmountExceeded      = errors.New("nominal refund melebihi sisa piutang refund retur")
+	ErrRefundNotFound            = errors.New("catatan penerimaan refund tidak ditemukan")
+	ErrRefundInvalidTransition   = errors.New("transisi status refund tidak diizinkan")
+	ErrInvalidPaymentMethod      = errors.New("metode pembayaran refund tidak valid (BANK_TRANSFER, CASH, GIRO_CHEQUE, atau VIRTUAL_ACCOUNT)")
+	ErrReferenceNumberRequired   = errors.New("nomor referensi bukti bayar wajib diisi untuk metode pembayaran non-tunai")
+	ErrInvalidRefundAmount       = errors.New("nominal refund harus lebih besar dari nol dan maksimal 2 angka desimal")
+	ErrRefundDateInvalid         = errors.New("tanggal refund tidak boleh mendahului tanggal retur atau melampaui hari ini")
 )
 
 // GoodsReceipt adalah header dokumen penerimaan barang / BAST (GRN, Pembelian Tunai, maupun Donasi/Hibah).
@@ -265,6 +275,7 @@ type PurchaseReturn struct {
 	TotalAmount            decimal.Decimal        `gorm:"type:numeric(18,2);not null;default:0"`
 	AppliedCreditAmount    decimal.Decimal        `gorm:"column:applied_credit_amount;type:numeric(18,2);not null;default:0"`
 	ReplacedAmount         decimal.Decimal        `gorm:"column:replaced_amount;type:numeric(18,2);not null;default:0"`
+	RefundedAmount         decimal.Decimal        `gorm:"column:refunded_amount;type:numeric(18,2);not null;default:0"`
 	Status                 DocStatus              `gorm:"size:20;not null;default:'DRAFT'"`
 	IdempotencyKey         *string                `gorm:"size:120"`
 	JournalEntryID         *string                `gorm:"size:36"`
@@ -280,7 +291,8 @@ type PurchaseReturn struct {
 	DeletedAt              gorm.DeletedAt         `gorm:"index"`
 	DeletedBy              *string                `gorm:"size:50"`
 
-	Items []PurchaseReturnItem `gorm:"foreignKey:PurchaseReturnID;references:ID"`
+	Items   []PurchaseReturnItem   `gorm:"foreignKey:PurchaseReturnID;references:ID"`
+	Refunds []PurchaseReturnRefund `gorm:"foreignKey:PurchaseReturnID;references:ID"`
 }
 
 // EffectiveResolutionType mengembalikan opsi penyelesaian retur efektif (default CREDIT_NOTE).
@@ -303,6 +315,15 @@ func (r *PurchaseReturn) RemainingCreditAmount() decimal.Decimal {
 // RemainingReplacementAmount mengembalikan sisa nilai retur barang pengganti yang belum diterima kembali.
 func (r *PurchaseReturn) RemainingReplacementAmount() decimal.Decimal {
 	rem := r.TotalAmount.Sub(r.ReplacedAmount)
+	if rem.IsNegative() {
+		return decimal.Zero
+	}
+	return rem
+}
+
+// RemainingRefundAmount mengembalikan sisa piutang refund yang belum diterima dari pemasok.
+func (r *PurchaseReturn) RemainingRefundAmount() decimal.Decimal {
+	rem := r.TotalAmount.Sub(r.RefundedAmount)
 	if rem.IsNegative() {
 		return decimal.Zero
 	}
@@ -352,6 +373,53 @@ func (PurchaseReturnItem) TableName() string {
 func (i *PurchaseReturnItem) BeforeCreate(_ *gorm.DB) error {
 	if i.ID == "" {
 		i.ID = uuid.NewV7().String()
+	}
+	return nil
+}
+
+// RefundStatus merepresentasikan status catatan penerimaan dana refund dari pemasok.
+type RefundStatus string
+
+const (
+	RefundStatusPosted RefundStatus = "POSTED"
+	RefundStatusVoided RefundStatus = "VOIDED"
+)
+
+// PurchaseReturnRefund mencatat penerimaan dana tunai/transfer dari pemasok untuk menyelesaikan piutang refund (1129).
+type PurchaseReturnRefund struct {
+	ID                     string          `gorm:"primaryKey;size:36"`
+	PurchaseReturnID       string          `gorm:"column:purchase_return_id;size:36;not null;index"`
+	RefundNumber           string          `gorm:"column:refund_number;size:50;not null"`
+	RefundDate             time.Time       `gorm:"column:refund_date;type:date;not null"`
+	PaymentMethod          string          `gorm:"column:payment_method;size:30;not null"`
+	TreasuryCOACode        string          `gorm:"column:treasury_coa_code;size:50;not null"`
+	ReferenceNumber        *string         `gorm:"column:reference_number;size:100"`
+	Amount                 decimal.Decimal `gorm:"column:amount;type:numeric(18,2);not null"`
+	Notes                  *string         `gorm:"column:notes;type:text"`
+	Status                 RefundStatus    `gorm:"column:status;size:20;not null;default:'POSTED'"`
+	IdempotencyKey         *string         `gorm:"column:idempotency_key;size:120"`
+	VoidIdempotencyKey     *string         `gorm:"column:void_idempotency_key;size:120"`
+	JournalEntryID         *string         `gorm:"column:journal_entry_id;size:36"`
+	ReversalJournalEntryID *string         `gorm:"column:reversal_journal_entry_id;size:36"`
+	VoidedAt               *time.Time      `gorm:"column:voided_at;type:timestamptz"`
+	VoidedBy               *string         `gorm:"column:voided_by;size:50"`
+	VoidReason             *string         `gorm:"column:void_reason;type:text"`
+	CreatedAt              time.Time       `gorm:"column:created_at;not null;default:CURRENT_TIMESTAMP"`
+	CreatedBy              string          `gorm:"column:created_by;size:50;not null;default:'SYSTEM'"`
+	UpdatedAt              time.Time       `gorm:"column:updated_at;not null;default:CURRENT_TIMESTAMP"`
+	UpdatedBy              string          `gorm:"column:updated_by;size:50;not null;default:'SYSTEM'"`
+	DeletedAt              gorm.DeletedAt  `gorm:"column:deleted_at;index"`
+}
+
+// TableName mengembalikan nama tabel purchase_return_refunds.
+func (PurchaseReturnRefund) TableName() string {
+	return "purchase_return_refunds"
+}
+
+// BeforeCreate mengisi UUID v7 jika belum diset.
+func (r *PurchaseReturnRefund) BeforeCreate(_ *gorm.DB) error {
+	if r.ID == "" {
+		r.ID = uuid.NewV7().String()
 	}
 	return nil
 }

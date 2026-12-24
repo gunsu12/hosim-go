@@ -3,6 +3,7 @@ import type {
   BudgetCategory,
   DeliveryTerm,
   OrderCategory,
+  PaymentTermTrigger,
   POCloseReasonCode,
   PORecord,
   POStatus,
@@ -34,6 +35,68 @@ export interface POAdditionalCostDraft {
   description: string;
   amount: string;
   coa_code?: string;
+}
+
+export interface POPaymentTermDraft {
+  uid: string;
+  term_name: string;
+  percentage: string;
+  due_trigger: PaymentTermTrigger;
+  due_days: string;
+  due_date: string;
+  notes: string;
+}
+
+export const PAYMENT_TERM_TRIGGER_LABEL: Record<PaymentTermTrigger, string> = {
+  ON_PO_ISSUE: 'Saat PO Terbit',
+  ON_DELIVERY: 'Saat Barang Diterima (GRN)',
+  AFTER_INVOICE: 'Setelah Faktur Diterima',
+  FIXED_DATE: 'Tanggal Tertentu',
+};
+
+export const PAYMENT_TERM_TRIGGER_OPTIONS: { value: PaymentTermTrigger; label: string }[] = [
+  { value: 'ON_PO_ISSUE', label: 'Saat PO Terbit' },
+  { value: 'ON_DELIVERY', label: 'Saat Barang Diterima (GRN)' },
+  { value: 'AFTER_INVOICE', label: 'Setelah Faktur Diterima' },
+  { value: 'FIXED_DATE', label: 'Tanggal Tertentu' },
+];
+
+export function formatPaymentTermDue(term: {
+  due_trigger: PaymentTermTrigger;
+  due_days: number | string;
+  due_date?: string;
+}): string {
+  if (term.due_trigger === 'FIXED_DATE') {
+    return term.due_date ? `Jatuh tempo ${term.due_date}` : 'Tanggal tertentu';
+  }
+  const days = Number(term.due_days || 0);
+  const base = PAYMENT_TERM_TRIGGER_LABEL[term.due_trigger] || term.due_trigger;
+  return days > 0 ? `${base} + ${days} hari` : base;
+}
+
+export function createPaymentTermUID(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `pt-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+export function computePaymentTermAmounts(
+  terms: { percentage: string | number }[],
+  grandTotal: number,
+): number[] {
+  if (terms.length === 0) return [];
+  const roundedTotal = Math.round((Number(grandTotal) || 0) * 100) / 100;
+  let allocated = 0;
+  return terms.map((t, idx) => {
+    if (idx === terms.length - 1) {
+      return Math.round((roundedTotal - allocated) * 100) / 100;
+    }
+    const pct = Number(t.percentage || 0);
+    const amt = Math.round(((roundedTotal * pct) / 100) * 100) / 100;
+    allocated += amt;
+    return amt;
+  });
 }
 
 export function createEmptyPOLine(): POFormLineItem {

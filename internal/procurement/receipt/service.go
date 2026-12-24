@@ -109,6 +109,8 @@ type Service interface {
 	ListReturns(ctx context.Context, params ListParams) ([]ReturnResponse, int64, error)
 	PostReturn(ctx context.Context, id string, idempotencyKey string, actor string) (*ReturnResponse, error)
 	CancelReturn(ctx context.Context, id string, reason string, actor string) (*ReturnResponse, error)
+	RecordReturnRefund(ctx context.Context, returnID string, req RecordReturnRefundRequest, actor string) (*ReturnRefundResponse, error)
+	VoidReturnRefund(ctx context.Context, returnID string, refundID string, req VoidReturnRefundRequest, actor string) (*ReturnRefundResponse, error)
 }
 
 // ServiceOption mengonfigurasi dependensi opsional untuk Receipt Service.
@@ -1786,6 +1788,255 @@ func (s *service) CancelReturn(ctx context.Context, id string, reason string, ac
 		return nil, err
 	}
 	res := ToReturnResponse(updated)
+	return &res, nil
+}
+
+func isValidRefundPaymentMethod(m string) bool {
+	switch m {
+	case "BANK_TRANSFER", "CASH", "GIRO_CHEQUE", "VIRTUAL_ACCOUNT":
+		return true
+	default:
+		return false
+	}
+}
+
+// RecordReturnRefund mencatat penerimaan dana refund dari pemasok untuk menyelesaikan piutang refund (1129).
+func (s *service) RecordReturnRefund(ctx context.Context, returnID string, req RecordReturnRefundRequest, actor string) (*ReturnRefundResponse, error) {
+	cleanKey := strings.TrimSpace(req.IdempotencyKey)
+	if cleanKey == "" {
+		return nil, ErrIdempotencyRequired
+	}
+	if !req.Amount.IsPositive() || !req.Amount.Equal(req.Amount.Round(2)) {
+		return nil, ErrInvalidRefundAmount
+	}
+	method := strings.ToUpper(strings.TrimSpace(req.PaymentMethod))
+	if !isValidRefundPaymentMethod(method) {
+		return nil, ErrInvalidPaymentMethod
+	}
+	refNo := trimPtr(req.ReferenceNumber)
+	if method != "CASH" && refNo == nil {
+		return nil, ErrReferenceNumberRequired
+	}
+	refundDate, err := parseDate(req.RefundDate)
+	if err != nil {
+		return nil, err
+	}
+	nowUTC := time.Now().UTC()
+	today := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC)
+	if refundDate.After(today) {
+		return nil, ErrRefundDateInvalid
+	}
+
+	treasuryCode := strings.TrimSpace(req.TreasuryCOACode)
+	if s.accountVerifier != nil {
+		acc, err := s.accountVerifier.ResolvePostableAccountByCode(ctx, treasuryCode)
+		if err != nil {
+			return nil, err
+		}
+		if acc.AccountType != enums.AccountTypeAsset || !acc.IsTreasuryAccount {
+			return nil, fmt.Errorf("%w: akun '%s' bukan akun kas/bank treasury", procurement.ErrInvalidTreasuryAccount, treasuryCode)
+		}
+	}
+
+	op := normalizeActor(actor)
+	var saved *PurchaseReturnRefund
+
+	if err := s.runInTx(ctx, func(txCtx context.Context) error {
+		existing, err := s.repo.FindReturnRefundByIdempotencyKey(txCtx, cleanKey)
+		if err == nil && existing != nil {
+			if existing.PurchaseReturnID != returnID {
+				return procurement.ErrDuplicateIdempotencyKey
+			}
+			saved = existing
+			return nil
+		}
+		if err != nil && !errors.Is(err, ErrRefundNotFound) {
+			return err
+		}
+
+		ret, err := s.repo.FindReturnByIDForUpdate(txCtx, returnID)
+		if err != nil {
+			return err
+		}
+		if ret.Status != DocStatusPosted {
+			return ErrReturnNotPosted
+		}
+		if ret.EffectiveResolutionType() != ReturnResolutionCashRefund {
+			return ErrReturnNotCashRefund
+		}
+		if ret.SettlementStatus != ReturnSettlementStatusAwaitingRefund && ret.SettlementStatus != ReturnSettlementStatusPartiallyRefunded {
+			return ErrReturnInvalidTransition
+		}
+		if refundDate.Before(ret.ReturnDate) {
+			return ErrRefundDateInvalid
+		}
+		rem := ret.RemainingRefundAmount()
+		if req.Amount.GreaterThan(rem) {
+			return fmt.Errorf("%w: diminta %s, tersisa %s", ErrRefundAmountExceeded, req.Amount.StringFixed(2), rem.StringFixed(2))
+		}
+
+		refundNumber, err := s.repo.NextRefundNumber(txCtx, refundDate)
+		if err != nil {
+			return err
+		}
+
+		now := time.Now().UTC()
+		rf := &PurchaseReturnRefund{
+			PurchaseReturnID: ret.ID,
+			RefundNumber:     refundNumber,
+			RefundDate:       refundDate,
+			PaymentMethod:    method,
+			TreasuryCOACode:  treasuryCode,
+			ReferenceNumber:  refNo,
+			Amount:           req.Amount.Round(2),
+			Notes:            trimPtr(req.Notes),
+			Status:           RefundStatusPosted,
+			IdempotencyKey:   &cleanKey,
+			CreatedAt:        now,
+			CreatedBy:        op,
+			UpdatedAt:        now,
+			UpdatedBy:        op,
+		}
+		if err := s.repo.CreateReturnRefund(txCtx, rf); err != nil {
+			if procurement.IsUniqueViolation(err) {
+				return procurement.ErrDuplicateIdempotencyKey
+			}
+			return err
+		}
+
+		jRef := refundNumber
+		if refNo != nil {
+			jRef = *refNo
+		}
+		creditCode := strings.TrimSpace(ret.CreditCOACode)
+		if creditCode == "" {
+			creditCode = defaultReturnRefundCOACode
+		}
+		jRes, err := s.postBalancedJournal(txCtx, refundDate,
+			fmt.Sprintf("Penerimaan Refund Retur %s (%s)", ret.ReturnNumber, refundNumber),
+			jRef, "rrf:"+cleanKey, "PURCHASE_RETURN_REFUND:"+rf.ID,
+			map[string]decimal.Decimal{treasuryCode: rf.Amount},
+			map[string]decimal.Decimal{creditCode: rf.Amount}, op)
+		if err != nil {
+			return err
+		}
+		rf.JournalEntryID = &jRes.JournalEntryID
+		if err := s.repo.UpdateReturnRefundJournal(txCtx, rf); err != nil {
+			return err
+		}
+
+		beforeRet := ToReturnResponse(ret)
+		ret.RefundedAmount = ret.RefundedAmount.Add(rf.Amount).Round(2)
+		if ret.RefundedAmount.GreaterThanOrEqual(ret.TotalAmount) {
+			ret.SettlementStatus = ReturnSettlementStatusRefunded
+		} else {
+			ret.SettlementStatus = ReturnSettlementStatusPartiallyRefunded
+		}
+		ret.UpdatedAt = now
+		ret.UpdatedBy = op
+		if err := s.repo.UpdateReturnRefundProgress(txCtx, ret); err != nil {
+			return err
+		}
+
+		saved = rf
+		return s.writeAudit(txCtx, op, "PURCHASE_RETURN_REFUND_POSTED", "PURCHASE_RETURN_REFUND", rf.ID, beforeRet, ToReturnRefundResponse(rf))
+	}); err != nil {
+		return nil, err
+	}
+
+	res := ToReturnRefundResponse(saved)
+	return &res, nil
+}
+
+// VoidReturnRefund membatalkan catatan penerimaan refund POSTED beserta reversal jurnal dan mengembalikan saldo piutang refund (1129).
+func (s *service) VoidReturnRefund(ctx context.Context, returnID string, refundID string, req VoidReturnRefundRequest, actor string) (*ReturnRefundResponse, error) {
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		return nil, ErrReturnReasonRequired
+	}
+	cleanKey := strings.TrimSpace(req.IdempotencyKey)
+	if cleanKey == "" {
+		return nil, ErrIdempotencyRequired
+	}
+	op := normalizeActor(actor)
+	var saved *PurchaseReturnRefund
+
+	if err := s.runInTx(ctx, func(txCtx context.Context) error {
+		existing, err := s.repo.FindReturnRefundByVoidIdempotencyKey(txCtx, cleanKey)
+		if err == nil && existing != nil {
+			if existing.ID != refundID || existing.PurchaseReturnID != returnID {
+				return procurement.ErrDuplicateIdempotencyKey
+			}
+			saved = existing
+			return nil
+		}
+		if err != nil && !errors.Is(err, ErrRefundNotFound) {
+			return err
+		}
+
+		ret, err := s.repo.FindReturnByIDForUpdate(txCtx, returnID)
+		if err != nil {
+			return err
+		}
+		rf, err := s.repo.FindReturnRefundByIDForUpdate(txCtx, refundID)
+		if err != nil {
+			return err
+		}
+		if rf.PurchaseReturnID != ret.ID {
+			return ErrRefundNotFound
+		}
+		if rf.Status != RefundStatusPosted {
+			return ErrRefundInvalidTransition
+		}
+
+		before := ToReturnRefundResponse(rf)
+		var revID *string
+		if rf.JournalEntryID != nil && *rf.JournalEntryID != "" && s.journalPort != nil {
+			revRes, err := s.journalPort.ReverseProcurementJournal(txCtx, *rf.JournalEntryID, fmt.Sprintf("Void refund %s: %s", rf.RefundNumber, reason), op)
+			if err != nil {
+				return err
+			}
+			revID = &revRes.JournalEntryID
+		}
+
+		now := time.Now().UTC()
+		rf.Status = RefundStatusVoided
+		rf.VoidIdempotencyKey = &cleanKey
+		rf.ReversalJournalEntryID = revID
+		rf.VoidedAt = &now
+		rf.VoidedBy = &op
+		rf.VoidReason = &reason
+		rf.UpdatedAt = now
+		rf.UpdatedBy = op
+		if err := s.repo.UpdateReturnRefundVoided(txCtx, rf); err != nil {
+			if procurement.IsUniqueViolation(err) {
+				return procurement.ErrDuplicateIdempotencyKey
+			}
+			return err
+		}
+
+		ret.RefundedAmount = ret.RefundedAmount.Sub(rf.Amount).Round(2)
+		if ret.RefundedAmount.IsNegative() {
+			ret.RefundedAmount = decimal.Zero
+		}
+		if ret.RefundedAmount.IsZero() {
+			ret.SettlementStatus = ReturnSettlementStatusAwaitingRefund
+		} else {
+			ret.SettlementStatus = ReturnSettlementStatusPartiallyRefunded
+		}
+		ret.UpdatedAt = now
+		ret.UpdatedBy = op
+		if err := s.repo.UpdateReturnRefundProgress(txCtx, ret); err != nil {
+			return err
+		}
+
+		saved = rf
+		return s.writeAudit(txCtx, op, "PURCHASE_RETURN_REFUND_VOIDED", "PURCHASE_RETURN_REFUND", rf.ID, before, ToReturnRefundResponse(rf))
+	}); err != nil {
+		return nil, err
+	}
+
+	res := ToReturnRefundResponse(saved)
 	return &res, nil
 }
 

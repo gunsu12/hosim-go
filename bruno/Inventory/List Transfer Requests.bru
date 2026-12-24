@@ -1,0 +1,15 @@
+meta {
+  name: List Transfer Requests
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/inventory/transfer-requests?page=1&limit=20&status=
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}

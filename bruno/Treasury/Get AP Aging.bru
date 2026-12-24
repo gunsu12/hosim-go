@@ -1,0 +1,15 @@
+meta {
+  name: Get AP Aging
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/finance/payables/aging?as_of_date=2026-12-23
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}

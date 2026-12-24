@@ -31,6 +31,7 @@ import (
 	treasurypersistence "hosim-go/internal/finance/treasury/persistence"
 	treasuryhttp "hosim-go/internal/finance/treasury/transport/http"
 	"hosim-go/internal/inventory"
+	inventoryadapter "hosim-go/internal/inventory/adapter"
 	"hosim-go/internal/middleware"
 	"hosim-go/internal/organization/department"
 	"hosim-go/internal/organization/referal"
@@ -43,6 +44,7 @@ import (
 	"hosim-go/internal/procurement/invoice"
 	"hosim-go/internal/procurement/purchaseorder"
 	"hosim-go/internal/procurement/receipt"
+	procreport "hosim-go/internal/procurement/report"
 	"hosim-go/internal/procurement/requisition"
 	"hosim-go/internal/procurement/supplier"
 	"hosim-go/migrations"
@@ -276,10 +278,19 @@ func main() {
 
 	// Logistik & Kartu Stok (Inventory)
 	inventoryRepo := inventory.NewRepository(db)
+	invCatalogAdapter := inventoryadapter.NewCatalogAdapter(getItemUC, itemProductLineService)
+	invStorageAdapter := inventoryadapter.NewStorageGormAdapter(db)
+	invAccountVerifier := inventoryadapter.NewAccountVerifierAdapter(accountService)
+	invJournalAdapter := inventoryadapter.NewAccountingJournalAdapter(journalService)
 	inventoryService := inventory.NewService(
 		inventoryRepo,
 		inventory.WithTransactionManager(txManager),
 		inventory.WithAuditWriter(auditWriter),
+		inventory.WithCatalogReader(invCatalogAdapter),
+		inventory.WithStorageChecker(invStorageAdapter),
+		inventory.WithAccountVerifier(invAccountVerifier),
+		inventory.WithAccountingJournalPort(invJournalAdapter),
+		inventory.WithMakerChecker(cfg.AccountingEnforceMakerChecker),
 	)
 	inventoryHandler := inventory.NewHandler(inventoryService)
 
@@ -359,6 +370,10 @@ func main() {
 		invoice.WithAuditWriter(auditWriter),
 	)
 	invoiceHandler := invoice.NewHandler(invoiceService)
+
+	procReportRepo := procreport.NewRepository(db)
+	procReportService := procreport.NewService(procReportRepo)
+	procReportHandler := procreport.NewHandler(procReportService)
 
 	// Keuangan & Treasury (AP Payment & Supplier Disbursement)
 	treasuryRepo := treasurypersistence.NewRepository(db)
@@ -480,6 +495,7 @@ func main() {
 			poHandler.RegisterRoutes(protected)
 			receiptHandler.RegisterRoutes(protected)
 			invoiceHandler.RegisterRoutes(protected)
+			procReportHandler.RegisterRoutes(protected)
 			treasuryHandler.RegisterRoutes(protected)
 		}
 	}

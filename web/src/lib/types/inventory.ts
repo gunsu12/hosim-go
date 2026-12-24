@@ -13,19 +13,26 @@ export type MovementType =
   | 'PURCHASE_RECEIPT'
   | 'DIRECT_PURCHASE'
   | 'DONATION_RECEIPT'
+  | 'RETURN_REPLACEMENT'
   | 'PURCHASE_RETURN'
   | 'TRANSFER_IN'
   | 'TRANSFER_OUT'
-  | 'OPNAME_ADJUSTMENT';
+  | 'OPNAME_ADJUSTMENT'
+  | 'OPENING_STOCK'
+  | 'EXPIRED_WRITEOFF';
 
 export type ReferenceType =
   | 'DISPENSING'
   | 'PO_RECEIPT'
   | 'DIRECT_PURCHASE'
   | 'DONATION_RECEIPT'
+  | 'RETURN_REPLACEMENT'
   | 'PO_RETURN'
   | 'TRANSFER'
-  | 'OPNAME';
+  | 'TRANSFER_REQUEST'
+  | 'OPNAME'
+  | 'OPENING_STOCK'
+  | 'ADJUSTMENT';
 
 export type DecimalValue = string | number;
 
@@ -135,4 +142,173 @@ export interface ItemStockIntelligence {
   min_stock: DecimalValue;
   max_stock: DecimalValue;
   avg_daily_usage: DecimalValue;
+}
+
+// ==================== Near-Expiry & Batch Status ====================
+export type ExpiryStatus = 'EXPIRED' | 'CRITICAL_30D' | 'WARNING_90D' | 'SAFE';
+
+export interface ExpiringBatchRecord {
+  batch_id: string;
+  stock_balance_id: string;
+  storage_id: string;
+  item_id: string;
+  batch_number: string;
+  expired_date: string;
+  days_until_expiry: number;
+  expiry_status: ExpiryStatus;
+  quantity: DecimalValue;
+  hna: DecimalValue;
+  purchase_price: DecimalValue;
+  stock_value: DecimalValue;
+  is_active: boolean;
+}
+
+export interface ExpiringBatchListParams {
+  storage_id?: string;
+  days?: number;
+  include_expired?: boolean;
+  only_active?: boolean;
+  page?: number;
+  limit?: number;
+}
+
+// ==================== Stock Opname / Opening / Write-Off ====================
+export type OpnameType = 'STOCK_OPNAME' | 'OPENING_STOCK' | 'EXPIRED_WRITEOFF';
+export type OpnameStatus = 'DRAFT' | 'POSTED' | 'CANCELLED';
+
+export interface OpnameItemRecord {
+  id: string;
+  item_id: string;
+  batch_number: string;
+  expired_date: string;
+  system_qty: DecimalValue;
+  physical_qty: DecimalValue;
+  variance_qty: DecimalValue;
+  unit_hna: DecimalValue;
+  unit_cost: DecimalValue;
+  variance_value: DecimalValue;
+  stock_balance_id?: string;
+  stock_batch_id?: string;
+  stock_movement_id?: string;
+  notes?: string;
+}
+
+export interface OpnameRecord {
+  id: string;
+  opname_number: string;
+  opname_type: OpnameType;
+  storage_id: string;
+  opname_date: string;
+  contra_coa_code: string;
+  reason: string;
+  total_variance_value: DecimalValue;
+  status: OpnameStatus;
+  journal_entry_id?: string;
+  posted_at?: string;
+  posted_by?: string;
+  cancelled_at?: string;
+  cancelled_by?: string;
+  cancel_reason?: string;
+  items?: OpnameItemRecord[];
+  created_at: string;
+  created_by: string;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface OpnameItemInputDTO {
+  item_id: string;
+  batch_number: string;
+  expired_date: string;
+  physical_qty: DecimalValue;
+  unit_hna?: DecimalValue;
+  unit_cost?: DecimalValue;
+  notes?: string;
+}
+
+export interface CreateOpnameDTO {
+  opname_type: OpnameType;
+  storage_id: string;
+  opname_date: string;
+  contra_coa_code?: string;
+  reason: string;
+  items: OpnameItemInputDTO[];
+}
+
+export interface OpnameListParams {
+  storage_id?: string;
+  opname_type?: OpnameType;
+  status?: OpnameStatus;
+  search?: string;
+  page?: number;
+  limit?: number;
+}
+
+// ==================== Stock Transfer Requests ====================
+export type TransferRequestPriority = 'NORMAL' | 'URGENT' | 'CITO';
+export type TransferRequestStatus =
+  | 'DRAFT'
+  | 'SUBMITTED'
+  | 'APPROVED'
+  | 'FULFILLED'
+  | 'REJECTED'
+  | 'CANCELLED';
+
+export interface TransferRequestItemRecord {
+  id: string;
+  item_id: string;
+  requested_qty: DecimalValue;
+  approved_qty: DecimalValue;
+  fulfilled_qty: DecimalValue;
+  notes?: string;
+}
+
+export interface TransferRequestRecord {
+  id: string;
+  request_number: string;
+  from_storage_id: string;
+  to_storage_id: string;
+  request_date: string;
+  priority: TransferRequestPriority;
+  status: TransferRequestStatus;
+  notes?: string;
+  submitted_at?: string;
+  submitted_by?: string;
+  approved_at?: string;
+  approved_by?: string;
+  fulfilled_at?: string;
+  fulfilled_by?: string;
+  rejected_at?: string;
+  rejected_by?: string;
+  rejection_reason?: string;
+  cancelled_at?: string;
+  cancelled_by?: string;
+  cancel_reason?: string;
+  items?: TransferRequestItemRecord[];
+  created_at: string;
+  created_by: string;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface CreateTransferRequestDTO {
+  from_storage_id: string;
+  to_storage_id: string;
+  request_date: string;
+  priority?: TransferRequestPriority;
+  notes?: string;
+  items: Array<{
+    item_id: string;
+    requested_qty: DecimalValue;
+    notes?: string;
+  }>;
+}
+
+export interface TransferRequestListParams {
+  from_storage_id?: string;
+  to_storage_id?: string;
+  status?: TransferRequestStatus;
+  search?: string;
+  page?: number;
+  limit?: number;
 }

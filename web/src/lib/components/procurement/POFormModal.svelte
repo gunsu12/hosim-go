@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import {
     ShoppingCart,
     Plus,
@@ -14,6 +15,7 @@
     Wallet,
     SlidersHorizontal,
     ChevronDown,
+    CalendarClock,
   } from "@lucide/svelte";
   import {
     getPurchaseOrderById,
@@ -33,10 +35,13 @@
   import SupplierLookupModal from "./SupplierLookupModal.svelte";
   import StorageLookupModal from "./StorageLookupModal.svelte";
   import QuickPicksItemModal from "./QuickPicksItemModal.svelte";
+  import POPaymentTermsModal from "./POPaymentTermsModal.svelte";
   import {
     type POFormLineItem,
     type POAdditionalCostDraft,
+    type POPaymentTermDraft,
     createEmptyPOLine,
+    createPaymentTermUID,
     formatIDR,
     calcPOLine,
     calcPOSummary,
@@ -117,6 +122,7 @@
   let selectedStorage = $state<StorageRecord | null>(null);
   let formItems = $state<POFormLineItem[]>([]);
   let formAdditionalCosts = $state<POAdditionalCostDraft[]>([]);
+  let formPaymentTerms = $state<POPaymentTermDraft[]>([]);
 
   let itemsByProductLine = $state<Record<string, ItemSummaryRecord[]>>({});
   let loadingProductLineItems = $state(false);
@@ -129,6 +135,10 @@
 
   let productLines = $state<ItemProductLineRecord[]>([]);
   let departments = $state<DepartementRecord[]>([]);
+  let productLinesLoaded = false;
+  let departmentsLoaded = false;
+  let wasOpen = false;
+  let lastEditingId: string | null = null;
   let stockIntelByItem = $state<Record<string, ItemStockIntelligence>>({});
   let openPOQtyByItem = $state<Record<string, string | number>>({});
 
@@ -136,6 +146,7 @@
   let supplierLookupOpen = $state(false);
   let storageLookupOpen = $state(false);
   let quickPicksOpen = $state(false);
+  let paymentTermsModalOpen = $state(false);
   let showExtraSection = $state(false);
 
   const hasExtraInfo = $derived(
@@ -206,19 +217,23 @@
   );
 
   async function ensureMasterLookups() {
-    if (productLines.length === 0) {
+    if (!productLinesLoaded) {
+      productLinesLoaded = true;
       try {
         const res = await getItemProductLines({ is_active: true, limit: 100 });
         productLines = res.data || [];
       } catch {
+        productLinesLoaded = false;
         productLines = [];
       }
     }
-    if (departments.length === 0) {
+    if (!departmentsLoaded) {
+      departmentsLoaded = true;
       try {
         const res = await getDepartments({ limit: 100 });
         departments = res.data || [];
       } catch {
+        departmentsLoaded = false;
         departments = [];
       }
     }
@@ -431,6 +446,7 @@
     formNotes = "";
     formItems = [];
     formAdditionalCosts = [];
+    formPaymentTerms = [];
     stockIntelByItem = {};
     openPOQtyByItem = {};
     closeLineEditor();
@@ -438,115 +454,139 @@
     supplierLookupOpen = false;
     storageLookupOpen = false;
     quickPicksOpen = false;
+    paymentTermsModalOpen = false;
     showExtraSection = false;
   }
 
   $effect(() => {
     const open = isOpen;
     const targetId = editingPOId;
-    if (!open) return;
-    ensureMasterLookups();
-
-    if (!targetId) {
-      resetForm();
+    if (!open) {
+      wasOpen = false;
+      lastEditingId = null;
       return;
     }
+    if (wasOpen && targetId === lastEditingId) {
+      return;
+    }
+    wasOpen = true;
+    lastEditingId = targetId;
 
     let cancelled = false;
-    errorMsg = "";
-    isLoadingForm = true;
-    prLookupOpen = false;
-    supplierLookupOpen = false;
-    storageLookupOpen = false;
 
-    (async () => {
-      try {
-        const full = await getPurchaseOrderById(targetId);
-        if (cancelled) return;
+    untrack(() => {
+      void ensureMasterLookups();
 
-        editingPONumber = full.po_number;
-        selectedPRRefs = [];
-        formSupplierId = full.supplier_id;
-        selectedSupplier = supplierMap.get(full.supplier_id) ?? null;
-        if (!selectedSupplier && full.supplier_id) {
-          try {
-            const sup = await getSupplierById(full.supplier_id);
-            if (!cancelled) selectedSupplier = sup;
-          } catch {
-            if (!cancelled) selectedSupplier = null;
+      if (!targetId) {
+        resetForm();
+        return;
+      }
+
+      errorMsg = "";
+      isLoadingForm = true;
+      prLookupOpen = false;
+      supplierLookupOpen = false;
+      storageLookupOpen = false;
+      paymentTermsModalOpen = false;
+
+      (async () => {
+        try {
+          const full = await getPurchaseOrderById(targetId);
+          if (cancelled) return;
+
+          editingPONumber = full.po_number;
+          selectedPRRefs = [];
+          formSupplierId = full.supplier_id;
+          selectedSupplier = supplierMap.get(full.supplier_id) ?? null;
+          if (!selectedSupplier && full.supplier_id) {
+            try {
+              const sup = await getSupplierById(full.supplier_id);
+              if (!cancelled) selectedSupplier = sup;
+            } catch {
+              if (!cancelled) selectedSupplier = null;
+            }
+          }
+          if (cancelled) return;
+
+          formCategory = full.order_category;
+          formStorageId = full.target_storage_id || "";
+          selectedStorage = full.target_storage_id
+            ? (storageMap.get(full.target_storage_id) ?? null)
+            : null;
+          formOrderDate = full.order_date;
+          formExpiredDate = full.expired_date || "";
+          formExpDate = full.expected_delivery_date || "";
+          formIsCito = Boolean(full.is_cito);
+          formPurchaseType = full.purchase_type || "ROUTINE";
+          formProductLineId = full.product_line_id || "";
+          formCostCenterId = full.cost_center_id || "";
+          formDeliveryTerm = full.delivery_term || "BUYER_WAREHOUSE";
+          formRefNumber = full.reference_number || "";
+          formSecondaryRefNumber = full.secondary_reference_number || "";
+          showExtraSection = Boolean(
+            formCostCenterId ||
+              formRefNumber.trim() ||
+              formSecondaryRefNumber.trim(),
+          );
+          formTermDays = full.payment_term_days;
+          formPaymentTermsNote = full.payment_terms_note || "";
+          formUseInstallment = Boolean(full.use_installment_terms);
+          formPaymentTerms = (full.payment_terms || []).map((pt) => ({
+            uid: createPaymentTermUID(),
+            term_name: pt.term_name,
+            percentage: String(Number(pt.percentage)),
+            due_trigger: pt.due_trigger,
+            due_days: String(pt.due_days ?? 0),
+            due_date: pt.due_date || "",
+            notes: pt.notes || "",
+          }));
+          formTaxCapitalized = full.is_tax_capitalized;
+          formPharmacistName = full.pharmacist_name || "";
+          formPharmacistSIPA = full.pharmacist_sipa || "";
+          formNotes = full.notes || "";
+          formAdditionalCosts = (full.additional_costs || []).map((ac) => ({
+            cost_type: ac.cost_type,
+            description: ac.description,
+            amount: String(Number(ac.amount)),
+            coa_code: ac.coa_code || "",
+          }));
+          formItems = (full.items || []).map((it) => ({
+            pr_item_id: it.pr_item_id,
+            pr_number: it.pr_number,
+            item_id: it.item_id,
+            unit_id: it.unit_id,
+            ordered_qty: String(Number(it.ordered_qty)),
+            is_bonus: Boolean(it.is_bonus),
+            supplier_item_code: it.supplier_item_code || "",
+            budget_category: it.budget_category || "ROUTINE",
+            unit_hna: String(Number(it.unit_hna)),
+            unit_price: String(Number(it.unit_price)),
+            discount_percent: String(Number(it.discount_percent)),
+            discount_2_percent: String(Number(it.discount_2_percent || 0)),
+            tax_percent: String(Number(it.tax_percent)),
+            specifications: it.specifications || "",
+          }));
+          await Promise.all([
+            ensureUnitsForItems(formItems.map((row) => row.item_id)),
+            formProductLineId
+              ? ensureItemsForProductLine(formProductLineId)
+              : Promise.resolve(),
+          ]);
+          if (cancelled) return;
+          closeLineEditor();
+          await refreshLineIntelligence();
+        } catch (err) {
+          if (!cancelled) {
+            errorMsg =
+              err instanceof Error ? err.message : "Gagal memuat draf PO";
+          }
+        } finally {
+          if (!cancelled) {
+            isLoadingForm = false;
           }
         }
-        if (cancelled) return;
-
-        formCategory = full.order_category;
-        formStorageId = full.target_storage_id || "";
-        selectedStorage = full.target_storage_id
-          ? (storageMap.get(full.target_storage_id) ?? null)
-          : null;
-        formOrderDate = full.order_date;
-        formExpiredDate = full.expired_date || "";
-        formExpDate = full.expected_delivery_date || "";
-        formIsCito = Boolean(full.is_cito);
-        formPurchaseType = full.purchase_type || "ROUTINE";
-        formProductLineId = full.product_line_id || "";
-        formCostCenterId = full.cost_center_id || "";
-        formDeliveryTerm = full.delivery_term || "BUYER_WAREHOUSE";
-        formRefNumber = full.reference_number || "";
-        formSecondaryRefNumber = full.secondary_reference_number || "";
-        showExtraSection = Boolean(
-          formCostCenterId ||
-            formRefNumber.trim() ||
-            formSecondaryRefNumber.trim(),
-        );
-        formTermDays = full.payment_term_days;
-        formPaymentTermsNote = full.payment_terms_note || "";
-        formUseInstallment = Boolean(full.use_installment_terms);
-        formTaxCapitalized = full.is_tax_capitalized;
-        formPharmacistName = full.pharmacist_name || "";
-        formPharmacistSIPA = full.pharmacist_sipa || "";
-        formNotes = full.notes || "";
-        formAdditionalCosts = (full.additional_costs || []).map((ac) => ({
-          cost_type: ac.cost_type,
-          description: ac.description,
-          amount: String(Number(ac.amount)),
-          coa_code: ac.coa_code || "",
-        }));
-        formItems = (full.items || []).map((it) => ({
-          pr_item_id: it.pr_item_id,
-          pr_number: it.pr_number,
-          item_id: it.item_id,
-          unit_id: it.unit_id,
-          ordered_qty: String(Number(it.ordered_qty)),
-          is_bonus: Boolean(it.is_bonus),
-          supplier_item_code: it.supplier_item_code || "",
-          budget_category: it.budget_category || "ROUTINE",
-          unit_hna: String(Number(it.unit_hna)),
-          unit_price: String(Number(it.unit_price)),
-          discount_percent: String(Number(it.discount_percent)),
-          discount_2_percent: String(Number(it.discount_2_percent || 0)),
-          tax_percent: String(Number(it.tax_percent)),
-          specifications: it.specifications || "",
-        }));
-        await Promise.all([
-          ensureUnitsForItems(formItems.map((row) => row.item_id)),
-          formProductLineId
-            ? ensureItemsForProductLine(formProductLineId)
-            : Promise.resolve(),
-        ]);
-        if (cancelled) return;
-        closeLineEditor();
-        await refreshLineIntelligence();
-      } catch (err) {
-        if (!cancelled) {
-          errorMsg =
-            err instanceof Error ? err.message : "Gagal memuat draf PO";
-        }
-      } finally {
-        if (!cancelled) {
-          isLoadingForm = false;
-        }
-      }
-    })();
+      })();
+    });
 
     return () => {
       cancelled = true;
@@ -685,6 +725,35 @@
       errorMsg = "Minimal harus ada 1 item dalam daftar pesanan PO.";
       return;
     }
+    if (formUseInstallment && formPaymentTerms.length > 0) {
+      if (formPaymentTerms.length < 2) {
+        errorMsg = "Jadwal termin pembayaran minimal harus terdiri dari 2 tahap.";
+        return;
+      }
+      const pctSum =
+        Math.round(
+          formPaymentTerms.reduce((s, t) => s + (Number(t.percentage) || 0), 0) * 100,
+        ) / 100;
+      if (Math.abs(pctSum - 100) >= 0.001) {
+        errorMsg = `Total persentase jadwal termin harus tepat 100% (saat ini ${pctSum.toFixed(2)}%).`;
+        return;
+      }
+      for (let i = 0; i < formPaymentTerms.length; i++) {
+        const pt = formPaymentTerms[i];
+        if (!pt.term_name.trim()) {
+          errorMsg = `Nama termin #${i + 1} wajib diisi.`;
+          return;
+        }
+        if ((Number(pt.percentage) || 0) <= 0) {
+          errorMsg = `Persentase termin #${i + 1} harus lebih besar dari 0%.`;
+          return;
+        }
+        if (pt.due_trigger === "FIXED_DATE" && !pt.due_date) {
+          errorMsg = `Tanggal jatuh tempo wajib diisi untuk termin #${i + 1} bertipe Tanggal Tertentu.`;
+          return;
+        }
+      }
+    }
     isSaving = true;
     errorMsg = "";
     try {
@@ -705,6 +774,18 @@
         payment_term_days: Number(formTermDays),
         payment_terms_note: formPaymentTermsNote.trim() || undefined,
         use_installment_terms: formUseInstallment,
+        payment_terms: formUseInstallment
+          ? formPaymentTerms.map((pt) => ({
+              term_name: pt.term_name.trim(),
+              percentage: pt.percentage || "0",
+              due_trigger: pt.due_trigger,
+              due_days:
+                pt.due_trigger === "FIXED_DATE" ? 0 : Math.max(0, Number(pt.due_days || 0)),
+              due_date:
+                pt.due_trigger === "FIXED_DATE" && pt.due_date ? pt.due_date : undefined,
+              notes: pt.notes.trim() || undefined,
+            }))
+          : undefined,
         is_tax_capitalized: formTaxCapitalized,
         pharmacist_name: formPharmacistName.trim() || undefined,
         pharmacist_sipa: formPharmacistSIPA.trim() || undefined,
@@ -1207,14 +1288,60 @@
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <label
-            class="h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] inline-flex items-center gap-2 cursor-pointer"
+          <div
+            class="min-h-9 px-3 py-1.5 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] flex flex-wrap items-center justify-between gap-2"
           >
-            <input type="checkbox" bind:checked={formUseInstallment} />
-            <span class="font-medium text-[#1f1f1f] dark:text-[#e3e3e3]">
-              Gunakan Termin Pembayaran
-            </span>
-          </label>
+            <label class="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                bind:checked={formUseInstallment}
+                onchange={() => {
+                  if (formUseInstallment && formPaymentTerms.length === 0) {
+                    formPaymentTerms = [
+                      {
+                        uid: createPaymentTermUID(),
+                        term_name: "Termin 1 (DP)",
+                        percentage: "50",
+                        due_trigger: "ON_PO_ISSUE",
+                        due_days: "0",
+                        due_date: "",
+                        notes: "",
+                      },
+                      {
+                        uid: createPaymentTermUID(),
+                        term_name: "Termin 2 (Pelunasan)",
+                        percentage: "50",
+                        due_trigger: "AFTER_INVOICE",
+                        due_days: String(Math.max(0, Number(formTermDays || 30))),
+                        due_date: "",
+                        notes: "",
+                      },
+                    ];
+                  }
+                }}
+              />
+              <span class="font-medium text-[#1f1f1f] dark:text-[#e3e3e3]">
+                Gunakan Termin Pembayaran
+              </span>
+            </label>
+            {#if formUseInstallment}
+              <div class="flex items-center gap-1.5">
+                <span
+                  class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#e8f0fe] text-[#0b57d0] dark:bg-[#0842a0]/50 dark:text-[#a8c7fa] whitespace-nowrap"
+                >
+                  {formPaymentTerms.length} tahap
+                </span>
+                <button
+                  type="button"
+                  onclick={() => (paymentTermsModalOpen = true)}
+                  class="h-7 px-2.5 rounded-lg border border-[#e1e5ea] dark:border-[#353738] bg-[#f8fafd] dark:bg-[#28292a] hover:bg-[#e8f0fe] dark:hover:bg-[#0842a0]/40 text-[11px] font-semibold text-[#0b57d0] dark:text-[#a8c7fa] inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  <CalendarClock class="w-3.5 h-3.5" />
+                  <span>Atur Termin</span>
+                </button>
+              </div>
+            {/if}
+          </div>
           <label
             class="h-9 px-3 rounded-xl bg-white dark:bg-[#1e1f20] border border-[#e1e5ea] dark:border-[#353738] inline-flex items-center gap-2 cursor-pointer"
           >
@@ -2091,4 +2218,15 @@
   existingItemIds={formItems.map((r) => r.item_id).filter(Boolean)}
   onConfirm={handleQuickPicksConfirm}
   onClose={() => (quickPicksOpen = false)}
+/>
+
+<POPaymentTermsModal
+  isOpen={paymentTermsModalOpen}
+  terms={formPaymentTerms}
+  grandTotal={estimatedSummary.total}
+  defaultTermDays={Number(formTermDays || 30)}
+  onApply={(next) => {
+    formPaymentTerms = next;
+  }}
+  onClose={() => (paymentTermsModalOpen = false)}
 />

@@ -207,6 +207,44 @@ type UpdateReturnCreditNoteRequest struct {
 	TaxReturnNoteNumber    *string `json:"tax_return_note_number" binding:"omitempty,max=100"`
 }
 
+// RecordReturnRefundRequest adalah payload HTTP untuk mencatat penerimaan dana refund atas retur CASH_REFUND.
+type RecordReturnRefundRequest struct {
+	RefundDate      string          `json:"refund_date" binding:"required,max=10"`
+	PaymentMethod   string          `json:"payment_method" binding:"required,max=30"`
+	TreasuryCOACode string          `json:"treasury_coa_code" binding:"required,max=50"`
+	ReferenceNumber *string         `json:"reference_number" binding:"omitempty,max=100"`
+	Amount          decimal.Decimal `json:"amount" binding:"required"`
+	Notes           *string         `json:"notes" binding:"omitempty,max=1000"`
+	IdempotencyKey  string          `json:"idempotency_key" binding:"required,max=120"`
+}
+
+// VoidReturnRefundRequest adalah payload HTTP untuk membatalkan catatan penerimaan refund yang sudah POSTED.
+type VoidReturnRefundRequest struct {
+	Reason         string `json:"reason" binding:"required,max=500"`
+	IdempotencyKey string `json:"idempotency_key" binding:"required,max=120"`
+}
+
+// ReturnRefundResponse adalah kontrak JSON satu catatan penerimaan dana refund pemasok.
+type ReturnRefundResponse struct {
+	ID                     string          `json:"id"`
+	PurchaseReturnID       string          `json:"purchase_return_id"`
+	RefundNumber           string          `json:"refund_number"`
+	RefundDate             string          `json:"refund_date"`
+	PaymentMethod          string          `json:"payment_method"`
+	TreasuryCOACode        string          `json:"treasury_coa_code"`
+	ReferenceNumber        *string         `json:"reference_number,omitempty"`
+	Amount                 decimal.Decimal `json:"amount"`
+	Notes                  *string         `json:"notes,omitempty"`
+	Status                 RefundStatus    `json:"status"`
+	JournalEntryID         *string         `json:"journal_entry_id,omitempty"`
+	ReversalJournalEntryID *string         `json:"reversal_journal_entry_id,omitempty"`
+	VoidedAt               *time.Time      `json:"voided_at,omitempty"`
+	VoidedBy               *string         `json:"voided_by,omitempty"`
+	VoidReason             *string         `json:"void_reason,omitempty"`
+	CreatedAt              time.Time       `json:"created_at"`
+	CreatedBy              string          `json:"created_by"`
+}
+
 // ReturnItemResponse adalah kontrak JSON satu baris item retur pembelian.
 type ReturnItemResponse struct {
 	ID               string          `json:"id"`
@@ -248,11 +286,14 @@ type ReturnResponse struct {
 	RemainingCreditAmount      decimal.Decimal        `json:"remaining_credit_amount"`
 	ReplacedAmount             decimal.Decimal        `json:"replaced_amount"`
 	RemainingReplacementAmount decimal.Decimal        `json:"remaining_replacement_amount"`
+	RefundedAmount             decimal.Decimal        `json:"refunded_amount"`
+	RemainingRefundAmount      decimal.Decimal        `json:"remaining_refund_amount"`
 	Status                     DocStatus              `json:"status"`
 	JournalEntryID             *string                `json:"journal_entry_id,omitempty"`
 	PostedAt                   *time.Time             `json:"posted_at,omitempty"`
 	PostedBy                   *string                `json:"posted_by,omitempty"`
 	Items                      []ReturnItemResponse   `json:"items,omitempty"`
+	Refunds                    []ReturnRefundResponse `json:"refunds,omitempty"`
 	CreatedAt                  time.Time              `json:"created_at"`
 	CreatedBy                  string                 `json:"created_by"`
 }
@@ -350,6 +391,10 @@ func ToReturnResponse(r *PurchaseReturn) ReturnResponse {
 			StockMovementID:  it.StockMovementID,
 		}
 	}
+	refunds := make([]ReturnRefundResponse, len(r.Refunds))
+	for i := range r.Refunds {
+		refunds[i] = ToReturnRefundResponse(&r.Refunds[i])
+	}
 	return ReturnResponse{
 		ID:                         r.ID,
 		ReturnNumber:               r.ReturnNumber,
@@ -370,12 +415,38 @@ func ToReturnResponse(r *PurchaseReturn) ReturnResponse {
 		RemainingCreditAmount:      r.RemainingCreditAmount(),
 		ReplacedAmount:             r.ReplacedAmount,
 		RemainingReplacementAmount: r.RemainingReplacementAmount(),
+		RefundedAmount:             r.RefundedAmount,
+		RemainingRefundAmount:      r.RemainingRefundAmount(),
 		Status:                     r.Status,
 		JournalEntryID:             r.JournalEntryID,
 		PostedAt:                   r.PostedAt,
 		PostedBy:                   r.PostedBy,
 		Items:                      items,
+		Refunds:                    refunds,
 		CreatedAt:                  r.CreatedAt,
 		CreatedBy:                  r.CreatedBy,
+	}
+}
+
+// ToReturnRefundResponse memetakan PurchaseReturnRefund menjadi ReturnRefundResponse.
+func ToReturnRefundResponse(rf *PurchaseReturnRefund) ReturnRefundResponse {
+	return ReturnRefundResponse{
+		ID:                     rf.ID,
+		PurchaseReturnID:       rf.PurchaseReturnID,
+		RefundNumber:           rf.RefundNumber,
+		RefundDate:             rf.RefundDate.Format("2006-01-02"),
+		PaymentMethod:          rf.PaymentMethod,
+		TreasuryCOACode:        rf.TreasuryCOACode,
+		ReferenceNumber:        rf.ReferenceNumber,
+		Amount:                 rf.Amount,
+		Notes:                  rf.Notes,
+		Status:                 rf.Status,
+		JournalEntryID:         rf.JournalEntryID,
+		ReversalJournalEntryID: rf.ReversalJournalEntryID,
+		VoidedAt:               rf.VoidedAt,
+		VoidedBy:               rf.VoidedBy,
+		VoidReason:             rf.VoidReason,
+		CreatedAt:              rf.CreatedAt,
+		CreatedBy:              rf.CreatedBy,
 	}
 }

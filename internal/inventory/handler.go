@@ -56,6 +56,34 @@ func (h *Handler) RegisterRoutes(router *gin.RouterGroup) {
 		inv.GET("/stock-intelligence", middleware.RequireAnyPermission("inventory:read", "procurement:requisition:read", "procurement:po:read"), h.GetStockIntelligence)
 		inv.PUT("/balances/:id/threshold", middleware.RequirePermission("inventory:manage"), h.UpdateThreshold)
 		inv.POST("/transfers", middleware.RequirePermission("inventory:manage"), h.TransferStock)
+
+		// Near-Expiry & Karantina Batch
+		inv.GET("/batches/expiring", middleware.RequirePermission("inventory:read"), h.ListExpiringBatches)
+		inv.PATCH("/batches/:batch_id/status", middleware.RequirePermission("inventory:manage"), h.UpdateBatchStatus)
+
+		// Stock Opname, Opening Stock & Expired Write-Off
+		opn := inv.Group("/opnames")
+		{
+			opn.GET("", middleware.RequireAnyPermission("inventory:opname:read", "inventory:read"), h.ListOpnames)
+			opn.POST("", middleware.RequireAnyPermission("inventory:opname:manage", "inventory:manage"), h.CreateOpnameDraft)
+			opn.GET("/:id", middleware.RequireAnyPermission("inventory:opname:read", "inventory:read"), h.GetOpnameByID)
+			opn.PUT("/:id", middleware.RequireAnyPermission("inventory:opname:manage", "inventory:manage"), h.UpdateOpnameDraft)
+			opn.POST("/:id/post", middleware.RequireAnyPermission("inventory:opname:manage", "inventory:manage"), h.PostOpname)
+			opn.POST("/:id/cancel", middleware.RequireAnyPermission("inventory:opname:manage", "inventory:manage"), h.CancelOpname)
+		}
+
+		// Permintaan Mutasi Depo (Stock Transfer Requests)
+		tr := inv.Group("/transfer-requests")
+		{
+			tr.GET("", middleware.RequireAnyPermission("inventory:transfer_request:read", "inventory:read"), h.ListTransferRequests)
+			tr.POST("", middleware.RequireAnyPermission("inventory:transfer_request:create", "inventory:manage"), h.CreateTransferRequest)
+			tr.GET("/:id", middleware.RequireAnyPermission("inventory:transfer_request:read", "inventory:read"), h.GetTransferRequestByID)
+			tr.POST("/:id/submit", middleware.RequireAnyPermission("inventory:transfer_request:create", "inventory:manage"), h.SubmitTransferRequest)
+			tr.POST("/:id/approve", middleware.RequireAnyPermission("inventory:transfer_request:approve", "inventory:manage"), h.ApproveTransferRequest)
+			tr.POST("/:id/reject", middleware.RequireAnyPermission("inventory:transfer_request:approve", "inventory:manage"), h.RejectTransferRequest)
+			tr.POST("/:id/fulfill", middleware.RequireAnyPermission("inventory:transfer_request:approve", "inventory:manage"), h.FulfillTransferRequest)
+			tr.POST("/:id/cancel", middleware.RequireAnyPermission("inventory:transfer_request:create", "inventory:manage"), h.CancelTransferRequest)
+		}
 	}
 }
 
@@ -194,19 +222,41 @@ func (h *Handler) TransferStock(c *gin.Context) {
 
 func (h *Handler) handleError(c *gin.Context, err error) {
 	switch {
-	case errors.Is(err, ErrBalanceNotFound), errors.Is(err, ErrBatchNotFound):
+	case errors.Is(err, ErrBalanceNotFound),
+		errors.Is(err, ErrBatchNotFound),
+		errors.Is(err, ErrOpnameNotFound),
+		errors.Is(err, ErrTransferRequestNotFound):
 		response.Error(c, http.StatusNotFound, err.Error(), nil)
 	case errors.Is(err, ErrInsufficientStock),
 		errors.Is(err, ErrInsufficientBatchStock),
 		errors.Is(err, ErrReservationExceedsStock),
 		errors.Is(err, ErrBatchInactive),
-		errors.Is(err, ErrDuplicateIdempotencyKey):
+		errors.Is(err, ErrDuplicateIdempotencyKey),
+		errors.Is(err, ErrAccountNotPostable),
+		errors.Is(err, ErrInvalidAccountType),
+		errors.Is(err, ErrStorageNotAllowed),
+		errors.Is(err, ErrOpnameInvalidTransition),
+		errors.Is(err, ErrOpnameInvalidVariance),
+		errors.Is(err, ErrOpnameBelowReserved),
+		errors.Is(err, ErrOpnameItemNotStockable),
+		errors.Is(err, ErrOpnameProductLineCOAMissing),
+		errors.Is(err, ErrTransferRequestInvalidState),
+		errors.Is(err, ErrTransferRequestMakerChecker),
+		errors.Is(err, ErrTransferRequestInvalidApproveQt):
 		response.Error(c, http.StatusUnprocessableEntity, err.Error(), nil)
 	case errors.Is(err, ErrInvalidQuantity),
 		errors.Is(err, ErrInvalidThreshold),
 		errors.Is(err, ErrInvalidPrice),
 		errors.Is(err, ErrBatchAndExpiryRequired),
-		errors.Is(err, ErrInvalidReference):
+		errors.Is(err, ErrInvalidReference),
+		errors.Is(err, ErrOpnameEmptyItems),
+		errors.Is(err, ErrOpnameReasonRequired),
+		errors.Is(err, ErrOpnameInvalidType),
+		errors.Is(err, ErrInvalidDateFormat),
+		errors.Is(err, ErrIdempotencyRequired),
+		errors.Is(err, ErrReasonRequired),
+		errors.Is(err, ErrTransferRequestEmptyItems),
+		errors.Is(err, ErrTransferRequestSameStorage):
 		response.Error(c, http.StatusBadRequest, err.Error(), nil)
 	default:
 		log.Printf("[INVENTORY][ERROR] %v", err)

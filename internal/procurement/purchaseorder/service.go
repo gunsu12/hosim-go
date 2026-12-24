@@ -231,6 +231,11 @@ func (s *service) CreateDraft(ctx context.Context, req CreatePORequest, actor st
 	}
 	grandTotal := itemsGrandTotal.Add(addCostTotal)
 
+	payTerms, err := buildPaymentTerms(req.UseInstallmentTerms, req.PaymentTerms, grandTotal)
+	if err != nil {
+		return nil, err
+	}
+
 	op := normalizeActor(actor)
 	now := time.Now().UTC()
 	var po *PurchaseOrder
@@ -281,6 +286,7 @@ func (s *service) CreateDraft(ctx context.Context, req CreatePORequest, actor st
 			UpdatedBy:                op,
 			Items:                    items,
 			AdditionalCosts:          addCosts,
+			PaymentTerms:             payTerms,
 		}
 		if err := s.repo.Create(txCtx, po); err != nil {
 			return err
@@ -341,6 +347,11 @@ func (s *service) UpdateDraft(ctx context.Context, id string, req UpdatePOReques
 	}
 	grandTotal := itemsGrandTotal.Add(addCostTotal)
 
+	payTerms, err := buildPaymentTerms(req.UseInstallmentTerms, req.PaymentTerms, grandTotal)
+	if err != nil {
+		return nil, err
+	}
+
 	op := normalizeActor(actor)
 	var updated *PurchaseOrder
 
@@ -400,6 +411,7 @@ func (s *service) UpdateDraft(ctx context.Context, id string, req UpdatePOReques
 		po.Notes = trimPtr(req.Notes)
 		po.Items = items
 		po.AdditionalCosts = addCosts
+		po.PaymentTerms = payTerms
 		po.UpdatedAt = time.Now().UTC()
 		po.UpdatedBy = op
 
@@ -922,6 +934,11 @@ func (s *service) CloseAndNew(ctx context.Context, id string, req CloseAndNewPOR
 			deliveryTerm = DeliveryTermBuyerWarehouse
 		}
 
+		var clonedTerms []PurchaseOrderPaymentTerm
+		if oldPO.UseInstallmentTerms && len(oldPO.PaymentTerms) > 0 {
+			clonedTerms = clonePaymentTermsForTotal(oldPO.PaymentTerms, grandTotal, now)
+		}
+
 		newPO := &PurchaseOrder{
 			PONumber:                 poNum,
 			SupplierID:               sup.ID,
@@ -955,6 +972,7 @@ func (s *service) CloseAndNew(ctx context.Context, id string, req CloseAndNewPOR
 			UpdatedAt:                now,
 			UpdatedBy:                op,
 			Items:                    newItems,
+			PaymentTerms:             clonedTerms,
 		}
 		if err := s.repo.Create(txCtx, newPO); err != nil {
 			return err
@@ -1438,6 +1456,125 @@ func buildAdditionalCosts(reqs []POAdditionalCostRequest) ([]PurchaseOrderAdditi
 		})
 	}
 	return out, total, nil
+}
+
+func buildPaymentTerms(useInstallment bool, reqs []POPaymentTermRequest, grandTotal decimal.Decimal) ([]PurchaseOrderPaymentTerm, error) {
+	if !useInstallment || len(reqs) == 0 {
+		return nil, nil
+	}
+	if len(reqs) < 2 || len(reqs) > 24 {
+		return nil, fmt.Errorf("%w: jumlah termin harus 2 sampai 24 tahap", ErrPOInvalidPaymentTerms)
+	}
+
+	hundred := decimal.NewFromInt(100)
+	roundedTotal := grandTotal.Round(2)
+	pctSum := decimal.Zero
+	allocated := decimal.Zero
+	now := time.Now().UTC()
+
+	out := make([]PurchaseOrderPaymentTerm, len(reqs))
+	for i, r := range reqs {
+		name := strings.TrimSpace(r.TermName)
+		if name == "" {
+			return nil, fmt.Errorf("%w: nama termin #%d wajib diisi", ErrPOInvalidPaymentTerms, i+1)
+		}
+		if !r.Percentage.IsPositive() || r.Percentage.GreaterThan(hundred) || !r.Percentage.Equal(r.Percentage.Round(2)) {
+			return nil, fmt.Errorf("%w: persentase termin #%d harus > 0, <= 100, dan maks 2 desimal", ErrPOInvalidPaymentTerms, i+1)
+		}
+		trig := r.DueTrigger
+		if trig == "" {
+			trig = PaymentTermTriggerAfterInvoice
+		}
+		if !trig.IsValid() {
+			return nil, fmt.Errorf("%w: pemicu jatuh tempo termin #%d tidak valid", ErrPOInvalidPaymentTerms, i+1)
+		}
+		if r.DueDays < 0 {
+			return nil, fmt.Errorf("%w: jumlah hari jatuh tempo termin #%d tidak boleh negatif", ErrPOInvalidPaymentTerms, i+1)
+		}
+
+		dueDate, err := parseOptionalDate(r.DueDate)
+		if err != nil {
+			return nil, err
+		}
+		if trig == PaymentTermTriggerFixedDate && dueDate == nil {
+			return nil, fmt.Errorf("%w: tanggal jatuh tempo wajib diisi untuk termin #%d bertipe FIXED_DATE", ErrPOInvalidPaymentTerms, i+1)
+		}
+
+		pct := r.Percentage.Round(2)
+		pctSum = pctSum.Add(pct)
+
+		var amt decimal.Decimal
+		if i == len(reqs)-1 {
+			amt = roundedTotal.Sub(allocated).Round(2)
+		} else {
+			amt = roundedTotal.Mul(pct).Div(hundred).Round(2)
+			allocated = allocated.Add(amt)
+		}
+
+		dueDays := r.DueDays
+		if trig == PaymentTermTriggerFixedDate {
+			dueDays = 0
+		}
+
+		out[i] = PurchaseOrderPaymentTerm{
+			TermSequence: i + 1,
+			TermName:     name,
+			Percentage:   pct,
+			Amount:       amt,
+			DueTrigger:   trig,
+			DueDays:      dueDays,
+			DueDate:      dueDate,
+			Notes:        trimPtr(r.Notes),
+			CreatedAt:    now,
+		}
+	}
+
+	if !pctSum.Equal(hundred) {
+		return nil, fmt.Errorf("%w: total persentase saat ini %s%% (harus 100%%)", ErrPOInvalidPaymentTerms, pctSum.StringFixed(2))
+	}
+
+	return out, nil
+}
+
+func clonePaymentTermsForTotal(src []PurchaseOrderPaymentTerm, grandTotal decimal.Decimal, now time.Time) []PurchaseOrderPaymentTerm {
+	if len(src) == 0 {
+		return nil
+	}
+	hundred := decimal.NewFromInt(100)
+	roundedTotal := grandTotal.Round(2)
+	allocated := decimal.Zero
+	out := make([]PurchaseOrderPaymentTerm, len(src))
+	for i, s := range src {
+		var amt decimal.Decimal
+		if i == len(src)-1 {
+			amt = roundedTotal.Sub(allocated).Round(2)
+		} else {
+			amt = roundedTotal.Mul(s.Percentage).Div(hundred).Round(2)
+			allocated = allocated.Add(amt)
+		}
+		var dueCopy *time.Time
+		if s.DueDate != nil {
+			d := *s.DueDate
+			dueCopy = &d
+		}
+		var noteCopy *string
+		if s.Notes != nil {
+			n := *s.Notes
+			noteCopy = &n
+		}
+		out[i] = PurchaseOrderPaymentTerm{
+			TermSequence: i + 1,
+			TermName:     s.TermName,
+			Percentage:   s.Percentage,
+			Amount:       amt,
+			DueTrigger:   s.DueTrigger,
+			DueDays:      s.DueDays,
+			DueDate:      dueCopy,
+			Notes:        noteCopy,
+			CreatedAt:    now,
+		}
+	}
+	return out
 }
 
 func derivePOOrderCategory(cat *procurement.CatalogItemInfo, prCat *procurement.OrderCategory) procurement.OrderCategory {

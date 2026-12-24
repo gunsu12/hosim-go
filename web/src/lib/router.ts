@@ -29,6 +29,8 @@ export const ROUTE_MAP: Record<string, string> = {
   'inventory-workspace': '/inventory/workspace',
   'inventory-balances': '/inventory/balances',
   'inventory-transfers': '/inventory/transfers',
+  'inventory-opnames': '/inventory/opnames',
+  'inventory-expiring': '/inventory/expiring',
   'procurement-suppliers': '/procurement/suppliers',
   'procurement-supplier-items': '/procurement/supplier-items',
   'procurement-reorder': '/procurement/reorder',
@@ -41,6 +43,7 @@ export const ROUTE_MAP: Record<string, string> = {
   'procurement-donations': '/procurement/donations',
   'procurement-returns': '/procurement/returns',
   'procurement-invoices': '/procurement/invoices',
+  'procurement-reports': '/procurement/reports',
   'billing-workspace': '/billing/workspace',
   'audit-workspace': '/audit/workspace',
 

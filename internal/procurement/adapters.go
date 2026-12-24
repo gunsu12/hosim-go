@@ -451,12 +451,13 @@ func (a *AccountVerifierAdapter) ResolvePostableAccountByCode(ctx context.Contex
 	}
 
 	return &COAAccountInfo{
-		ID:          acc.ID,
-		Code:        acc.Code,
-		Name:        acc.Name,
-		AccountType: acc.Type,
-		IsActive:    acc.IsActive,
-		IsPostable:  acc.IsPostable,
+		ID:                acc.ID,
+		Code:              acc.Code,
+		Name:              acc.Name,
+		AccountType:       acc.Type,
+		IsActive:          acc.IsActive,
+		IsPostable:        acc.IsPostable,
+		IsTreasuryAccount: acc.IsTreasuryAccount,
 	}, nil
 }
 

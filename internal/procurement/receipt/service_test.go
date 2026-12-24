@@ -23,6 +23,7 @@ type fakeReceiptRepo struct {
 	grnItems map[string]*GoodsReceiptItem
 	returns  map[string]*PurchaseReturn
 	retItems map[string]*PurchaseReturnItem
+	refunds  map[string]*PurchaseReturnRefund
 	seq      int
 }
 
@@ -32,6 +33,7 @@ func newFakeReceiptRepo() *fakeReceiptRepo {
 		grnItems: make(map[string]*GoodsReceiptItem),
 		returns:  make(map[string]*PurchaseReturn),
 		retItems: make(map[string]*PurchaseReturnItem),
+		refunds:  make(map[string]*PurchaseReturnRefund),
 	}
 }
 
@@ -190,6 +192,13 @@ func (f *fakeReceiptRepo) FindReturnByID(_ context.Context, id string) (*Purchas
 		}
 	}
 	cp.Items = items
+	var refunds []PurchaseReturnRefund
+	for _, rf := range f.refunds {
+		if rf.PurchaseReturnID == id {
+			refunds = append(refunds, *rf)
+		}
+	}
+	cp.Refunds = refunds
 	return &cp, nil
 }
 
@@ -264,6 +273,74 @@ func (f *fakeReceiptRepo) UpdateReturnReplacementProgress(_ context.Context, ret
 func (f *fakeReceiptRepo) UpdateReturnCreditNoteMeta(_ context.Context, ret *PurchaseReturn) error {
 	cp := *ret
 	f.returns[ret.ID] = &cp
+	return nil
+}
+
+func (f *fakeReceiptRepo) UpdateReturnRefundProgress(_ context.Context, ret *PurchaseReturn) error {
+	cp := *ret
+	f.returns[ret.ID] = &cp
+	return nil
+}
+
+func (f *fakeReceiptRepo) NextRefundNumber(_ context.Context, date time.Time) (string, error) {
+	f.seq++
+	return fmt.Sprintf("RRF/%s/%05d", date.Format("200601"), f.seq), nil
+}
+
+func (f *fakeReceiptRepo) CreateReturnRefund(_ context.Context, rf *PurchaseReturnRefund) error {
+	if rf.ID == "" {
+		rf.ID = uuid.NewV7().String()
+	}
+	cp := *rf
+	f.refunds[rf.ID] = &cp
+	return nil
+}
+
+func (f *fakeReceiptRepo) UpdateReturnRefundJournal(_ context.Context, rf *PurchaseReturnRefund) error {
+	existing, ok := f.refunds[rf.ID]
+	if !ok {
+		return ErrRefundNotFound
+	}
+	existing.JournalEntryID = rf.JournalEntryID
+	return nil
+}
+
+func (f *fakeReceiptRepo) FindReturnRefundByIDForUpdate(_ context.Context, id string) (*PurchaseReturnRefund, error) {
+	rf, ok := f.refunds[id]
+	if !ok {
+		return nil, ErrRefundNotFound
+	}
+	cp := *rf
+	return &cp, nil
+}
+
+func (f *fakeReceiptRepo) FindReturnRefundByIdempotencyKey(_ context.Context, key string) (*PurchaseReturnRefund, error) {
+	for _, rf := range f.refunds {
+		if rf.IdempotencyKey != nil && *rf.IdempotencyKey == key {
+			cp := *rf
+			return &cp, nil
+		}
+	}
+	return nil, ErrRefundNotFound
+}
+
+func (f *fakeReceiptRepo) FindReturnRefundByVoidIdempotencyKey(_ context.Context, key string) (*PurchaseReturnRefund, error) {
+	for _, rf := range f.refunds {
+		if rf.VoidIdempotencyKey != nil && *rf.VoidIdempotencyKey == key {
+			cp := *rf
+			return &cp, nil
+		}
+	}
+	return nil, ErrRefundNotFound
+}
+
+func (f *fakeReceiptRepo) UpdateReturnRefundVoided(_ context.Context, rf *PurchaseReturnRefund) error {
+	existing, ok := f.refunds[rf.ID]
+	if !ok || existing.Status != RefundStatusPosted {
+		return ErrRefundInvalidTransition
+	}
+	cp := *rf
+	f.refunds[rf.ID] = &cp
 	return nil
 }
 
@@ -381,12 +458,15 @@ type fakeAccountVerifier struct{}
 
 func (fakeAccountVerifier) ResolvePostableAccountByCode(_ context.Context, code string) (*procurement.COAAccountInfo, error) {
 	accType := enums.AccountTypeAsset
+	isTreasury := strings.HasPrefix(code, "111")
 	if strings.HasPrefix(code, "2") {
 		accType = enums.AccountTypeLiability
 	} else if strings.HasPrefix(code, "4") {
 		accType = enums.AccountTypeRevenue
+	} else if strings.HasPrefix(code, "5") {
+		accType = enums.AccountTypeExpense
 	}
-	return &procurement.COAAccountInfo{ID: "acc-" + code, Code: code, Name: "Akun " + code, AccountType: accType, IsActive: true, IsPostable: true}, nil
+	return &procurement.COAAccountInfo{ID: "acc-" + code, Code: code, Name: "Akun " + code, AccountType: accType, IsActive: true, IsPostable: true, IsTreasuryAccount: isTreasury}, nil
 }
 
 func strPtr(s string) *string { return &s }
@@ -1341,5 +1421,163 @@ func TestPurchaseReturn_SecurityAndAccountingGuards(t *testing.T) {
 		},
 	}, "gudang"); !errors.Is(err, ErrInvalidQuantity) {
 		t.Fatalf("expected ErrInvalidQuantity for zero-total RETURN_REPLACEMENT, got %v", err)
+	}
+}
+
+func TestPurchaseReturn_CashRefundSettlementAndVoid(t *testing.T) {
+	repo := newFakeReceiptRepo()
+	invPort := &fakeInvPort{}
+	journalPort := &fakeJournalPort{}
+	cat := &fakeCatalogReader{
+		items: map[string]*procurement.CatalogItemInfo{
+			"obat-1": {
+				ItemID:   "obat-1",
+				Code:     "OBT01",
+				ItemType: enums.ItemTypeMedication,
+				IsActive: true,
+				Units:    []procurement.CatalogUnitInfo{{UnitID: "u-box", UnitName: "Box", ConversionFactor: decimal.NewFromInt(10), IsPurchaseUnit: true}},
+				ProductLineCOA: &procurement.CatalogProductLineCOA{
+					InventoryCOACode:   strPtr("1131"),
+					PurchaseTaxCOACode: strPtr("1151"),
+				},
+			},
+		},
+	}
+	svc := NewService(repo, &fakePOPort{}, fakeSupplierReader{}, cat, fakeStorageReader{}, invPort, journalPort, fakeAccountVerifier{})
+	ctx := context.Background()
+
+	// Total retur = 2 box * 10 * 1000 = 20000
+	draft, err := svc.CreateReturnDraft(ctx, CreateReturnRequest{
+		SupplierID:     "sup-1",
+		StorageID:      "gudang-1",
+		ReturnDate:     "2026-12-20",
+		Reason:         "Refund dana tunai",
+		ResolutionType: ReturnResolutionCashRefund,
+		Items: []ReturnItemRequest{
+			{ItemID: "obat-1", ReturnQty: decimal.NewFromInt(2), BatchNumber: "B-REF1", ExpiredDate: "2028-12-31"},
+		},
+	}, "gudang")
+	if err != nil {
+		t.Fatalf("CreateReturnDraft failed: %v", err)
+	}
+	posted, err := svc.PostReturn(ctx, draft.ID, "ret-cash-1", "gudang")
+	if err != nil {
+		t.Fatalf("PostReturn failed: %v", err)
+	}
+	if posted.SettlementStatus != ReturnSettlementStatusAwaitingRefund {
+		t.Fatalf("expected AWAITING_REFUND, got %s", posted.SettlementStatus)
+	}
+
+	// Tolak akun non-treasury
+	refNo := "TRF-001"
+	if _, err := svc.RecordReturnRefund(ctx, posted.ID, RecordReturnRefundRequest{
+		RefundDate:      "2026-12-21",
+		PaymentMethod:   "BANK_TRANSFER",
+		TreasuryCOACode: "1129",
+		ReferenceNumber: &refNo,
+		Amount:          decimal.NewFromInt(5000),
+		IdempotencyKey:  "rrf-bad-coa",
+	}, "finance"); !errors.Is(err, procurement.ErrInvalidTreasuryAccount) {
+		t.Fatalf("expected ErrInvalidTreasuryAccount, got %v", err)
+	}
+
+	// Tolak non-CASH tanpa reference_number
+	if _, err := svc.RecordReturnRefund(ctx, posted.ID, RecordReturnRefundRequest{
+		RefundDate:      "2026-12-21",
+		PaymentMethod:   "BANK_TRANSFER",
+		TreasuryCOACode: "1113",
+		Amount:          decimal.NewFromInt(5000),
+		IdempotencyKey:  "rrf-no-ref",
+	}, "finance"); !errors.Is(err, ErrReferenceNumberRequired) {
+		t.Fatalf("expected ErrReferenceNumberRequired, got %v", err)
+	}
+
+	// Partial refund 8000 -> PARTIALLY_REFUNDED
+	rf1, err := svc.RecordReturnRefund(ctx, posted.ID, RecordReturnRefundRequest{
+		RefundDate:      "2026-12-21",
+		PaymentMethod:   "BANK_TRANSFER",
+		TreasuryCOACode: "1113",
+		ReferenceNumber: &refNo,
+		Amount:          decimal.NewFromInt(8000),
+		IdempotencyKey:  "rrf-1",
+	}, "finance")
+	if err != nil {
+		t.Fatalf("RecordReturnRefund partial failed: %v", err)
+	}
+	// Idempotent replay
+	rf1Replay, err := svc.RecordReturnRefund(ctx, posted.ID, RecordReturnRefundRequest{
+		RefundDate:      "2026-12-21",
+		PaymentMethod:   "BANK_TRANSFER",
+		TreasuryCOACode: "1113",
+		ReferenceNumber: &refNo,
+		Amount:          decimal.NewFromInt(8000),
+		IdempotencyKey:  "rrf-1",
+	}, "finance")
+	if err != nil || rf1Replay.ID != rf1.ID {
+		t.Fatalf("expected idempotent replay, got %+v err=%v", rf1Replay, err)
+	}
+	// Verifikasi jurnal Dr 1113 / Cr 1129
+	if journalPort.lastInput == nil || len(journalPort.lastInput.Lines) != 2 {
+		t.Fatalf("expected 2 journal lines, got %+v", journalPort.lastInput)
+	}
+	afterPartial, _ := svc.GetReturnByID(ctx, posted.ID)
+	if afterPartial.SettlementStatus != ReturnSettlementStatusPartiallyRefunded || !afterPartial.RefundedAmount.Equal(decimal.NewFromInt(8000)) {
+		t.Fatalf("expected PARTIALLY_REFUNDED 8000, got %+v", afterPartial)
+	}
+
+	// Tolak over-refund
+	if _, err := svc.RecordReturnRefund(ctx, posted.ID, RecordReturnRefundRequest{
+		RefundDate:      "2026-12-22",
+		PaymentMethod:   "CASH",
+		TreasuryCOACode: "1111",
+		Amount:          decimal.NewFromInt(15000),
+		IdempotencyKey:  "rrf-over",
+	}, "finance"); !errors.Is(err, ErrRefundAmountExceeded) {
+		t.Fatalf("expected ErrRefundAmountExceeded, got %v", err)
+	}
+
+	// Full remaining 12000 (CASH tanpa reference_number boleh, fallback ke refund_number)
+	rf2, err := svc.RecordReturnRefund(ctx, posted.ID, RecordReturnRefundRequest{
+		RefundDate:      "2026-12-22",
+		PaymentMethod:   "CASH",
+		TreasuryCOACode: "1111",
+		Amount:          decimal.NewFromInt(12000),
+		IdempotencyKey:  "rrf-2",
+	}, "finance")
+	if err != nil {
+		t.Fatalf("RecordReturnRefund final failed: %v", err)
+	}
+	afterFull, _ := svc.GetReturnByID(ctx, posted.ID)
+	if afterFull.SettlementStatus != ReturnSettlementStatusRefunded || !afterFull.RemainingRefundAmount.IsZero() {
+		t.Fatalf("expected REFUNDED with 0 remaining, got %+v", afterFull)
+	}
+
+	// Void rf2 -> kembali PARTIALLY_REFUNDED (8000)
+	voided, err := svc.VoidReturnRefund(ctx, posted.ID, rf2.ID, VoidReturnRefundRequest{
+		Reason:         "Salah input nominal kas",
+		IdempotencyKey: "rrf-void-2",
+	}, "manager")
+	if err != nil || voided.Status != RefundStatusVoided {
+		t.Fatalf("VoidReturnRefund failed: res=%+v err=%v", voided, err)
+	}
+	afterVoid, _ := svc.GetReturnByID(ctx, posted.ID)
+	if afterVoid.SettlementStatus != ReturnSettlementStatusPartiallyRefunded || !afterVoid.RemainingRefundAmount.Equal(decimal.NewFromInt(12000)) {
+		t.Fatalf("expected PARTIALLY_REFUNDED remaining 12000 after void, got %+v", afterVoid)
+	}
+
+	// Re-refund 12000 -> REFUNDED kembali
+	if _, err := svc.RecordReturnRefund(ctx, posted.ID, RecordReturnRefundRequest{
+		RefundDate:      "2026-12-22",
+		PaymentMethod:   "BANK_TRANSFER",
+		TreasuryCOACode: "1114",
+		ReferenceNumber: strPtr("TRF-002"),
+		Amount:          decimal.NewFromInt(12000),
+		IdempotencyKey:  "rrf-3",
+	}, "finance"); err != nil {
+		t.Fatalf("re-refund failed: %v", err)
+	}
+	finalRet, _ := svc.GetReturnByID(ctx, posted.ID)
+	if finalRet.SettlementStatus != ReturnSettlementStatusRefunded {
+		t.Fatalf("expected REFUNDED after re-refund, got %s", finalRet.SettlementStatus)
 	}
 }

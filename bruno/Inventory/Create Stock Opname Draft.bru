@@ -1,0 +1,35 @@
+meta {
+  name: Create Stock Opname Draft
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/inventory/opnames
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+body:json {
+  {
+    "opname_type": "STOCK_OPNAME",
+    "storage_id": "",
+    "opname_date": "2026-12-23",
+    "contra_coa_code": "5108",
+    "reason": "Opname fisik akhir bulan",
+    "items": [
+      {
+        "item_id": "",
+        "batch_number": "BATCH-01",
+        "expired_date": "2028-12-31",
+        "physical_qty": "100",
+        "unit_hna": "1200",
+        "unit_cost": "1000"
+      }
+    ]
+  }
+}

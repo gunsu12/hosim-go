@@ -22,6 +22,28 @@ type Service interface {
 	ListBalances(ctx context.Context, params ListBalanceParams) ([]BalanceResponse, int64, error)
 	ListMovements(ctx context.Context, balanceID string, params ListMovementParams) ([]MovementResponse, int64, error)
 	UpdateThreshold(ctx context.Context, balanceID string, req UpdateThresholdRequest, actor string) (*BalanceResponse, error)
+
+	// Near-Expiry & Karantina Batch
+	ListExpiringBatches(ctx context.Context, params ListExpiringBatchesParams) ([]ExpiringBatchResponse, int64, error)
+	UpdateBatchStatus(ctx context.Context, batchID string, req UpdateBatchStatusRequest, actor string) (*BatchResponse, error)
+
+	// Stock Opname, Opening Stock & Expired Write-Off
+	CreateOpnameDraft(ctx context.Context, req CreateOpnameRequest, actor string) (*OpnameResponse, error)
+	UpdateOpnameDraft(ctx context.Context, id string, req UpdateOpnameRequest, actor string) (*OpnameResponse, error)
+	GetOpnameByID(ctx context.Context, id string) (*OpnameResponse, error)
+	ListOpnames(ctx context.Context, params ListOpnamesParams) ([]OpnameResponse, int64, error)
+	PostOpname(ctx context.Context, id string, idempotencyKey string, actor string) (*OpnameResponse, error)
+	CancelOpname(ctx context.Context, id string, reason string, actor string) (*OpnameResponse, error)
+
+	// Permintaan Mutasi Depo (Stock Transfer Request)
+	CreateTransferRequest(ctx context.Context, req CreateTransferRequestPayload, actor string) (*TransferRequestResponse, error)
+	GetTransferRequestByID(ctx context.Context, id string) (*TransferRequestResponse, error)
+	ListTransferRequests(ctx context.Context, params ListTransferRequestsParams) ([]TransferRequestResponse, int64, error)
+	SubmitTransferRequest(ctx context.Context, id string, actor string) (*TransferRequestResponse, error)
+	ApproveTransferRequest(ctx context.Context, id string, req ApproveTransferRequestPayload, actor string) (*TransferRequestResponse, error)
+	RejectTransferRequest(ctx context.Context, id string, reason string, actor string) (*TransferRequestResponse, error)
+	FulfillTransferRequest(ctx context.Context, id string, idempotencyKey string, actor string) (*TransferRequestResponse, error)
+	CancelTransferRequest(ctx context.Context, id string, reason string, actor string) (*TransferRequestResponse, error)
 }
 
 // ServiceOption mengonfigurasi dependensi opsional untuk Inventory Service.
@@ -41,15 +63,54 @@ func WithAuditWriter(auditWriter audit.AuditWriter) ServiceOption {
 	}
 }
 
+// WithOpsRepository menyuntikkan OpsRepository opsional (berguna untuk unit test).
+func WithOpsRepository(opsRepo OpsRepository) ServiceOption {
+	return func(s *service) { s.opsRepo = opsRepo }
+}
+
+// WithCatalogReader menyuntikkan pembaca metadata item & COA persediaan.
+func WithCatalogReader(r CatalogInventoryReader) ServiceOption {
+	return func(s *service) { s.catalogReader = r }
+}
+
+// WithStorageChecker menyuntikkan verifikator lokasi gudang/depo.
+func WithStorageChecker(sc StorageChecker) ServiceOption {
+	return func(s *service) { s.storageChecker = sc }
+}
+
+// WithAccountVerifier menyuntikkan verifikator akun COA postable.
+func WithAccountVerifier(av AccountVerifier) ServiceOption {
+	return func(s *service) { s.accountVerifier = av }
+}
+
+// WithAccountingJournalPort menyuntikkan port posting jurnal otomatis SYSTEM_INVENTORY.
+func WithAccountingJournalPort(jp AccountingJournalPort) ServiceOption {
+	return func(s *service) { s.journalPort = jp }
+}
+
+// WithMakerChecker mengaktifkan/menonaktifkan pemisahan pembuat dan penyetuju permintaan mutasi depo.
+func WithMakerChecker(enforce bool) ServiceOption {
+	return func(s *service) { s.enforceMakerChecker = enforce }
+}
+
 type service struct {
-	repo        Repository
-	txManager   database.TransactionManager
-	auditWriter audit.AuditWriter
+	repo                Repository
+	opsRepo             OpsRepository
+	txManager           database.TransactionManager
+	auditWriter         audit.AuditWriter
+	catalogReader       CatalogInventoryReader
+	storageChecker      StorageChecker
+	accountVerifier     AccountVerifier
+	journalPort         AccountingJournalPort
+	enforceMakerChecker bool
 }
 
 // NewService membuat instance Service inventory.
 func NewService(repo Repository, opts ...ServiceOption) Service {
 	s := &service{repo: repo}
+	if op, ok := repo.(OpsRepository); ok {
+		s.opsRepo = op
+	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
