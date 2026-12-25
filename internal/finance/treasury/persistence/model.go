@@ -12,6 +12,7 @@ import (
 // APPaymentRecord adalah model persistence GORM untuk tabel ap_payments.
 type APPaymentRecord struct {
 	ID                     string          `gorm:"column:id;primaryKey;size:36"`
+	SiteID                 string          `gorm:"column:site_id;size:36;not null;index"`
 	PaymentNumber          string          `gorm:"column:payment_number;size:50;not null"`
 	SupplierID             string          `gorm:"column:supplier_id;size:36;not null"`
 	PaymentDate            time.Time       `gorm:"column:payment_date;type:date;not null"`

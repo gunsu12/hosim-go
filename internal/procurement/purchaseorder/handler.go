@@ -14,6 +14,7 @@ import (
 	"hosim-go/internal/procurement"
 	"hosim-go/internal/procurement/requisition"
 	"hosim-go/internal/procurement/supplier"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/response"
 
 	"github.com/gin-gonic/gin"
@@ -296,7 +297,9 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, ErrPONotFound), errors.Is(err, ErrPOItemNotFound), errors.Is(err, supplier.ErrSupplierNotFound), errors.Is(err, requisition.ErrPRItemNotFound):
 		response.Error(c, http.StatusNotFound, err.Error(), nil)
-	case errors.Is(err, ErrPOMakerCheckerViolation):
+	case errors.Is(err, ErrPOMakerCheckerViolation),
+		errors.Is(err, sitecontext.ErrSiteContextMissing),
+		errors.Is(err, sitecontext.ErrCrossSiteForbidden):
 		response.Error(c, http.StatusForbidden, err.Error(), nil)
 	case errors.Is(err, ErrPONotDraft),
 		errors.Is(err, ErrPOInvalidTransition),

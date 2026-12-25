@@ -463,11 +463,11 @@ Seluruh keputusan desain & hasil kritik teknis telah dikunci pada **25 Desember 
 - [x] Unit & integration test Fase 2 (COA & periode tutup buku independen antara 2 site, `clone-setup` tanpa saldo, penolakan lintas site).
 
 ### Fase 3 — Isolasi Inventory, Procurement, Treasury & Penomoran 4-Char
-- [ ] Goose migration: tambah `site_id`, backfill ke `RS01`, set `NOT NULL`, composite FK, dan unique index komposit (nomor dokumen & seluruh `idempotency_key`) pada `stock_balances`, `inventory_idempotency_keys`, `stock_opnames`, `stock_transfer_requests`, `distribution_requests`, `stock_distributions`, `purchase_requisitions`, `purchase_orders`, `goods_receipts`, `purchase_returns`, `purchase_invoices`, `ap_payments`, dan `purchase_return_refunds`.
-- [ ] Goose migration: tambah `site_id` pada `inventory_sequences`, `procurement_sequences`, dan `treasury_sequences` (PK baru `(site_id, prefix, period_key)`).
-- [ ] Update seluruh generator nomor dokumen (`OPN`, `TRF`, `DRQ`, `DST`, `PR`, `PO`, `GRN`, `RET`, `INV`, `JRN`, `PV`) ke format `<PREFIX>/<SITE_CODE>/<YYYYMM>/<00001>`.
-- [ ] Update `internal/inventory` (`VirtualStorageResolver` per `site_id`, tolak mutasi/distribusi lintas site `422 ErrCrossSiteOperationNotAllowed`), `internal/procurement`, dan `internal/finance/treasury` agar seluruh transaksi ter-scope `ctx.SiteID`.
-- [ ] Test Fase 3 (counter nomor dokumen terpisah antar-site, penolakan mutasi lintas site, idempotency key per site).
+- [x] Goose migration: tambah `site_id`, backfill ke `RS01`, set `NOT NULL`, composite FK, dan unique index komposit (nomor dokumen & seluruh `idempotency_key`) pada `stock_balances`, `inventory_idempotency_keys`, `stock_opnames`, `stock_transfer_requests`, `distribution_requests`, `stock_distributions`, `purchase_requisitions`, `purchase_orders`, `goods_receipts`, `purchase_returns`, `purchase_invoices`, `ap_payments`, dan `purchase_return_refunds`.
+- [x] Goose migration: tambah `site_id` pada `inventory_sequences`, `procurement_sequences`, dan `treasury_sequences` (PK baru `(site_id, prefix, period_key)`).
+- [x] Update seluruh generator nomor dokumen (`OPN`, `TRF`, `DRQ`, `DST`, `PR`, `PO`, `GRN`, `RET`, `INV`, `JRN`, `PV`) ke format `<PREFIX>/<SITE_CODE>/<YYYYMM>/<00001>`.
+- [x] Update `internal/inventory` (`VirtualStorageResolver` per `site_id`, tolak mutasi/distribusi lintas site `422 ErrCrossSiteOperationNotAllowed`), `internal/procurement`, dan `internal/finance/treasury` agar seluruh transaksi ter-scope `ctx.SiteID`.
+- [x] Test Fase 3 (counter nomor dokumen terpisah antar-site, penolakan mutasi lintas site, idempotency key per site).
 
 ### Fase 4 — Role `SITE_ADMIN` & Scope Lokasi Intra-Site (RBAC Penuh)
 - [ ] Seed role `SITE_ADMIN` (terkunci ke `users.site_id`, guard anti-eskalasi agar tidak bisa membuat/mengubah `ADMIN`, mengakses site lain, atau memanggil `transfer-site`/`clone-setup`).

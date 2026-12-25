@@ -8,6 +8,7 @@ import (
 
 	"hosim-go/internal/database"
 	"hosim-go/internal/procurement"
+	"hosim-go/internal/sitecontext"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -70,12 +71,21 @@ func (r *gormRepository) NextGRNNumber(ctx context.Context, date time.Time) (str
 }
 
 func (r *gormRepository) CreateGRN(ctx context.Context, grn *GoodsReceipt) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	grn.SiteID = siteID
 	return r.conn(ctx).Create(grn).Error
 }
 
 func (r *gormRepository) FindGRNByID(ctx context.Context, id string) (*GoodsReceipt, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var grn GoodsReceipt
-	err := r.conn(ctx).Preload("Items").First(&grn, "id = ?", id).Error
+	err = r.conn(ctx).Preload("Items").First(&grn, "id = ? AND site_id = ?", id, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrGRNNotFound
@@ -86,8 +96,12 @@ func (r *gormRepository) FindGRNByID(ctx context.Context, id string) (*GoodsRece
 }
 
 func (r *gormRepository) FindGRNByIDForUpdate(ctx context.Context, id string) (*GoodsReceipt, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var grn GoodsReceipt
-	err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&grn, "id = ?", id).Error
+	err = r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&grn, "id = ? AND site_id = ?", id, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrGRNNotFound
@@ -103,8 +117,12 @@ func (r *gormRepository) FindGRNByIDForUpdate(ctx context.Context, id string) (*
 }
 
 func (r *gormRepository) FindGRNByIdempotencyKey(ctx context.Context, key string) (*GoodsReceipt, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var grn GoodsReceipt
-	err := r.conn(ctx).Preload("Items").Where("idempotency_key = ?", key).First(&grn).Error
+	err = r.conn(ctx).Preload("Items").Where("site_id = ? AND idempotency_key = ?", siteID, key).First(&grn).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrGRNNotFound
@@ -115,11 +133,15 @@ func (r *gormRepository) FindGRNByIdempotencyKey(ctx context.Context, key string
 }
 
 func (r *gormRepository) ListGRNs(ctx context.Context, params ListParams) ([]GoodsReceipt, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	page, limit := normPage(params.Page, params.Limit)
-	q := r.conn(ctx).Model(&GoodsReceipt{})
+	q := r.conn(ctx).Model(&GoodsReceipt{}).Where("site_id = ?", siteID)
 	if s := strings.TrimSpace(params.Search); s != "" {
-		like := "%" + s + "%"
-		q = q.Where("grn_number ILIKE ? OR delivery_note_number ILIKE ?", like, like)
+		like := escapeLike(s)
+		q = q.Where(`grn_number ILIKE ? ESCAPE '\' OR delivery_note_number ILIKE ? ESCAPE '\'`, like, like)
 	}
 	if params.SupplierID != "" {
 		q = q.Where("supplier_id = ?", params.SupplierID)
@@ -146,9 +168,13 @@ func (r *gormRepository) ListGRNs(ctx context.Context, params ListParams) ([]Goo
 }
 
 func (r *gormRepository) UpdateGRNDraft(ctx context.Context, grn *GoodsReceipt) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	tx := r.conn(ctx)
 	res := tx.Model(&GoodsReceipt{}).
-		Where("id = ? AND status = ?", grn.ID, DocStatusDraft).
+		Where("id = ? AND site_id = ? AND status = ?", grn.ID, siteID, DocStatusDraft).
 		Updates(map[string]any{
 			"storage_id":           grn.StorageID,
 			"delivery_note_number": grn.DeliveryNoteNumber,
@@ -183,33 +209,54 @@ func (r *gormRepository) UpdateGRNDraft(ctx context.Context, grn *GoodsReceipt) 
 }
 
 func (r *gormRepository) UpdateGRNPosted(ctx context.Context, grn *GoodsReceipt) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	tx := r.conn(ctx)
+	res := tx.Model(&GoodsReceipt{}).
+		Where("id = ? AND site_id = ? AND status = ?", grn.ID, siteID, DocStatusDraft).
+		Select("status", "idempotency_key", "journal_entry_id", "posted_at", "posted_by", "updated_at", "updated_by").
+		Updates(grn)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrGRNInvalidTransition
+	}
 	for i := range grn.Items {
 		it := &grn.Items[i]
 		if err := tx.Model(&GoodsReceiptItem{}).
-			Where("id = ?", it.ID).
+			Where("id = ? AND goods_receipt_id = ?", it.ID, grn.ID).
 			Select("stock_batch_id", "stock_movement_id").
 			Updates(it).Error; err != nil {
 			return err
 		}
 	}
-	return tx.Model(&GoodsReceipt{}).
-		Where("id = ?", grn.ID).
-		Select("status", "idempotency_key", "journal_entry_id", "posted_at", "posted_by", "updated_at", "updated_by").
-		Updates(grn).Error
+	return nil
 }
 
 func (r *gormRepository) UpdateGRNStatus(ctx context.Context, grn *GoodsReceipt) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Model(&GoodsReceipt{}).
-		Where("id = ?", grn.ID).
+		Where("id = ? AND site_id = ?", grn.ID, siteID).
 		Select("status", "cancelled_at", "cancelled_by", "cancel_reason", "updated_at", "updated_by").
 		Updates(grn).Error
 }
 
 func (r *gormRepository) FindGRNItemByID(ctx context.Context, id string) (*GoodsReceiptItem, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var item GoodsReceiptItem
-	err := r.conn(ctx).First(&item, "id = ?", id).Error
+	err = r.conn(ctx).
+		Where("id = ? AND goods_receipt_id IN (SELECT id FROM goods_receipts WHERE site_id = ? AND deleted_at IS NULL)", id, siteID).
+		First(&item).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrGRNItemNotFound
@@ -220,8 +267,15 @@ func (r *gormRepository) FindGRNItemByID(ctx context.Context, id string) (*Goods
 }
 
 func (r *gormRepository) FindGRNItemByIDForUpdate(ctx context.Context, id string) (*GoodsReceiptItem, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var item GoodsReceiptItem
-	err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&item, "id = ?", id).Error
+	err = r.conn(ctx).
+		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("id = ? AND goods_receipt_id IN (SELECT id FROM goods_receipts WHERE site_id = ? AND deleted_at IS NULL)", id, siteID).
+		First(&item).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrGRNItemNotFound
@@ -232,16 +286,24 @@ func (r *gormRepository) FindGRNItemByIDForUpdate(ctx context.Context, id string
 }
 
 func (r *gormRepository) UpdateGRNItemInvoicedQty(ctx context.Context, item *GoodsReceiptItem) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Model(&GoodsReceiptItem{}).
-		Where("id = ?", item.ID).
+		Where("id = ? AND goods_receipt_id IN (SELECT id FROM goods_receipts WHERE site_id = ?)", item.ID, siteID).
 		Update("invoiced_qty", item.InvoicedQty).Error
 }
 
 func (r *gormRepository) UpdateGRNItemReturnedQty(ctx context.Context, item *GoodsReceiptItem) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Model(&GoodsReceiptItem{}).
-		Where("id = ?", item.ID).
+		Where("id = ? AND goods_receipt_id IN (SELECT id FROM goods_receipts WHERE site_id = ?)", item.ID, siteID).
 		Select("returned_qty", "returned_grir_qty").
 		Updates(item).Error
 }
@@ -251,17 +313,26 @@ func (r *gormRepository) NextReturnNumber(ctx context.Context, date time.Time) (
 }
 
 func (r *gormRepository) CreateReturn(ctx context.Context, ret *PurchaseReturn) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	ret.SiteID = siteID
 	return r.conn(ctx).Create(ret).Error
 }
 
 func (r *gormRepository) FindReturnByID(ctx context.Context, id string) (*PurchaseReturn, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var ret PurchaseReturn
-	err := r.conn(ctx).
+	err = r.conn(ctx).
 		Preload("Items").
 		Preload("Refunds", func(db *gorm.DB) *gorm.DB {
-			return db.Order("created_at ASC")
+			return db.Where("site_id = ?", siteID).Order("created_at ASC")
 		}).
-		First(&ret, "id = ?", id).Error
+		First(&ret, "id = ? AND site_id = ?", id, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrReturnNotFound
@@ -272,8 +343,12 @@ func (r *gormRepository) FindReturnByID(ctx context.Context, id string) (*Purcha
 }
 
 func (r *gormRepository) FindReturnByIDForUpdate(ctx context.Context, id string) (*PurchaseReturn, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var ret PurchaseReturn
-	err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&ret, "id = ?", id).Error
+	err = r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&ret, "id = ? AND site_id = ?", id, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrReturnNotFound
@@ -289,8 +364,12 @@ func (r *gormRepository) FindReturnByIDForUpdate(ctx context.Context, id string)
 }
 
 func (r *gormRepository) FindReturnByIdempotencyKey(ctx context.Context, key string) (*PurchaseReturn, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var ret PurchaseReturn
-	err := r.conn(ctx).Preload("Items").Where("idempotency_key = ?", key).First(&ret).Error
+	err = r.conn(ctx).Preload("Items").Where("site_id = ? AND idempotency_key = ?", siteID, key).First(&ret).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrReturnNotFound
@@ -301,11 +380,15 @@ func (r *gormRepository) FindReturnByIdempotencyKey(ctx context.Context, key str
 }
 
 func (r *gormRepository) ListReturns(ctx context.Context, params ListParams) ([]PurchaseReturn, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	page, limit := normPage(params.Page, params.Limit)
-	q := r.conn(ctx).Model(&PurchaseReturn{})
+	q := r.conn(ctx).Model(&PurchaseReturn{}).Where("site_id = ?", siteID)
 	if s := strings.TrimSpace(params.Search); s != "" {
-		like := "%" + s + "%"
-		q = q.Where("return_number ILIKE ? OR vendor_credit_note_number ILIKE ?", like, like)
+		like := escapeLike(s)
+		q = q.Where(`return_number ILIKE ? ESCAPE '\' OR vendor_credit_note_number ILIKE ? ESCAPE '\'`, like, like)
 	}
 	if params.SupplierID != "" {
 		q = q.Where("supplier_id = ?", params.SupplierID)
@@ -335,9 +418,13 @@ func (r *gormRepository) ListReturns(ctx context.Context, params ListParams) ([]
 }
 
 func (r *gormRepository) UpdateReturnDraft(ctx context.Context, ret *PurchaseReturn) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	tx := r.conn(ctx)
 	res := tx.Model(&PurchaseReturn{}).
-		Where("id = ? AND status = ?", ret.ID, DocStatusDraft).
+		Where("id = ? AND site_id = ? AND status = ?", ret.ID, siteID, DocStatusDraft).
 		Updates(map[string]any{
 			"supplier_id":               ret.SupplierID,
 			"goods_receipt_id":          ret.GoodsReceiptID,
@@ -375,50 +462,77 @@ func (r *gormRepository) UpdateReturnDraft(ctx context.Context, ret *PurchaseRet
 }
 
 func (r *gormRepository) UpdateReturnPosted(ctx context.Context, ret *PurchaseReturn) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	tx := r.conn(ctx)
+	res := tx.Model(&PurchaseReturn{}).
+		Where("id = ? AND site_id = ? AND status = ?", ret.ID, siteID, DocStatusDraft).
+		Select("status", "settlement_status", "subtotal", "tax_amount", "total_amount", "idempotency_key", "journal_entry_id", "posted_at", "posted_by", "updated_at", "updated_by").
+		Updates(ret)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrReturnInvalidTransition
+	}
 	for i := range ret.Items {
 		it := &ret.Items[i]
 		if err := tx.Model(&PurchaseReturnItem{}).
-			Where("id = ?", it.ID).
+			Where("id = ? AND purchase_return_id = ?", it.ID, ret.ID).
 			Select("unit_hpp_snapshot", "tax_amount", "line_total", "stock_batch_id", "stock_movement_id").
 			Updates(it).Error; err != nil {
 			return err
 		}
 	}
-	return tx.Model(&PurchaseReturn{}).
-		Where("id = ?", ret.ID).
-		Select("status", "settlement_status", "subtotal", "tax_amount", "total_amount", "idempotency_key", "journal_entry_id", "posted_at", "posted_by", "updated_at", "updated_by").
-		Updates(ret).Error
+	return nil
 }
 
 func (r *gormRepository) UpdateReturnStatus(ctx context.Context, ret *PurchaseReturn) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Model(&PurchaseReturn{}).
-		Where("id = ?", ret.ID).
+		Where("id = ? AND site_id = ?", ret.ID, siteID).
 		Select("status", "settlement_status", "cancelled_at", "cancelled_by", "cancel_reason", "updated_at", "updated_by").
 		Updates(ret).Error
 }
 
 func (r *gormRepository) UpdateReturnCreditApplication(ctx context.Context, ret *PurchaseReturn) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Model(&PurchaseReturn{}).
-		Where("id = ?", ret.ID).
+		Where("id = ? AND site_id = ?", ret.ID, siteID).
 		Select("applied_credit_amount", "settlement_status", "updated_at", "updated_by").
 		Updates(ret).Error
 }
 
 func (r *gormRepository) UpdateReturnReplacementProgress(ctx context.Context, ret *PurchaseReturn) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Model(&PurchaseReturn{}).
-		Where("id = ?", ret.ID).
+		Where("id = ? AND site_id = ?", ret.ID, siteID).
 		Select("replaced_amount", "settlement_status", "updated_at", "updated_by").
 		Updates(ret).Error
 }
 
 func (r *gormRepository) UpdateReturnRefundProgress(ctx context.Context, ret *PurchaseReturn) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Model(&PurchaseReturn{}).
-		Where("id = ?", ret.ID).
+		Where("id = ? AND site_id = ?", ret.ID, siteID).
 		Select("refunded_amount", "settlement_status", "updated_at", "updated_by").
 		Updates(ret).Error
 }
@@ -428,20 +542,33 @@ func (r *gormRepository) NextRefundNumber(ctx context.Context, date time.Time) (
 }
 
 func (r *gormRepository) CreateReturnRefund(ctx context.Context, rf *PurchaseReturnRefund) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	rf.SiteID = siteID
 	return r.conn(ctx).Create(rf).Error
 }
 
 func (r *gormRepository) UpdateReturnRefundJournal(ctx context.Context, rf *PurchaseReturnRefund) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Model(&PurchaseReturnRefund{}).
-		Where("id = ?", rf.ID).
+		Where("id = ? AND site_id = ?", rf.ID, siteID).
 		Select("journal_entry_id").
 		Updates(rf).Error
 }
 
 func (r *gormRepository) FindReturnRefundByIDForUpdate(ctx context.Context, id string) (*PurchaseReturnRefund, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var rf PurchaseReturnRefund
-	err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&rf, "id = ?", id).Error
+	err = r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&rf, "id = ? AND site_id = ?", id, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrRefundNotFound
@@ -452,8 +579,12 @@ func (r *gormRepository) FindReturnRefundByIDForUpdate(ctx context.Context, id s
 }
 
 func (r *gormRepository) FindReturnRefundByIdempotencyKey(ctx context.Context, key string) (*PurchaseReturnRefund, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var rf PurchaseReturnRefund
-	err := r.conn(ctx).Where("idempotency_key = ?", key).First(&rf).Error
+	err = r.conn(ctx).Where("site_id = ? AND idempotency_key = ?", siteID, key).First(&rf).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrRefundNotFound
@@ -464,8 +595,12 @@ func (r *gormRepository) FindReturnRefundByIdempotencyKey(ctx context.Context, k
 }
 
 func (r *gormRepository) FindReturnRefundByVoidIdempotencyKey(ctx context.Context, key string) (*PurchaseReturnRefund, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var rf PurchaseReturnRefund
-	err := r.conn(ctx).Where("void_idempotency_key = ?", key).First(&rf).Error
+	err = r.conn(ctx).Where("site_id = ? AND void_idempotency_key = ?", siteID, key).First(&rf).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrRefundNotFound
@@ -476,17 +611,25 @@ func (r *gormRepository) FindReturnRefundByVoidIdempotencyKey(ctx context.Contex
 }
 
 func (r *gormRepository) UpdateReturnRefundVoided(ctx context.Context, rf *PurchaseReturnRefund) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Model(&PurchaseReturnRefund{}).
-		Where("id = ? AND status = ?", rf.ID, RefundStatusPosted).
+		Where("id = ? AND site_id = ? AND status = ?", rf.ID, siteID, RefundStatusPosted).
 		Select("status", "void_idempotency_key", "reversal_journal_entry_id", "voided_at", "voided_by", "void_reason", "updated_at", "updated_by").
 		Updates(rf).Error
 }
 
 func (r *gormRepository) UpdateReturnCreditNoteMeta(ctx context.Context, ret *PurchaseReturn) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Model(&PurchaseReturn{}).
-		Where("id = ?", ret.ID).
+		Where("id = ? AND site_id = ?", ret.ID, siteID).
 		Select("vendor_credit_note_number", "tax_return_note_number", "updated_at", "updated_by").
 		Updates(ret).Error
 }
@@ -502,4 +645,9 @@ func normPage(page, limit int) (int, int) {
 		limit = 100
 	}
 	return page, limit
+}
+
+func escapeLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return "%" + r.Replace(strings.TrimSpace(s)) + "%"
 }

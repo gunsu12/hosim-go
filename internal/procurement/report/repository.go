@@ -5,6 +5,9 @@ import (
 	"strings"
 	"time"
 
+	"hosim-go/internal/database"
+	"hosim-go/internal/sitecontext"
+
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
@@ -24,7 +27,11 @@ func NewRepository(db *gorm.DB) Repository {
 }
 
 func (r *gormRepository) GetSummary(ctx context.Context, from, to time.Time, supplierID string) (*ProcurementSummaryResponse, error) {
-	db := r.db.WithContext(ctx)
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	db := database.DBFromContextOr(ctx, r.db)
 	supID := strings.TrimSpace(supplierID)
 
 	res := &ProcurementSummaryResponse{
@@ -43,7 +50,7 @@ func (r *gormRepository) GetSummary(ctx context.Context, from, to time.Time, sup
 	}
 	poQ := db.Table("purchase_orders").
 		Select("COUNT(*) AS cnt, COALESCE(SUM(total_amount), 0) AS total").
-		Where("deleted_at IS NULL AND status IN ('ISSUED','PARTIALLY_RECEIVED','RECEIVED','CLOSED') AND order_date BETWEEN ? AND ?", from, to)
+		Where("site_id = ? AND deleted_at IS NULL AND status IN ('ISSUED','PARTIALLY_RECEIVED','RECEIVED','CLOSED') AND order_date BETWEEN ? AND ?", siteID, from, to)
 	if supID != "" {
 		poQ = poQ.Where("supplier_id = ?", supID)
 	}
@@ -55,10 +62,10 @@ func (r *gormRepository) GetSummary(ctx context.Context, from, to time.Time, sup
 
 	// 2. KPI GRN Posted (PO_RECEIPT, DIRECT_CASH, DONATION)
 	var grnAgg struct {
-		Cnt         int64
-		Total       decimal.Decimal
-		DirectCash  decimal.Decimal
-		Donation    decimal.Decimal
+		Cnt        int64
+		Total      decimal.Decimal
+		DirectCash decimal.Decimal
+		Donation   decimal.Decimal
 	}
 	grnQ := db.Table("goods_receipts").
 		Select(`
@@ -67,7 +74,7 @@ func (r *gormRepository) GetSummary(ctx context.Context, from, to time.Time, sup
 			COALESCE(SUM(total_amount) FILTER (WHERE receipt_type = 'DIRECT_CASH'), 0) AS direct_cash,
 			COALESCE(SUM(total_amount) FILTER (WHERE receipt_type = 'DONATION'), 0) AS donation
 		`).
-		Where("deleted_at IS NULL AND status = 'POSTED' AND received_date BETWEEN ? AND ?", from, to)
+		Where("site_id = ? AND deleted_at IS NULL AND status = 'POSTED' AND received_date BETWEEN ? AND ?", siteID, from, to)
 	if supID != "" {
 		grnQ = grnQ.Where("supplier_id = ?", supID)
 	}
@@ -87,7 +94,7 @@ func (r *gormRepository) GetSummary(ctx context.Context, from, to time.Time, sup
 	}
 	retQ := db.Table("purchase_returns").
 		Select("COUNT(*) AS cnt, COALESCE(SUM(total_amount), 0) AS total, COALESCE(SUM(refunded_amount), 0) AS refunded").
-		Where("deleted_at IS NULL AND status = 'POSTED' AND return_date BETWEEN ? AND ?", from, to)
+		Where("site_id = ? AND deleted_at IS NULL AND status = 'POSTED' AND return_date BETWEEN ? AND ?", siteID, from, to)
 	if supID != "" {
 		retQ = retQ.Where("supplier_id = ?", supID)
 	}
@@ -112,7 +119,7 @@ func (r *gormRepository) GetSummary(ctx context.Context, from, to time.Time, sup
 			COALESCE(SUM(credit_note_amount), 0) AS credit_note,
 			COALESCE(SUM(GREATEST(total_amount - credit_note_amount - paid_amount, 0)), 0) AS open_payable
 		`).
-		Where("deleted_at IS NULL AND status = 'POSTED' AND invoice_date BETWEEN ? AND ?", from, to)
+		Where("site_id = ? AND deleted_at IS NULL AND status = 'POSTED' AND invoice_date BETWEEN ? AND ?", siteID, from, to)
 	if supID != "" {
 		invQ = invQ.Where("supplier_id = ?", supID)
 	}
@@ -125,7 +132,7 @@ func (r *gormRepository) GetSummary(ctx context.Context, from, to time.Time, sup
 	res.KPI.OpenPayableTotal = invAgg.OpenPayable
 
 	// 5. Breakdown per Pemasok
-	supArgs := []any{from, to, from, to, from, to, from, to}
+	supArgs := []any{siteID, from, to, siteID, from, to, siteID, from, to, siteID, from, to, siteID}
 	supFilter := ""
 	if supID != "" {
 		supFilter = " AND s.id = ?"
@@ -148,29 +155,29 @@ func (r *gormRepository) GetSummary(ctx context.Context, from, to time.Time, sup
 		LEFT JOIN (
 			SELECT supplier_id, COUNT(*) AS cnt, SUM(total_amount) AS total
 			FROM purchase_orders
-			WHERE deleted_at IS NULL AND status IN ('ISSUED','PARTIALLY_RECEIVED','RECEIVED','CLOSED') AND order_date BETWEEN ? AND ?
+			WHERE site_id = ? AND deleted_at IS NULL AND status IN ('ISSUED','PARTIALLY_RECEIVED','RECEIVED','CLOSED') AND order_date BETWEEN ? AND ?
 			GROUP BY supplier_id
 		) po ON po.supplier_id = s.id
 		LEFT JOIN (
 			SELECT supplier_id, COUNT(*) AS cnt, SUM(total_amount) AS total
 			FROM goods_receipts
-			WHERE deleted_at IS NULL AND status = 'POSTED' AND receipt_type = 'PO_RECEIPT' AND received_date BETWEEN ? AND ?
+			WHERE site_id = ? AND deleted_at IS NULL AND status = 'POSTED' AND receipt_type = 'PO_RECEIPT' AND received_date BETWEEN ? AND ?
 			GROUP BY supplier_id
 		) grn ON grn.supplier_id = s.id
 		LEFT JOIN (
 			SELECT supplier_id, SUM(total_amount) AS total
 			FROM purchase_returns
-			WHERE deleted_at IS NULL AND status = 'POSTED' AND return_date BETWEEN ? AND ?
+			WHERE site_id = ? AND deleted_at IS NULL AND status = 'POSTED' AND return_date BETWEEN ? AND ?
 			GROUP BY supplier_id
 		) ret ON ret.supplier_id = s.id
 		LEFT JOIN (
 			SELECT supplier_id, SUM(total_amount) AS total, SUM(credit_note_amount) AS credit_note,
 				SUM(GREATEST(total_amount - credit_note_amount - paid_amount, 0)) AS open_payable
 			FROM purchase_invoices
-			WHERE deleted_at IS NULL AND status = 'POSTED' AND invoice_date BETWEEN ? AND ?
+			WHERE site_id = ? AND deleted_at IS NULL AND status = 'POSTED' AND invoice_date BETWEEN ? AND ?
 			GROUP BY supplier_id
 		) inv ON inv.supplier_id = s.id
-		WHERE s.deleted_at IS NULL
+		WHERE s.site_id = ? AND s.deleted_at IS NULL
 		  AND (COALESCE(po.cnt, 0) > 0 OR COALESCE(grn.cnt, 0) > 0 OR COALESCE(ret.total, 0) > 0 OR COALESCE(inv.total, 0) > 0)`+supFilter+`
 		ORDER BY COALESCE(inv.total, 0) DESC, COALESCE(po.total, 0) DESC, s.name ASC
 		LIMIT 200
@@ -179,7 +186,7 @@ func (r *gormRepository) GetSummary(ctx context.Context, from, to time.Time, sup
 	}
 
 	// 6. Breakdown per Item (histori harga beli dari GRN POSTED)
-	itemArgs := []any{from, to}
+	itemArgs := []any{siteID, siteID, siteID, from, to}
 	itemFilter := ""
 	if supID != "" {
 		itemFilter = " AND g.supplier_id = ?"
@@ -198,15 +205,15 @@ func (r *gormRepository) GetSummary(ctx context.Context, from, to time.Time, sup
 				SELECT gi2.base_hpp
 				FROM goods_receipt_items gi2
 				JOIN goods_receipts g2 ON g2.id = gi2.goods_receipt_id
-				WHERE gi2.item_id = i.id AND g2.deleted_at IS NULL AND g2.status = 'POSTED' AND gi2.is_bonus = FALSE
+				WHERE g2.site_id = ? AND gi2.item_id = i.id AND g2.deleted_at IS NULL AND g2.status = 'POSTED' AND gi2.is_bonus = FALSE
 				ORDER BY g2.received_date DESC, g2.created_at DESC
 				LIMIT 1
 			), 0) AS last_unit_price,
 			COUNT(DISTINCT g.id) AS grn_count
 		FROM goods_receipt_items gi
 		JOIN goods_receipts g ON g.id = gi.goods_receipt_id
-		JOIN items i ON i.id = gi.item_id
-		WHERE g.deleted_at IS NULL AND g.status = 'POSTED'
+		JOIN items i ON i.id = gi.item_id AND i.site_id = ?
+		WHERE g.site_id = ? AND g.deleted_at IS NULL AND g.status = 'POSTED'
 		  AND g.receipt_type IN ('PO_RECEIPT','DIRECT_CASH')
 		  AND gi.is_bonus = FALSE
 		  AND g.received_date BETWEEN ? AND ?`+itemFilter+`
@@ -218,7 +225,7 @@ func (r *gormRepository) GetSummary(ctx context.Context, from, to time.Time, sup
 	}
 
 	// 7. Breakdown Retur per Resolution Type
-	retResArgs := []any{from, to}
+	retResArgs := []any{siteID, from, to}
 	retResFilter := ""
 	if supID != "" {
 		retResFilter = " AND supplier_id = ?"
@@ -251,7 +258,7 @@ func (r *gormRepository) GetSummary(ctx context.Context, from, to time.Time, sup
 				)
 			), 0) AS remaining_amount
 		FROM purchase_returns
-		WHERE deleted_at IS NULL AND status = 'POSTED' AND return_date BETWEEN ? AND ?`+retResFilter+`
+		WHERE site_id = ? AND deleted_at IS NULL AND status = 'POSTED' AND return_date BETWEEN ? AND ?`+retResFilter+`
 		GROUP BY resolution_type
 		ORDER BY total_amount DESC
 	`, retResArgs...).Scan(&res.ReturnsByResolution).Error; err != nil {

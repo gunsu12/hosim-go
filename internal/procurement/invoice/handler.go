@@ -14,6 +14,7 @@ import (
 	"hosim-go/internal/procurement"
 	"hosim-go/internal/procurement/receipt"
 	"hosim-go/internal/procurement/supplier"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/response"
 
 	"github.com/gin-gonic/gin"
@@ -163,6 +164,9 @@ func (h *Handler) VoidInvoice(c *gin.Context) {
 
 func (h *Handler) handleError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, sitecontext.ErrSiteContextMissing),
+		errors.Is(err, sitecontext.ErrCrossSiteForbidden):
+		response.Error(c, http.StatusForbidden, err.Error(), nil)
 	case errors.Is(err, ErrInvoiceNotFound),
 		errors.Is(err, receipt.ErrGRNItemNotFound),
 		errors.Is(err, receipt.ErrReturnNotFound),

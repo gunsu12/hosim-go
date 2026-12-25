@@ -77,7 +77,7 @@ const (
 	ReturnSettlementStatusPartiallyReplaced   ReturnSettlementStatus = "PARTIALLY_REPLACED"
 	ReturnSettlementStatusReplaced            ReturnSettlementStatus = "REPLACED"
 	ReturnSettlementStatusAwaitingRefund      ReturnSettlementStatus = "AWAITING_REFUND"
-	ReturnSettlementStatusPartiallyRefunded ReturnSettlementStatus = "PARTIALLY_REFUNDED"
+	ReturnSettlementStatusPartiallyRefunded   ReturnSettlementStatus = "PARTIALLY_REFUNDED"
 	ReturnSettlementStatusRefunded            ReturnSettlementStatus = "REFUNDED"
 	ReturnSettlementStatusSettled             ReturnSettlementStatus = "SETTLED"
 	ReturnSettlementStatusCancelled           ReturnSettlementStatus = "CANCELLED"
@@ -147,7 +147,8 @@ var (
 // GoodsReceipt adalah header dokumen penerimaan barang / BAST (GRN, Pembelian Tunai, maupun Donasi/Hibah).
 type GoodsReceipt struct {
 	ID                   string          `gorm:"primaryKey;size:36"`
-	GRNNumber            string          `gorm:"column:grn_number;size:50;not null;uniqueIndex:idx_goods_receipts_number,where:deleted_at IS NULL"`
+	SiteID               string          `gorm:"column:site_id;size:36;not null;index"`
+	GRNNumber            string          `gorm:"column:grn_number;size:50;not null;uniqueIndex:idx_goods_receipts_site_number,where:deleted_at IS NULL"`
 	ReceiptType          ReceiptType     `gorm:"column:receipt_type;size:30;not null;default:'PO_RECEIPT'"`
 	PurchaseOrderID      *string         `gorm:"column:purchase_order_id;size:36"`
 	PurchaseReturnID     *string         `gorm:"column:purchase_return_id;size:36"`
@@ -259,7 +260,8 @@ func (i *GoodsReceiptItem) InventoryValue(isTaxCapitalized bool) decimal.Decimal
 // PurchaseReturn adalah header dokumen retur pembelian barang ke pemasok/PBF.
 type PurchaseReturn struct {
 	ID                     string                 `gorm:"primaryKey;size:36"`
-	ReturnNumber           string                 `gorm:"size:50;not null;uniqueIndex:idx_purchase_returns_number,where:deleted_at IS NULL"`
+	SiteID                 string                 `gorm:"column:site_id;size:36;not null;index"`
+	ReturnNumber           string                 `gorm:"size:50;not null;uniqueIndex:idx_purchase_returns_site_number,where:deleted_at IS NULL"`
 	SupplierID             string                 `gorm:"size:36;not null"`
 	GoodsReceiptID         *string                `gorm:"size:36"`
 	StorageID              string                 `gorm:"size:36;not null"`
@@ -388,6 +390,7 @@ const (
 // PurchaseReturnRefund mencatat penerimaan dana tunai/transfer dari pemasok untuk menyelesaikan piutang refund (1129).
 type PurchaseReturnRefund struct {
 	ID                     string          `gorm:"primaryKey;size:36"`
+	SiteID                 string          `gorm:"column:site_id;size:36;not null;index"`
 	PurchaseReturnID       string          `gorm:"column:purchase_return_id;size:36;not null;index"`
 	RefundNumber           string          `gorm:"column:refund_number;size:50;not null"`
 	RefundDate             time.Time       `gorm:"column:refund_date;type:date;not null"`

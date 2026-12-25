@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"hosim-go/internal/sitecontext"
+
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -43,13 +45,22 @@ func (r *gormRepository) NextDistributionRequestNumber(ctx context.Context, date
 }
 
 func (r *gormRepository) CreateDistributionRequest(ctx context.Context, req *DistributionRequest) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	req.SiteID = siteID
 	return r.conn(ctx).Create(req).Error
 }
 
 func (r *gormRepository) UpdateDistributionRequestDraft(ctx context.Context, req *DistributionRequest) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	tx := r.conn(ctx)
 	res := tx.Model(&DistributionRequest{}).
-		Where("id = ? AND status = ?", req.ID, DistributionRequestStatusOpen).
+		Where("id = ? AND site_id = ? AND status = ?", req.ID, siteID, DistributionRequestStatusOpen).
 		Updates(map[string]any{
 			"from_storage_id": req.FromStorageID,
 			"to_storage_id":   req.ToStorageID,
@@ -80,13 +91,17 @@ func (r *gormRepository) UpdateDistributionRequestDraft(ctx context.Context, req
 }
 
 func (r *gormRepository) FindDistributionRequestByID(ctx context.Context, id string) (*DistributionRequest, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var req DistributionRequest
 	if err := r.conn(ctx).
 		Preload("Items").
 		Preload("Distributions", func(db *gorm.DB) *gorm.DB {
-			return db.Order("created_at DESC")
+			return db.Where("site_id = ?", siteID).Order("created_at DESC")
 		}).
-		First(&req, "id = ?", id).Error; err != nil {
+		First(&req, "id = ? AND site_id = ?", id, siteID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrDistributionRequestNotFound
 		}
@@ -96,8 +111,12 @@ func (r *gormRepository) FindDistributionRequestByID(ctx context.Context, id str
 }
 
 func (r *gormRepository) FindDistributionRequestByIDForUpdate(ctx context.Context, id string) (*DistributionRequest, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var req DistributionRequest
-	if err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&req, "id = ?", id).Error; err != nil {
+	if err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&req, "id = ? AND site_id = ?", id, siteID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrDistributionRequestNotFound
 		}
@@ -125,8 +144,12 @@ func escapeLikePattern(s string) string {
 }
 
 func (r *gormRepository) ListDistributionRequests(ctx context.Context, params ListDistributionRequestsParams) ([]DistributionRequest, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	page, limit := normalizePagination(params.Page, params.Limit, 20, 100)
-	q := r.conn(ctx).Model(&DistributionRequest{})
+	q := r.conn(ctx).Model(&DistributionRequest{}).Where("site_id = ?", siteID)
 	if like := escapeLikePattern(params.Search); like != "" {
 		q = q.Where(`request_number ILIKE ? ESCAPE '\' OR notes ILIKE ? ESCAPE '\'`, like, like)
 	}
@@ -149,7 +172,7 @@ func (r *gormRepository) ListDistributionRequests(ctx context.Context, params Li
 	}
 	var rows []DistributionRequest
 	if err := q.Preload("Items").Preload("Distributions", func(db *gorm.DB) *gorm.DB {
-		return db.Order("created_at DESC")
+		return db.Where("site_id = ?", siteID).Order("created_at DESC")
 	}).Order("created_at DESC").Offset((page - 1) * limit).Limit(limit).Find(&rows).Error; err != nil {
 		return nil, 0, err
 	}
@@ -157,9 +180,13 @@ func (r *gormRepository) ListDistributionRequests(ctx context.Context, params Li
 }
 
 func (r *gormRepository) UpdateDistributionRequestStatus(ctx context.Context, req *DistributionRequest) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Model(&DistributionRequest{}).
-		Where("id = ?", req.ID).
+		Where("id = ? AND site_id = ?", req.ID, siteID).
 		Select(
 			"status",
 			"proposed_at", "proposed_by",
@@ -173,20 +200,31 @@ func (r *gormRepository) UpdateDistributionRequestStatus(ctx context.Context, re
 }
 
 func (r *gormRepository) UpdateDistributionRequestProgress(ctx context.Context, req *DistributionRequest) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	tx := r.conn(ctx)
+	res := tx.Model(&DistributionRequest{}).
+		Where("id = ? AND site_id = ?", req.ID, siteID).
+		Select("status", "processed_at", "processed_by", "closed_at", "closed_by", "close_reason", "updated_at", "updated_by").
+		Updates(req)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrDistributionRequestNotFound
+	}
 	for i := range req.Items {
 		it := &req.Items[i]
 		if err := tx.Model(&DistributionRequestItem{}).
-			Where("id = ?", it.ID).
+			Where("id = ? AND distribution_request_id = ?", it.ID, req.ID).
 			Select("delivered_qty", "confirmed_qty").
 			Updates(it).Error; err != nil {
 			return err
 		}
 	}
-	return tx.Model(&DistributionRequest{}).
-		Where("id = ?", req.ID).
-		Select("status", "processed_at", "processed_by", "closed_at", "closed_by", "close_reason", "updated_at", "updated_by").
-		Updates(req).Error
+	return nil
 }
 
 func (r *gormRepository) NextDistributionNumber(ctx context.Context, date time.Time) (string, error) {
@@ -194,6 +232,10 @@ func (r *gormRepository) NextDistributionNumber(ctx context.Context, date time.T
 }
 
 func (r *gormRepository) ListAvailableBatchesForStorageItem(ctx context.Context, storageID, itemID string) ([]AvailableBatchResponse, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var rows []struct {
 		BatchID          string
 		StockBalanceID   string
@@ -208,7 +250,7 @@ func (r *gormRepository) ListAvailableBatchesForStorageItem(ctx context.Context,
 		PurchasePrice    decimal.Decimal
 		IsActive         bool
 	}
-	err := r.conn(ctx).Table("stock_batches sb").
+	err = r.conn(ctx).Table("stock_batches sb").
 		Select(`
 			sb.id AS batch_id,
 			sb.stock_balance_id,
@@ -224,7 +266,7 @@ func (r *gormRepository) ListAvailableBatchesForStorageItem(ctx context.Context,
 			sb.is_active
 		`).
 		Joins("JOIN stock_balances bal ON bal.id = sb.stock_balance_id").
-		Where("bal.storage_id = ? AND bal.item_id = ? AND sb.is_active = ? AND sb.quantity > 0", storageID, itemID, true).
+		Where("bal.site_id = ? AND bal.storage_id = ? AND bal.item_id = ? AND sb.is_active = ? AND sb.quantity > 0", siteID, storageID, itemID, true).
 		Order("sb.expired_date ASC, sb.created_at ASC").
 		Scan(&rows).Error
 	if err != nil {
@@ -255,13 +297,22 @@ func (r *gormRepository) ListAvailableBatchesForStorageItem(ctx context.Context,
 }
 
 func (r *gormRepository) CreateDistribution(ctx context.Context, dist *StockDistribution) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	dist.SiteID = siteID
 	return r.conn(ctx).Create(dist).Error
 }
 
 func (r *gormRepository) UpdateDistributionDraft(ctx context.Context, dist *StockDistribution) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	tx := r.conn(ctx)
 	res := tx.Model(&StockDistribution{}).
-		Where("id = ? AND status = ?", dist.ID, DistributionStatusOpen).
+		Where("id = ? AND site_id = ? AND status = ?", dist.ID, siteID, DistributionStatusOpen).
 		Updates(map[string]any{
 			"distribution_date": dist.DistributionDate,
 			"notes":             dist.Notes,
@@ -289,8 +340,12 @@ func (r *gormRepository) UpdateDistributionDraft(ctx context.Context, dist *Stoc
 }
 
 func (r *gormRepository) FindDistributionByID(ctx context.Context, id string) (*StockDistribution, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var dist StockDistribution
-	if err := r.conn(ctx).Preload("Items").First(&dist, "id = ?", id).Error; err != nil {
+	if err := r.conn(ctx).Preload("Items").First(&dist, "id = ? AND site_id = ?", id, siteID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrDistributionNotFound
 		}
@@ -300,8 +355,12 @@ func (r *gormRepository) FindDistributionByID(ctx context.Context, id string) (*
 }
 
 func (r *gormRepository) FindDistributionByIDForUpdate(ctx context.Context, id string) (*StockDistribution, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var dist StockDistribution
-	if err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&dist, "id = ?", id).Error; err != nil {
+	if err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&dist, "id = ? AND site_id = ?", id, siteID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrDistributionNotFound
 		}
@@ -316,8 +375,12 @@ func (r *gormRepository) FindDistributionByIDForUpdate(ctx context.Context, id s
 }
 
 func (r *gormRepository) FindDistributionByDeliverIdempotencyKey(ctx context.Context, key string) (*StockDistribution, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var dist StockDistribution
-	if err := r.conn(ctx).Preload("Items").Where("deliver_idempotency_key = ?", key).First(&dist).Error; err != nil {
+	if err := r.conn(ctx).Preload("Items").Where("site_id = ? AND deliver_idempotency_key = ?", siteID, key).First(&dist).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrDistributionNotFound
 		}
@@ -327,8 +390,12 @@ func (r *gormRepository) FindDistributionByDeliverIdempotencyKey(ctx context.Con
 }
 
 func (r *gormRepository) FindDistributionByConfirmIdempotencyKey(ctx context.Context, key string) (*StockDistribution, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var dist StockDistribution
-	if err := r.conn(ctx).Preload("Items").Where("confirm_idempotency_key = ?", key).First(&dist).Error; err != nil {
+	if err := r.conn(ctx).Preload("Items").Where("site_id = ? AND confirm_idempotency_key = ?", siteID, key).First(&dist).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrDistributionNotFound
 		}
@@ -338,8 +405,12 @@ func (r *gormRepository) FindDistributionByConfirmIdempotencyKey(ctx context.Con
 }
 
 func (r *gormRepository) ListDistributions(ctx context.Context, params ListDistributionsParams) ([]StockDistribution, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	page, limit := normalizePagination(params.Page, params.Limit, 20, 100)
-	q := r.conn(ctx).Model(&StockDistribution{})
+	q := r.conn(ctx).Model(&StockDistribution{}).Where("site_id = ?", siteID)
 	if like := escapeLikePattern(params.Search); like != "" {
 		q = q.Where(`distribution_number ILIKE ? ESCAPE '\' OR notes ILIKE ? ESCAPE '\'`, like, like)
 	}
@@ -370,17 +441,25 @@ func (r *gormRepository) ListDistributions(ctx context.Context, params ListDistr
 }
 
 func (r *gormRepository) CountActiveDistributionsByRequestID(ctx context.Context, requestID string) (int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return 0, err
+	}
 	var count int64
-	err := r.conn(ctx).Model(&StockDistribution{}).
-		Where("distribution_request_id = ? AND status <> ?", requestID, DistributionStatusCancelled).
+	err = r.conn(ctx).Model(&StockDistribution{}).
+		Where("site_id = ? AND distribution_request_id = ? AND status <> ?", siteID, requestID, DistributionStatusCancelled).
 		Count(&count).Error
 	return count, err
 }
 
 func (r *gormRepository) UpdateDistributionStatus(ctx context.Context, dist *StockDistribution) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Model(&StockDistribution{}).
-		Where("id = ?", dist.ID).
+		Where("id = ? AND site_id = ?", dist.ID, siteID).
 		Select(
 			"status",
 			"approved_at", "approved_by",
@@ -391,18 +470,13 @@ func (r *gormRepository) UpdateDistributionStatus(ctx context.Context, dist *Sto
 }
 
 func (r *gormRepository) UpdateDistributionDelivered(ctx context.Context, dist *StockDistribution) error {
-	tx := r.conn(ctx)
-	for i := range dist.Items {
-		it := &dist.Items[i]
-		if err := tx.Model(&StockDistributionItem{}).
-			Where("id = ?", it.ID).
-			Select("unit_hna", "unit_cost", "source_batch_id", "virtual_batch_id").
-			Updates(it).Error; err != nil {
-			return err
-		}
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
 	}
+	tx := r.conn(ctx)
 	res := tx.Model(&StockDistribution{}).
-		Where("id = ? AND status = ?", dist.ID, DistributionStatusApproved).
+		Where("id = ? AND site_id = ? AND status = ?", dist.ID, siteID, DistributionStatusApproved).
 		Select("status", "deliver_idempotency_key", "delivered_at", "delivered_by", "updated_at", "updated_by").
 		Updates(dist)
 	if res.Error != nil {
@@ -411,22 +485,26 @@ func (r *gormRepository) UpdateDistributionDelivered(ctx context.Context, dist *
 	if res.RowsAffected == 0 {
 		return ErrDistributionInvalidState
 	}
-	return nil
-}
-
-func (r *gormRepository) UpdateDistributionConfirmed(ctx context.Context, dist *StockDistribution) error {
-	tx := r.conn(ctx)
 	for i := range dist.Items {
 		it := &dist.Items[i]
 		if err := tx.Model(&StockDistributionItem{}).
-			Where("id = ?", it.ID).
-			Select("received_qty", "returned_qty", "destination_batch_id", "receipt_notes").
+			Where("id = ? AND distribution_id = ?", it.ID, dist.ID).
+			Select("unit_hna", "unit_cost", "source_batch_id", "virtual_batch_id").
 			Updates(it).Error; err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+func (r *gormRepository) UpdateDistributionConfirmed(ctx context.Context, dist *StockDistribution) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	tx := r.conn(ctx)
 	res := tx.Model(&StockDistribution{}).
-		Where("id = ? AND status = ?", dist.ID, DistributionStatusDelivered).
+		Where("id = ? AND site_id = ? AND status = ?", dist.ID, siteID, DistributionStatusDelivered).
 		Select("status", "has_discrepancy", "confirm_idempotency_key", "confirmed_at", "confirmed_by", "confirmation_notes", "updated_at", "updated_by").
 		Updates(dist)
 	if res.Error != nil {
@@ -435,22 +513,26 @@ func (r *gormRepository) UpdateDistributionConfirmed(ctx context.Context, dist *
 	if res.RowsAffected == 0 {
 		return ErrDistributionInvalidState
 	}
-	return nil
-}
-
-func (r *gormRepository) UpdateDistributionRejected(ctx context.Context, dist *StockDistribution) error {
-	tx := r.conn(ctx)
 	for i := range dist.Items {
 		it := &dist.Items[i]
 		if err := tx.Model(&StockDistributionItem{}).
-			Where("id = ?", it.ID).
-			Select("received_qty", "returned_qty", "receipt_notes").
+			Where("id = ? AND distribution_id = ?", it.ID, dist.ID).
+			Select("received_qty", "returned_qty", "destination_batch_id", "receipt_notes").
 			Updates(it).Error; err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+func (r *gormRepository) UpdateDistributionRejected(ctx context.Context, dist *StockDistribution) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	tx := r.conn(ctx)
 	res := tx.Model(&StockDistribution{}).
-		Where("id = ? AND status = ?", dist.ID, DistributionStatusDelivered).
+		Where("id = ? AND site_id = ? AND status = ?", dist.ID, siteID, DistributionStatusDelivered).
 		Select("status", "has_discrepancy", "confirm_idempotency_key", "rejected_at", "rejected_by", "rejection_reason", "updated_at", "updated_by").
 		Updates(dist)
 	if res.Error != nil {
@@ -458,6 +540,15 @@ func (r *gormRepository) UpdateDistributionRejected(ctx context.Context, dist *S
 	}
 	if res.RowsAffected == 0 {
 		return ErrDistributionInvalidState
+	}
+	for i := range dist.Items {
+		it := &dist.Items[i]
+		if err := tx.Model(&StockDistributionItem{}).
+			Where("id = ? AND distribution_id = ?", it.ID, dist.ID).
+			Select("received_qty", "returned_qty", "receipt_notes").
+			Updates(it).Error; err != nil {
+			return err
+		}
 	}
 	return nil
 }

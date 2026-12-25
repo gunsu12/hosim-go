@@ -8,6 +8,7 @@ import (
 
 	"hosim-go/internal/database"
 	"hosim-go/internal/procurement"
+	"hosim-go/internal/sitecontext"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -58,12 +59,21 @@ func (r *gormRepository) NextNumber(ctx context.Context, date time.Time) (string
 }
 
 func (r *gormRepository) Create(ctx context.Context, inv *PurchaseInvoice) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	inv.SiteID = siteID
 	return r.conn(ctx).Create(inv).Error
 }
 
 func (r *gormRepository) FindByID(ctx context.Context, id string) (*PurchaseInvoice, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var inv PurchaseInvoice
-	err := r.conn(ctx).Preload("Items").Preload("CreditAllocations").First(&inv, "id = ?", id).Error
+	err = r.conn(ctx).Preload("Items").Preload("CreditAllocations").First(&inv, "id = ? AND site_id = ?", id, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrInvoiceNotFound
@@ -77,8 +87,12 @@ func (r *gormRepository) FindByIDs(ctx context.Context, ids []string) ([]Purchas
 	if len(ids) == 0 {
 		return nil, nil
 	}
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var rows []PurchaseInvoice
-	if err := r.conn(ctx).Where("id IN ?", ids).Find(&rows).Error; err != nil {
+	if err := r.conn(ctx).Where("site_id = ? AND id IN ?", siteID, ids).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -88,18 +102,26 @@ func (r *gormRepository) LockByIDsForUpdate(ctx context.Context, ids []string) e
 	if len(ids) == 0 {
 		return nil
 	}
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	var lockedIDs []string
 	return r.conn(ctx).
 		Model(&PurchaseInvoice{}).
 		Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("id IN ?", ids).
+		Where("site_id = ? AND id IN ?", siteID, ids).
 		Order("id ASC").
 		Pluck("id", &lockedIDs).Error
 }
 
 func (r *gormRepository) FindByIDForUpdate(ctx context.Context, id string) (*PurchaseInvoice, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var inv PurchaseInvoice
-	err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&inv, "id = ?", id).Error
+	err = r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&inv, "id = ? AND site_id = ?", id, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrInvoiceNotFound
@@ -120,8 +142,12 @@ func (r *gormRepository) FindByIDForUpdate(ctx context.Context, id string) (*Pur
 }
 
 func (r *gormRepository) FindByIdempotencyKey(ctx context.Context, key string) (*PurchaseInvoice, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var inv PurchaseInvoice
-	err := r.conn(ctx).Preload("Items").Preload("CreditAllocations").Where("idempotency_key = ?", key).First(&inv).Error
+	err = r.conn(ctx).Preload("Items").Preload("CreditAllocations").Where("site_id = ? AND idempotency_key = ?", siteID, key).First(&inv).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrInvoiceNotFound
@@ -132,10 +158,14 @@ func (r *gormRepository) FindByIdempotencyKey(ctx context.Context, key string) (
 }
 
 func (r *gormRepository) ExistsVendorInvoiceNumber(ctx context.Context, supplierID, vendorInvoiceNo string) (bool, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return false, err
+	}
 	var count int64
-	err := r.conn(ctx).
+	err = r.conn(ctx).
 		Model(&PurchaseInvoice{}).
-		Where("supplier_id = ? AND vendor_invoice_number = ? AND status <> ?", supplierID, vendorInvoiceNo, InvoiceStatusVoided).
+		Where("site_id = ? AND supplier_id = ? AND vendor_invoice_number = ? AND status <> ?", siteID, supplierID, vendorInvoiceNo, InvoiceStatusVoided).
 		Count(&count).Error
 	if err != nil {
 		return false, err
@@ -144,11 +174,15 @@ func (r *gormRepository) ExistsVendorInvoiceNumber(ctx context.Context, supplier
 }
 
 func (r *gormRepository) List(ctx context.Context, params ListParams) ([]PurchaseInvoice, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	page, limit := normPage(params.Page, params.Limit)
-	q := r.conn(ctx).Model(&PurchaseInvoice{})
+	q := r.conn(ctx).Model(&PurchaseInvoice{}).Where("site_id = ?", siteID)
 	if s := strings.TrimSpace(params.Search); s != "" {
-		like := "%" + s + "%"
-		q = q.Where("invoice_number ILIKE ? OR vendor_invoice_number ILIKE ?", like, like)
+		like := escapeLike(s)
+		q = q.Where(`invoice_number ILIKE ? ESCAPE '\' OR vendor_invoice_number ILIKE ? ESCAPE '\'`, like, like)
 	}
 	if params.SupplierID != "" {
 		q = q.Where("supplier_id = ?", params.SupplierID)
@@ -172,9 +206,13 @@ func (r *gormRepository) List(ctx context.Context, params ListParams) ([]Purchas
 }
 
 func (r *gormRepository) ListUnpaid(ctx context.Context, filter procurement.PayableListFilter) ([]PurchaseInvoice, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	page, limit := normPage(filter.Page, filter.Limit)
 	q := r.conn(ctx).Model(&PurchaseInvoice{}).
-		Where("status = ? AND payment_status IN ?", InvoiceStatusPosted, []procurement.PayablePaymentStatus{
+		Where("site_id = ? AND status = ? AND payment_status IN ?", siteID, InvoiceStatusPosted, []procurement.PayablePaymentStatus{
 			procurement.PayablePaymentStatusUnpaid,
 			procurement.PayablePaymentStatusPartiallyPaid,
 		})
@@ -200,49 +238,76 @@ func (r *gormRepository) ListUnpaid(ctx context.Context, filter procurement.Paya
 }
 
 func (r *gormRepository) UpdateMatch(ctx context.Context, inv *PurchaseInvoice) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	tx := r.conn(ctx)
+	res := tx.Model(&PurchaseInvoice{}).
+		Where("id = ? AND site_id = ? AND status = ?", inv.ID, siteID, InvoiceStatusDraft).
+		Select("status", "matched_at", "matched_by", "updated_at", "updated_by").
+		Updates(inv)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrInvoiceInvalidTransition
+	}
 	for i := range inv.Items {
 		it := &inv.Items[i]
 		if err := tx.Model(&PurchaseInvoiceItem{}).
-			Where("id = ?", it.ID).
+			Where("id = ? AND purchase_invoice_id = ?", it.ID, inv.ID).
 			Select("grn_matched_amount", "variance_amount").
 			Updates(it).Error; err != nil {
 			return err
 		}
 	}
-	return tx.Model(&PurchaseInvoice{}).
-		Where("id = ?", inv.ID).
-		Select("status", "matched_at", "matched_by", "updated_at", "updated_by").
-		Updates(inv).Error
+	return nil
 }
 
 func (r *gormRepository) UpdatePosted(ctx context.Context, inv *PurchaseInvoice) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Model(&PurchaseInvoice{}).
-		Where("id = ?", inv.ID).
+		Where("id = ? AND site_id = ?", inv.ID, siteID).
 		Select("status", "payment_status", "idempotency_key", "journal_entry_id", "posted_at", "posted_by", "updated_at", "updated_by").
 		Updates(inv).Error
 }
 
 func (r *gormRepository) UpdateVoided(ctx context.Context, inv *PurchaseInvoice) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Model(&PurchaseInvoice{}).
-		Where("id = ?", inv.ID).
+		Where("id = ? AND site_id = ?", inv.ID, siteID).
 		Select("status", "payment_status", "voided_at", "voided_by", "void_reason", "updated_at", "updated_by").
 		Updates(inv).Error
 }
 
 func (r *gormRepository) UpdatePayment(ctx context.Context, inv *PurchaseInvoice) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Model(&PurchaseInvoice{}).
-		Where("id = ?", inv.ID).
+		Where("id = ? AND site_id = ?", inv.ID, siteID).
 		Select("paid_amount", "payment_status", "updated_at", "updated_by").
 		Updates(inv).Error
 }
 
 func (r *gormRepository) FindSettlementByIdempotencyKey(ctx context.Context, key string) (*PurchaseInvoiceSettlement, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var s PurchaseInvoiceSettlement
-	err := r.conn(ctx).Where("idempotency_key = ?", key).First(&s).Error
+	err = r.conn(ctx).Where("site_id = ? AND idempotency_key = ?", siteID, key).First(&s).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
@@ -253,8 +318,12 @@ func (r *gormRepository) FindSettlementByIdempotencyKey(ctx context.Context, key
 }
 
 func (r *gormRepository) FindSettlementByIDForUpdate(ctx context.Context, id string) (*PurchaseInvoiceSettlement, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var s PurchaseInvoiceSettlement
-	err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&s, "id = ?", id).Error
+	err = r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&s, "id = ? AND site_id = ?", id, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, procurement.ErrPayableSettlementNotFound
@@ -265,8 +334,12 @@ func (r *gormRepository) FindSettlementByIDForUpdate(ctx context.Context, id str
 }
 
 func (r *gormRepository) FindSettlementByReversalIdempotencyKey(ctx context.Context, key string) (*PurchaseInvoiceSettlement, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var s PurchaseInvoiceSettlement
-	err := r.conn(ctx).Where("reversal_idempotency_key = ?", key).First(&s).Error
+	err = r.conn(ctx).Where("site_id = ? AND reversal_idempotency_key = ?", siteID, key).First(&s).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
@@ -277,13 +350,22 @@ func (r *gormRepository) FindSettlementByReversalIdempotencyKey(ctx context.Cont
 }
 
 func (r *gormRepository) CreateSettlement(ctx context.Context, s *PurchaseInvoiceSettlement) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	s.SiteID = siteID
 	return r.conn(ctx).Create(s).Error
 }
 
 func (r *gormRepository) MarkSettlementReversed(ctx context.Context, s *PurchaseInvoiceSettlement) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	res := r.conn(ctx).
 		Model(&PurchaseInvoiceSettlement{}).
-		Where("id = ? AND is_reversed = ?", s.ID, false).
+		Where("id = ? AND site_id = ? AND is_reversed = ?", s.ID, siteID, false).
 		Updates(map[string]any{
 			"is_reversed":              true,
 			"reversal_date":            s.ReversalDate,
@@ -302,9 +384,13 @@ func (r *gormRepository) MarkSettlementReversed(ctx context.Context, s *Purchase
 }
 
 func (r *gormRepository) GetPayableAging(ctx context.Context, asOfDate time.Time, supplierID *string) ([]procurement.PayableAgingRow, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	asOf := asOfDate.Format("2006-01-02")
 	var args []any
-	args = append(args, asOf, asOf, asOf)
+	args = append(args, asOf, asOf, siteID, asOf)
 
 	supplierFilter := ""
 	if supplierID != nil && strings.TrimSpace(*supplierID) != "" {
@@ -315,9 +401,10 @@ func (r *gormRepository) GetPayableAging(ctx context.Context, asOfDate time.Time
 	// Parameter posisi untuk DATEDIFF/CASE:
 	// ?1 = asOf (settled payment_date <= asOf)
 	// ?2 = asOf (reversal_date > asOf)
-	// ?3 = asOf (invoice_date <= asOf)
-	// ?4 (opsional) = supplierID
-	// ?5.. = asOf pada perhitungan bucket umur hutang
+	// ?3 = siteID
+	// ?4 = asOf (invoice_date <= asOf)
+	// ?5 (opsional) = supplierID
+	// ?6.. = asOf pada perhitungan bucket umur hutang
 	query := `
 		WITH open_inv AS (
 			SELECT
@@ -336,9 +423,10 @@ func (r *gormRepository) GetPayableAging(ctx context.Context, asOfDate time.Time
 					END
 				), 0)) AS open_amount
 			FROM purchase_invoices pi
-			JOIN suppliers s ON s.id = pi.supplier_id
-			LEFT JOIN purchase_invoice_settlements st ON st.purchase_invoice_id = pi.id
+			JOIN suppliers s ON s.id = pi.supplier_id AND s.site_id = pi.site_id
+			LEFT JOIN purchase_invoice_settlements st ON st.purchase_invoice_id = pi.id AND st.site_id = pi.site_id
 			WHERE pi.deleted_at IS NULL
+			  AND pi.site_id = ?
 			  AND pi.status = 'POSTED'
 			  AND pi.invoice_date <= ?::date
 			  ` + supplierFilter + `
@@ -371,6 +459,10 @@ func (r *gormRepository) GetPayableAging(ctx context.Context, asOfDate time.Time
 }
 
 func (r *gormRepository) GetPayableSummaryKPI(ctx context.Context, asOfDate time.Time) (*procurement.PayableKPI, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	asOf := asOfDate.Format("2006-01-02")
 	weekEnd := asOfDate.AddDate(0, 0, 7).Format("2006-01-02")
 
@@ -389,8 +481,9 @@ func (r *gormRepository) GetPayableSummaryKPI(ctx context.Context, asOfDate time
 					END
 				), 0)) AS open_amount
 			FROM purchase_invoices pi
-			LEFT JOIN purchase_invoice_settlements st ON st.purchase_invoice_id = pi.id
+			LEFT JOIN purchase_invoice_settlements st ON st.purchase_invoice_id = pi.id AND st.site_id = pi.site_id
 			WHERE pi.deleted_at IS NULL
+			  AND pi.site_id = ?
 			  AND pi.status = 'POSTED'
 			  AND pi.invoice_date <= ?::date
 			GROUP BY pi.id, pi.due_date, pi.total_amount, pi.credit_note_amount
@@ -406,7 +499,7 @@ func (r *gormRepository) GetPayableSummaryKPI(ctx context.Context, asOfDate time
 	`
 
 	var kpi procurement.PayableKPI
-	if err := r.conn(ctx).Raw(query, asOf, asOf, asOf, asOf, asOf, weekEnd, asOf).Scan(&kpi).Error; err != nil {
+	if err := r.conn(ctx).Raw(query, asOf, asOf, siteID, asOf, asOf, asOf, weekEnd, asOf).Scan(&kpi).Error; err != nil {
 		return nil, err
 	}
 	return &kpi, nil
@@ -423,4 +516,9 @@ func normPage(page, limit int) (int, int) {
 		limit = 100
 	}
 	return page, limit
+}
+
+func escapeLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return "%" + r.Replace(strings.TrimSpace(s)) + "%"
 }

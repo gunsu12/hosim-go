@@ -11,6 +11,7 @@ import (
 
 	"hosim-go/internal/audit"
 	"hosim-go/internal/middleware"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/response"
 
 	"github.com/gin-gonic/gin"
@@ -277,11 +278,15 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		errors.Is(err, ErrDistributionRequestNotFound),
 		errors.Is(err, ErrDistributionNotFound):
 		response.Error(c, http.StatusNotFound, err.Error(), nil)
+	case errors.Is(err, sitecontext.ErrSiteContextMissing),
+		errors.Is(err, sitecontext.ErrCrossSiteForbidden):
+		response.Error(c, http.StatusForbidden, err.Error(), nil)
 	case errors.Is(err, ErrInsufficientStock),
 		errors.Is(err, ErrInsufficientBatchStock),
 		errors.Is(err, ErrReservationExceedsStock),
 		errors.Is(err, ErrBatchInactive),
 		errors.Is(err, ErrDuplicateIdempotencyKey),
+		errors.Is(err, ErrCrossSiteOperationNotAllowed),
 		errors.Is(err, ErrAccountNotPostable),
 		errors.Is(err, ErrInvalidAccountType),
 		errors.Is(err, ErrStorageNotAllowed),

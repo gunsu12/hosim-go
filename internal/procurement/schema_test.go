@@ -28,7 +28,7 @@ func TestGORMColumnNamesMatchMigrations(t *testing.T) {
 			model:     &inventory.StockBalance{},
 			wantTable: "stock_balances",
 			wantColumns: []string{
-				"id", "storage_id", "item_id", "quantity", "reserved_quantity",
+				"id", "site_id", "storage_id", "item_id", "quantity", "reserved_quantity",
 				"min_stock", "max_stock", "created_at", "created_by", "updated_at", "updated_by",
 			},
 		},
@@ -56,7 +56,7 @@ func TestGORMColumnNamesMatchMigrations(t *testing.T) {
 			model:     &inventory.InventoryIdempotencyKey{},
 			wantTable: "inventory_idempotency_keys",
 			wantColumns: []string{
-				"idempotency_key", "operation", "reference_id", "response_payload", "created_at",
+				"site_id", "idempotency_key", "operation", "reference_id", "response_payload", "created_at",
 			},
 		},
 		{
@@ -64,7 +64,7 @@ func TestGORMColumnNamesMatchMigrations(t *testing.T) {
 			model:     &inventory.StockOpname{},
 			wantTable: "stock_opnames",
 			wantColumns: []string{
-				"id", "opname_number", "opname_type", "storage_id", "opname_date",
+				"id", "site_id", "opname_number", "opname_type", "storage_id", "opname_date",
 				"contra_coa_code", "reason", "total_variance_value", "status",
 				"idempotency_key", "journal_entry_id", "posted_at", "posted_by",
 				"cancelled_at", "cancelled_by", "cancel_reason",
@@ -86,10 +86,39 @@ func TestGORMColumnNamesMatchMigrations(t *testing.T) {
 			model:     &inventory.StockTransferRequest{},
 			wantTable: "stock_transfer_requests",
 			wantColumns: []string{
-				"id", "request_number", "from_storage_id", "to_storage_id", "request_date",
+				"id", "site_id", "request_number", "from_storage_id", "to_storage_id", "request_date",
 				"priority", "status", "notes", "idempotency_key",
 				"submitted_at", "submitted_by", "approved_at", "approved_by",
 				"fulfilled_at", "fulfilled_by", "rejected_at", "rejected_by", "rejection_reason",
+				"cancelled_at", "cancelled_by", "cancel_reason",
+				"created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by",
+			},
+		},
+		{
+			name:      "inventory.DistributionRequest",
+			model:     &inventory.DistributionRequest{},
+			wantTable: "distribution_requests",
+			wantColumns: []string{
+				"id", "site_id", "request_number", "from_storage_id", "to_storage_id", "request_date",
+				"priority", "status", "notes", "proposed_at", "proposed_by",
+				"processed_at", "processed_by", "closed_at", "closed_by", "close_reason",
+				"rejected_at", "rejected_by", "rejection_reason",
+				"cancelled_at", "cancelled_by", "cancel_reason",
+				"created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by",
+			},
+		},
+		{
+			name:      "inventory.StockDistribution",
+			model:     &inventory.StockDistribution{},
+			wantTable: "stock_distributions",
+			wantColumns: []string{
+				"id", "site_id", "distribution_number", "distribution_request_id",
+				"from_storage_id", "virtual_storage_id", "to_storage_id", "distribution_date",
+				"status", "has_discrepancy", "notes",
+				"deliver_idempotency_key", "confirm_idempotency_key",
+				"approved_at", "approved_by", "delivered_at", "delivered_by",
+				"confirmed_at", "confirmed_by", "confirmation_notes",
+				"rejected_at", "rejected_by", "rejection_reason",
 				"cancelled_at", "cancelled_by", "cancel_reason",
 				"created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by",
 			},
@@ -134,7 +163,7 @@ func TestGORMColumnNamesMatchMigrations(t *testing.T) {
 			model:     &requisition.PurchaseRequisition{},
 			wantTable: "purchase_requisitions",
 			wantColumns: []string{
-				"id", "pr_number", "department_id", "target_storage_id",
+				"id", "site_id", "pr_number", "department_id", "target_storage_id",
 				"product_line_id", "order_category", "is_cito",
 				"request_date", "needed_by_date", "priority", "status", "notes",
 				"submitted_at", "submitted_by", "approved_at", "approved_by",
@@ -159,7 +188,7 @@ func TestGORMColumnNamesMatchMigrations(t *testing.T) {
 			model:     &purchaseorder.PurchaseOrder{},
 			wantTable: "purchase_orders",
 			wantColumns: []string{
-				"id", "po_number", "supplier_id", "order_category", "target_storage_id",
+				"id", "site_id", "po_number", "supplier_id", "order_category", "target_storage_id",
 				"order_date", "expired_date", "expected_delivery_date", "is_cito",
 				"purchase_type", "product_line_id", "cost_center_id", "delivery_term",
 				"reference_number", "secondary_reference_number", "payment_term_days",
@@ -208,7 +237,7 @@ func TestGORMColumnNamesMatchMigrations(t *testing.T) {
 			model:     &receipt.GoodsReceipt{},
 			wantTable: "goods_receipts",
 			wantColumns: []string{
-				"id", "grn_number", "receipt_type", "purchase_order_id", "purchase_return_id", "supplier_id", "donor_name",
+				"id", "site_id", "grn_number", "receipt_type", "purchase_order_id", "purchase_return_id", "supplier_id", "donor_name",
 				"storage_id", "delivery_note_number", "received_date", "is_tax_capitalized",
 				"gr_ir_coa_code", "cash_coa_code", "donation_coa_code",
 				"subtotal", "discount_amount", "tax_amount", "additional_cost_amount", "total_amount", "status",
@@ -234,7 +263,7 @@ func TestGORMColumnNamesMatchMigrations(t *testing.T) {
 			model:     &receipt.PurchaseReturn{},
 			wantTable: "purchase_returns",
 			wantColumns: []string{
-				"id", "return_number", "supplier_id", "goods_receipt_id", "storage_id",
+				"id", "site_id", "return_number", "supplier_id", "goods_receipt_id", "storage_id",
 				"return_date", "reason", "resolution_type", "settlement_status",
 				"vendor_credit_note_number", "tax_return_note_number", "credit_coa_code",
 				"subtotal", "tax_amount", "total_amount", "applied_credit_amount", "replaced_amount", "refunded_amount", "status",
@@ -258,7 +287,7 @@ func TestGORMColumnNamesMatchMigrations(t *testing.T) {
 			model:     &receipt.PurchaseReturnRefund{},
 			wantTable: "purchase_return_refunds",
 			wantColumns: []string{
-				"id", "purchase_return_id", "refund_number", "refund_date", "payment_method",
+				"id", "site_id", "purchase_return_id", "refund_number", "refund_date", "payment_method",
 				"treasury_coa_code", "reference_number", "amount", "notes", "status",
 				"idempotency_key", "void_idempotency_key", "journal_entry_id", "reversal_journal_entry_id",
 				"voided_at", "voided_by", "void_reason", "created_at", "created_by",
@@ -270,7 +299,7 @@ func TestGORMColumnNamesMatchMigrations(t *testing.T) {
 			model:     &invoice.PurchaseInvoice{},
 			wantTable: "purchase_invoices",
 			wantColumns: []string{
-				"id", "invoice_number", "vendor_invoice_number", "tax_invoice_number",
+				"id", "site_id", "invoice_number", "vendor_invoice_number", "tax_invoice_number",
 				"supplier_id", "invoice_date", "due_date", "payable_coa_code", "gr_ir_coa_code",
 				"subtotal", "discount_amount", "tax_amount", "additional_cost_amount", "total_amount", "credit_note_amount", "paid_amount",
 				"status", "payment_status", "idempotency_key", "journal_entry_id",
@@ -303,7 +332,7 @@ func TestGORMColumnNamesMatchMigrations(t *testing.T) {
 			model:     &invoice.PurchaseInvoiceSettlement{},
 			wantTable: "purchase_invoice_settlements",
 			wantColumns: []string{
-				"id", "purchase_invoice_id", "payment_ref_id", "payment_date", "amount",
+				"id", "site_id", "purchase_invoice_id", "payment_ref_id", "payment_date", "amount",
 				"idempotency_key", "is_reversed", "reversal_date", "reversed_at",
 				"reversed_by", "reversal_reason", "reversal_idempotency_key",
 				"created_at", "created_by",

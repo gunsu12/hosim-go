@@ -79,17 +79,16 @@ func (a *StorageGormAdapter) GetStorageInfo(ctx context.Context, storageID strin
 		return nil, errors.New("koneksi database storage reader belum diinisialisasi")
 	}
 	var st storage.Storage
-	q := database.DBFromContextOr(ctx, a.db).
-		Select("id", "name", "type", "is_virtual_storage").
-		Where("id = ?", storageID)
-	if siteID := sitecontext.SiteIDFromContext(ctx); siteID != "" {
-		q = q.Where("site_id = ?", siteID)
-	}
-	if err := q.First(&st).Error; err != nil {
+	// Sengaja tanpa filter site_id agar service inventory dapat membedakan storage tidak ditemukan vs milik site lain (422 ErrCrossSiteOperationNotAllowed).
+	if err := database.DBFromContextOr(ctx, a.db).
+		Select("id", "site_id", "name", "type", "is_virtual_storage").
+		Where("id = ?", storageID).
+		First(&st).Error; err != nil {
 		return nil, err
 	}
 	return &inventory.StorageInfo{
 		ID:               st.ID,
+		SiteID:           st.SiteID,
 		Name:             st.Name,
 		Type:             st.Type,
 		IsVirtualStorage: st.IsVirtualStorage,
@@ -101,14 +100,16 @@ func (a *StorageGormAdapter) GetVirtualTransitStorage(ctx context.Context) (*inv
 	if a.db == nil {
 		return nil, errors.New("koneksi database storage reader belum diinisialisasi")
 	}
-	var st storage.Storage
-	q := database.DBFromContextOr(ctx, a.db).
-		Select("id", "name", "type", "is_virtual_storage").
-		Where("is_virtual_storage = ? AND type = ?", true, enums.StorageTypeVirtual)
-	if siteID := sitecontext.SiteIDFromContext(ctx); siteID != "" {
-		q = q.Where("site_id = ?", siteID)
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if err := q.Order("created_at ASC, id ASC").First(&st).Error; err != nil {
+	var st storage.Storage
+	if err := database.DBFromContextOr(ctx, a.db).
+		Select("id", "site_id", "name", "type", "is_virtual_storage").
+		Where("site_id = ? AND is_virtual_storage = ? AND type = ?", siteID, true, enums.StorageTypeVirtual).
+		Order("created_at ASC, id ASC").
+		First(&st).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, inventory.ErrVirtualStorageNotFound
 		}
@@ -116,6 +117,7 @@ func (a *StorageGormAdapter) GetVirtualTransitStorage(ctx context.Context) (*inv
 	}
 	return &inventory.StorageInfo{
 		ID:               st.ID,
+		SiteID:           st.SiteID,
 		Name:             st.Name,
 		Type:             st.Type,
 		IsVirtualStorage: st.IsVirtualStorage,

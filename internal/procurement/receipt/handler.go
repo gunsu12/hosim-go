@@ -10,10 +10,12 @@ import (
 	"strings"
 
 	"hosim-go/internal/audit"
+	"hosim-go/internal/inventory"
 	"hosim-go/internal/middleware"
 	"hosim-go/internal/procurement"
 	"hosim-go/internal/procurement/purchaseorder"
 	"hosim-go/internal/procurement/supplier"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/response"
 
 	"github.com/gin-gonic/gin"
@@ -312,6 +314,9 @@ func (h *Handler) VoidReturnRefund(c *gin.Context) {
 
 func (h *Handler) handleError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, sitecontext.ErrSiteContextMissing),
+		errors.Is(err, sitecontext.ErrCrossSiteForbidden):
+		response.Error(c, http.StatusForbidden, err.Error(), nil)
 	case errors.Is(err, ErrGRNNotFound),
 		errors.Is(err, ErrGRNItemNotFound),
 		errors.Is(err, ErrReturnNotFound),
@@ -342,7 +347,9 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		errors.Is(err, purchaseorder.ErrPOOverReturn),
 		errors.Is(err, purchaseorder.ErrPONotReceivable),
 		errors.Is(err, procurement.ErrBatchAndExpiryRequired),
+		errors.Is(err, procurement.ErrStorageNotFound),
 		errors.Is(err, procurement.ErrStorageNotReceivable),
+		errors.Is(err, inventory.ErrCrossSiteOperationNotAllowed),
 		errors.Is(err, procurement.ErrInsufficientStockForReturn),
 		errors.Is(err, procurement.ErrBatchNotFoundForReturn),
 		errors.Is(err, procurement.ErrDuplicateIdempotencyKey),

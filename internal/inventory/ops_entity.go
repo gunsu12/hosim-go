@@ -102,6 +102,7 @@ var (
 // StockOpname merepresentasikan header dokumen stock opname, saldo awal stok, atau penghapusan ED.
 type StockOpname struct {
 	ID                 string          `gorm:"primaryKey;size:36"`
+	SiteID             string          `gorm:"column:site_id;size:36;not null;index"`
 	OpnameNumber       string          `gorm:"column:opname_number;size:50;not null"`
 	OpnameType         OpnameType      `gorm:"column:opname_type;size:30;not null;default:'STOCK_OPNAME'"`
 	StorageID          string          `gorm:"column:storage_id;size:36;not null"`
@@ -167,6 +168,7 @@ func (i *StockOpnameItem) BeforeCreate(_ *gorm.DB) error {
 // StockTransferRequest merepresentasikan permintaan mutasi stok dari depo ke gudang sentral.
 type StockTransferRequest struct {
 	ID              string                  `gorm:"primaryKey;size:36"`
+	SiteID          string                  `gorm:"column:site_id;size:36;not null;index"`
 	RequestNumber   string                  `gorm:"column:request_number;size:50;not null"`
 	FromStorageID   string                  `gorm:"column:from_storage_id;size:36;not null"`
 	ToStorageID     string                  `gorm:"column:to_storage_id;size:36;not null"`

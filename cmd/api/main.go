@@ -48,6 +48,7 @@ import (
 	procreport "hosim-go/internal/procurement/report"
 	"hosim-go/internal/procurement/requisition"
 	"hosim-go/internal/procurement/supplier"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/migrations"
 	"hosim-go/pkg/response"
 	"hosim-go/web"
@@ -643,10 +644,14 @@ type storageStockCheckerAdapter struct {
 }
 
 func (a *storageStockCheckerAdapter) HasActiveStockBalance(ctx context.Context, storageID string) (bool, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return false, err
+	}
 	var count int64
-	err := database.DBFromContextOr(ctx, a.db).
+	err = database.DBFromContextOr(ctx, a.db).
 		Table("stock_balances").
-		Where("storage_id = ? AND (quantity > 0 OR reserved_quantity > 0)", storageID).
+		Where("site_id = ? AND storage_id = ? AND (quantity > 0 OR reserved_quantity > 0)", siteID, storageID).
 		Count(&count).Error
 	if err != nil {
 		return false, err
@@ -655,11 +660,15 @@ func (a *storageStockCheckerAdapter) HasActiveStockBalance(ctx context.Context, 
 }
 
 func (a *storageStockCheckerAdapter) HasActiveDistribution(ctx context.Context, storageID string) (bool, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return false, err
+	}
 	db := database.DBFromContextOr(ctx, a.db)
 
 	var reqCount int64
 	if err := db.Table("distribution_requests").
-		Where("(from_storage_id = ? OR to_storage_id = ?) AND status IN ('OPEN', 'PROPOSED', 'PROCESSED') AND deleted_at IS NULL", storageID, storageID).
+		Where("site_id = ? AND (from_storage_id = ? OR to_storage_id = ?) AND status IN ('OPEN', 'PROPOSED', 'PROCESSED') AND deleted_at IS NULL", siteID, storageID, storageID).
 		Count(&reqCount).Error; err != nil {
 		return false, err
 	}
@@ -669,7 +678,7 @@ func (a *storageStockCheckerAdapter) HasActiveDistribution(ctx context.Context, 
 
 	var distCount int64
 	if err := db.Table("stock_distributions").
-		Where("(from_storage_id = ? OR to_storage_id = ? OR virtual_storage_id = ?) AND status IN ('OPEN', 'APPROVED', 'DELIVERED') AND deleted_at IS NULL", storageID, storageID, storageID).
+		Where("site_id = ? AND (from_storage_id = ? OR to_storage_id = ? OR virtual_storage_id = ?) AND status IN ('OPEN', 'APPROVED', 'DELIVERED') AND deleted_at IS NULL", siteID, storageID, storageID, storageID).
 		Count(&distCount).Error; err != nil {
 		return false, err
 	}
@@ -805,6 +814,17 @@ func (a *siteDependencyCheckerAdapter) FindActiveDependency(ctx context.Context,
 		{"items", "site_id = ? AND deleted_at IS NULL", "katalog item aktif"},
 		{"suppliers", "site_id = ? AND deleted_at IS NULL", "data supplier aktif"},
 		{"journal_entries", "site_id = ? AND deleted_at IS NULL", "entri jurnal akuntansi"},
+		{"stock_balances", "site_id = ?", "saldo stok gudang/depo"},
+		{"stock_opnames", "site_id = ? AND deleted_at IS NULL", "dokumen stock opname aktif"},
+		{"stock_transfer_requests", "site_id = ? AND deleted_at IS NULL", "permintaan mutasi stok aktif"},
+		{"distribution_requests", "site_id = ? AND deleted_at IS NULL", "permintaan distribusi aktif"},
+		{"stock_distributions", "site_id = ? AND deleted_at IS NULL", "dokumen distribusi stok aktif"},
+		{"purchase_requisitions", "site_id = ? AND deleted_at IS NULL", "permintaan pembelian (PR) aktif"},
+		{"purchase_orders", "site_id = ? AND deleted_at IS NULL", "pesanan pembelian (PO) aktif"},
+		{"goods_receipts", "site_id = ? AND deleted_at IS NULL", "penerimaan barang (GRN) aktif"},
+		{"purchase_returns", "site_id = ? AND deleted_at IS NULL", "retur pembelian aktif"},
+		{"purchase_invoices", "site_id = ? AND deleted_at IS NULL", "faktur pembelian aktif"},
+		{"ap_payments", "site_id = ? AND deleted_at IS NULL", "pembayaran hutang (AP) aktif"},
 	}
 	for _, chk := range checks {
 		var count int64
@@ -824,19 +844,27 @@ type siteTransactionCheckerAdapter struct {
 
 func (a *siteTransactionCheckerAdapter) HasTransactions(ctx context.Context, siteID string) (bool, error) {
 	db := database.DBFromContextOr(ctx, a.db)
-	var patientCount int64
-	if err := db.Table("patients").Where("site_id = ?", siteID).Count(&patientCount).Error; err != nil {
-		return false, err
+	tables := []string{
+		"patients",
+		"journal_entries",
+		"inventory_sequences",
+		"procurement_sequences",
+		"treasury_sequences",
+		"stock_balances",
+		"purchase_requisitions",
+		"purchase_orders",
+		"goods_receipts",
+		"purchase_invoices",
+		"ap_payments",
 	}
-	if patientCount > 0 {
-		return true, nil
-	}
-	var journalCount int64
-	if err := db.Table("journal_entries").Where("site_id = ?", siteID).Count(&journalCount).Error; err != nil {
-		return false, err
-	}
-	if journalCount > 0 {
-		return true, nil
+	for _, tbl := range tables {
+		var cnt int64
+		if err := db.Table(tbl).Where("site_id = ?", siteID).Count(&cnt).Error; err != nil {
+			return false, err
+		}
+		if cnt > 0 {
+			return true, nil
+		}
 	}
 	var auditCount int64
 	if err := db.Table("audit_logs").Where("site_id = ? AND resource_type <> 'SITE'", siteID).Count(&auditCount).Error; err != nil {

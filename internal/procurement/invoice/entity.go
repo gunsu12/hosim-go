@@ -53,7 +53,8 @@ var (
 // PurchaseInvoice adalah header dokumen faktur pembelian dari PBF / vendor.
 type PurchaseInvoice struct {
 	ID                   string                           `gorm:"primaryKey;size:36"`
-	InvoiceNumber        string                           `gorm:"size:50;not null;uniqueIndex:idx_purchase_invoices_number,where:deleted_at IS NULL"`
+	SiteID               string                           `gorm:"column:site_id;size:36;not null;index"`
+	InvoiceNumber        string                           `gorm:"size:50;not null;uniqueIndex:idx_purchase_invoices_site_number,where:deleted_at IS NULL"`
 	VendorInvoiceNumber  string                           `gorm:"size:100;not null"`
 	TaxInvoiceNumber     *string                          `gorm:"size:100"`
 	SupplierID           string                           `gorm:"size:36;not null"`
@@ -179,11 +180,12 @@ func (i *PurchaseInvoiceItem) BeforeCreate(_ *gorm.DB) error {
 // PurchaseInvoiceSettlement mencatat log pelunasan hutang secara idempoten dari modul finance/kasir.
 type PurchaseInvoiceSettlement struct {
 	ID                     string          `gorm:"primaryKey;size:36"`
+	SiteID                 string          `gorm:"column:site_id;size:36;not null;index"`
 	PurchaseInvoiceID      string          `gorm:"size:36;not null"`
 	PaymentRefID           string          `gorm:"size:100;not null"`
 	PaymentDate            time.Time       `gorm:"type:date;not null"`
 	Amount                 decimal.Decimal `gorm:"type:numeric(18,2);not null"`
-	IdempotencyKey         string          `gorm:"size:120;not null;uniqueIndex"`
+	IdempotencyKey         string          `gorm:"size:120;not null"`
 	IsReversed             bool            `gorm:"column:is_reversed;not null;default:false"`
 	ReversalDate           *time.Time      `gorm:"column:reversal_date;type:date"`
 	ReversedAt             *time.Time      `gorm:"column:reversed_at;type:timestamptz"`

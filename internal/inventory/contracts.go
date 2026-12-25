@@ -96,18 +96,19 @@ func (r ReferenceType) IsValid() bool {
 
 // Sentinel errors untuk kontrak domain inventory lintas-modul.
 var (
-	ErrBalanceNotFound         = errors.New("saldo stok untuk item dan lokasi penyimpanan tidak ditemukan")
-	ErrBatchNotFound           = errors.New("batch stok tidak ditemukan")
-	ErrBatchInactive           = errors.New("batch stok berstatus non-aktif atau sedang dikarantina")
-	ErrInsufficientStock       = errors.New("stok tersedia tidak mencukupi")
-	ErrInsufficientBatchStock  = errors.New("sisa stok pada batch terkait tidak mencukupi")
-	ErrReservationExceedsStock = errors.New("kuantitas reservasi melebihi stok fisik yang tersedia")
-	ErrInvalidQuantity         = errors.New("kuantitas transaksi stok harus lebih besar dari nol")
-	ErrInvalidThreshold        = errors.New("max_stock tidak boleh lebih kecil dari min_stock")
-	ErrInvalidPrice            = errors.New("nilai HNA dan harga beli tidak boleh negatif")
-	ErrBatchAndExpiryRequired  = errors.New("nomor batch dan tanggal kedaluwarsa wajib diisi")
-	ErrInvalidReference        = errors.New("referensi dokumen transaksi stok tidak valid")
-	ErrDuplicateIdempotencyKey = errors.New("transaksi stok dengan idempotency key ini sudah pernah diproses")
+	ErrBalanceNotFound              = errors.New("saldo stok untuk item dan lokasi penyimpanan tidak ditemukan")
+	ErrBatchNotFound                = errors.New("batch stok tidak ditemukan")
+	ErrBatchInactive                = errors.New("batch stok berstatus non-aktif atau sedang dikarantina")
+	ErrInsufficientStock            = errors.New("stok tersedia tidak mencukupi")
+	ErrInsufficientBatchStock       = errors.New("sisa stok pada batch terkait tidak mencukupi")
+	ErrReservationExceedsStock      = errors.New("kuantitas reservasi melebihi stok fisik yang tersedia")
+	ErrInvalidQuantity              = errors.New("kuantitas transaksi stok harus lebih besar dari nol")
+	ErrInvalidThreshold             = errors.New("max_stock tidak boleh lebih kecil dari min_stock")
+	ErrInvalidPrice                 = errors.New("nilai HNA dan harga beli tidak boleh negatif")
+	ErrBatchAndExpiryRequired       = errors.New("nomor batch dan tanggal kedaluwarsa wajib diisi")
+	ErrInvalidReference             = errors.New("referensi dokumen transaksi stok tidak valid")
+	ErrDuplicateIdempotencyKey      = errors.New("transaksi stok dengan idempotency key ini sudah pernah diproses")
+	ErrCrossSiteOperationNotAllowed = errors.New("operasi atau mutasi stok lintas rumah sakit/site tidak diizinkan")
 )
 
 // ReceivePurchaseItem merepresentasikan satu baris item yang diterima dari pengadaan dalam satuan terkecil (base unit).

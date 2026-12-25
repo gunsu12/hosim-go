@@ -11,8 +11,9 @@ import (
 // StockBalance merepresentasikan saldo stok agregat per item pada satu lokasi gudang/depo.
 type StockBalance struct {
 	ID               string          `gorm:"primaryKey;size:36"`
-	StorageID        string          `gorm:"size:36;not null;uniqueIndex:uq_stock_balances_storage_item"`
-	ItemID           string          `gorm:"size:36;not null;uniqueIndex:uq_stock_balances_storage_item"`
+	SiteID           string          `gorm:"column:site_id;size:36;not null;uniqueIndex:uq_stock_balances_site_storage_item"`
+	StorageID        string          `gorm:"size:36;not null;uniqueIndex:uq_stock_balances_site_storage_item"`
+	ItemID           string          `gorm:"size:36;not null;uniqueIndex:uq_stock_balances_site_storage_item"`
 	Quantity         decimal.Decimal `gorm:"type:numeric(15,4);not null;default:0"`
 	ReservedQuantity decimal.Decimal `gorm:"type:numeric(15,4);not null;default:0"`
 	MinStock         decimal.Decimal `gorm:"type:numeric(15,4);not null;default:0"`
@@ -104,6 +105,7 @@ func (m *StockMovement) BeforeCreate(_ *gorm.DB) error {
 
 // InventoryIdempotencyKey menyimpan hasil operasi stok idempoten untuk mencegah duplikasi mutasi.
 type InventoryIdempotencyKey struct {
+	SiteID          string    `gorm:"column:site_id;primaryKey;size:36;not null"`
 	IdempotencyKey  string    `gorm:"primaryKey;size:120"`
 	Operation       string    `gorm:"primaryKey;size:30;not null"`
 	ReferenceID     string    `gorm:"size:36;not null"`

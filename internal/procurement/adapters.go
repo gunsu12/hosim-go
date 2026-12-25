@@ -13,6 +13,7 @@ import (
 	"hosim-go/internal/inventory"
 	"hosim-go/internal/organization/department"
 	"hosim-go/internal/organization/storage"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/enums"
 
 	"github.com/shopspring/decimal"
@@ -367,11 +368,15 @@ func (a *StorageGormAdapter) GetStorageInfo(ctx context.Context, storageID strin
 	if a.db == nil {
 		return nil, errNilStorageDB
 	}
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	var st storage.Storage
-	err := database.DBFromContextOr(ctx, a.db).
+	err = database.DBFromContextOr(ctx, a.db).
 		Select("id", "name", "type", "departement_id").
-		First(&st, "id = ?", storageID).Error
+		First(&st, "id = ? AND site_id = ?", storageID, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, fmt.Errorf("%w: %s", ErrStorageNotFound, storageID)

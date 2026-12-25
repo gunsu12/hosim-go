@@ -8,6 +8,7 @@ import (
 
 	"hosim-go/internal/database"
 	"hosim-go/internal/procurement"
+	"hosim-go/internal/sitecontext"
 
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -73,11 +74,33 @@ func (r *gormRepository) NextNumber(ctx context.Context, date time.Time) (string
 }
 
 func (r *gormRepository) Create(ctx context.Context, pr *PurchaseRequisition) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	pr.SiteID = siteID
 	return r.conn(ctx).Create(pr).Error
 }
 
 func (r *gormRepository) UpdateDraft(ctx context.Context, pr *PurchaseRequisition) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	tx := r.conn(ctx)
+	res := tx.Model(&PurchaseRequisition{}).
+		Where("id = ? AND site_id = ? AND status = ?", pr.ID, siteID, PRStatusDraft).
+		Select(
+			"department_id", "target_storage_id", "product_line_id", "order_category", "is_cito",
+			"request_date", "needed_by_date", "priority", "notes", "updated_at", "updated_by",
+		).
+		Updates(pr)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrPRNotDraft
+	}
 	if err := tx.Where("purchase_requisition_id = ?", pr.ID).Delete(&PurchaseRequisitionItem{}).Error; err != nil {
 		return err
 	}
@@ -86,19 +109,17 @@ func (r *gormRepository) UpdateDraft(ctx context.Context, pr *PurchaseRequisitio
 			return err
 		}
 	}
-	return tx.Model(&PurchaseRequisition{}).
-		Where("id = ? AND status = ?", pr.ID, PRStatusDraft).
-		Select(
-			"department_id", "target_storage_id", "product_line_id", "order_category", "is_cito",
-			"request_date", "needed_by_date", "priority", "notes", "updated_at", "updated_by",
-		).
-		Updates(pr).Error
+	return nil
 }
 
 func (r *gormRepository) UpdateStatus(ctx context.Context, pr *PurchaseRequisition) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Model(&PurchaseRequisition{}).
-		Where("id = ?", pr.ID).
+		Where("id = ? AND site_id = ?", pr.ID, siteID).
 		Select(
 			"status", "submitted_at", "submitted_by",
 			"approved_at", "approved_by",
@@ -110,8 +131,12 @@ func (r *gormRepository) UpdateStatus(ctx context.Context, pr *PurchaseRequisiti
 }
 
 func (r *gormRepository) FindByID(ctx context.Context, id string) (*PurchaseRequisition, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var pr PurchaseRequisition
-	err := r.conn(ctx).Preload("Items").First(&pr, "id = ?", id).Error
+	err = r.conn(ctx).Preload("Items").First(&pr, "id = ? AND site_id = ?", id, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrPRNotFound
@@ -122,10 +147,14 @@ func (r *gormRepository) FindByID(ctx context.Context, id string) (*PurchaseRequ
 }
 
 func (r *gormRepository) FindByIDForUpdate(ctx context.Context, id string) (*PurchaseRequisition, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var pr PurchaseRequisition
-	err := r.conn(ctx).
+	err = r.conn(ctx).
 		Clauses(clause.Locking{Strength: "UPDATE"}).
-		First(&pr, "id = ?", id).Error
+		First(&pr, "id = ? AND site_id = ?", id, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrPRNotFound
@@ -144,6 +173,10 @@ func (r *gormRepository) FindByIDForUpdate(ctx context.Context, id string) (*Pur
 }
 
 func (r *gormRepository) List(ctx context.Context, params ListParams) ([]PurchaseRequisition, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	page := params.Page
 	if page <= 0 {
 		page = 1
@@ -156,9 +189,9 @@ func (r *gormRepository) List(ctx context.Context, params ListParams) ([]Purchas
 		limit = 100
 	}
 
-	q := r.conn(ctx).Model(&PurchaseRequisition{})
+	q := r.conn(ctx).Model(&PurchaseRequisition{}).Where("site_id = ?", siteID)
 	if s := strings.TrimSpace(params.Search); s != "" {
-		q = q.Where("pr_number ILIKE ?", "%"+s+"%")
+		q = q.Where(`pr_number ILIKE ? ESCAPE '\'`, escapeLike(s))
 	}
 	if params.DepartmentID != "" {
 		q = q.Where("department_id = ?", params.DepartmentID)
@@ -192,10 +225,15 @@ func (r *gormRepository) List(ctx context.Context, params ListParams) ([]Purchas
 }
 
 func (r *gormRepository) FindItemByIDForUpdate(ctx context.Context, itemID string) (*PurchaseRequisitionItem, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var item PurchaseRequisitionItem
-	err := r.conn(ctx).
+	err = r.conn(ctx).
 		Clauses(clause.Locking{Strength: "UPDATE"}).
-		First(&item, "id = ?", itemID).Error
+		Where("id = ? AND purchase_requisition_id IN (SELECT id FROM purchase_requisitions WHERE site_id = ? AND deleted_at IS NULL)", itemID, siteID).
+		First(&item).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrPRItemNotFound
@@ -206,26 +244,38 @@ func (r *gormRepository) FindItemByIDForUpdate(ctx context.Context, itemID strin
 }
 
 func (r *gormRepository) UpdateItemOrderedQty(ctx context.Context, item *PurchaseRequisitionItem) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Model(&PurchaseRequisitionItem{}).
-		Where("id = ?", item.ID).
+		Where("id = ? AND purchase_requisition_id IN (SELECT id FROM purchase_requisitions WHERE site_id = ?)", item.ID, siteID).
 		Select("ordered_qty", "item_status").
 		Updates(item).Error
 }
 
 func (r *gormRepository) UpdateItem(ctx context.Context, item *PurchaseRequisitionItem) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Model(&PurchaseRequisitionItem{}).
-		Where("id = ?", item.ID).
+		Where("id = ? AND purchase_requisition_id IN (SELECT id FROM purchase_requisitions WHERE site_id = ?)", item.ID, siteID).
 		Select("ordered_qty", "item_status", "rejection_reason").
 		Updates(item).Error
 }
 
 func (r *gormRepository) CountUnfinishedItems(ctx context.Context, prID string) (int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return 0, err
+	}
 	var count int64
-	err := r.conn(ctx).
+	err = r.conn(ctx).
 		Model(&PurchaseRequisitionItem{}).
-		Where("purchase_requisition_id = ? AND ordered_qty < requested_qty AND item_status NOT IN ?", prID, []PRItemStatus{PRItemStatusRejected, PRItemStatusClosed, PRItemStatusConverted}).
+		Where("purchase_requisition_id = ? AND purchase_requisition_id IN (SELECT id FROM purchase_requisitions WHERE site_id = ?) AND ordered_qty < requested_qty AND item_status NOT IN ?", prID, siteID, []PRItemStatus{PRItemStatusRejected, PRItemStatusClosed, PRItemStatusConverted}).
 		Count(&count).Error
 	return count, err
 }
@@ -235,6 +285,10 @@ func (r *gormRepository) AggregateOpenPRQtyByItems(ctx context.Context, itemIDs 
 	if len(itemIDs) == 0 {
 		return out, nil
 	}
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	type qtyRow struct {
 		ItemID  string
 		OpenQty decimal.Decimal
@@ -243,7 +297,8 @@ func (r *gormRepository) AggregateOpenPRQtyByItems(ctx context.Context, itemIDs 
 		Table("purchase_requisition_items pri").
 		Select("pri.item_id, COALESCE(SUM(GREATEST(pri.requested_qty - pri.ordered_qty, 0) * pri.conversion_factor), 0) AS open_qty").
 		Joins("JOIN purchase_requisitions pr ON pr.id = pri.purchase_requisition_id AND pr.deleted_at IS NULL").
-		Where("pri.item_id IN ? AND pr.status IN ? AND pri.item_status IN ?",
+		Where("pr.site_id = ? AND pri.item_id IN ? AND pr.status IN ? AND pri.item_status IN ?",
+			siteID,
 			itemIDs,
 			[]PRStatus{PRStatusDraft, PRStatusSubmitted, PRStatusApproved},
 			[]PRItemStatus{PRItemStatusPending, PRItemStatusApproved},
@@ -262,6 +317,10 @@ func (r *gormRepository) AggregateOpenPRQtyByItems(ctx context.Context, itemIDs 
 }
 
 func (r *gormRepository) ListApprovedItemsForWorkbench(ctx context.Context, filter WorkbenchPRItemFilter) ([]WorkbenchPRItemRow, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	page := filter.Page
 	if page <= 0 {
 		page = 1
@@ -277,7 +336,7 @@ func (r *gormRepository) ListApprovedItemsForWorkbench(ctx context.Context, filt
 	base := r.conn(ctx).
 		Table("purchase_requisition_items pri").
 		Joins("JOIN purchase_requisitions pr ON pr.id = pri.purchase_requisition_id AND pr.deleted_at IS NULL").
-		Where("pr.status = ? AND pri.item_status = ? AND pri.ordered_qty < pri.requested_qty", PRStatusApproved, PRItemStatusApproved)
+		Where("pr.site_id = ? AND pr.status = ? AND pri.item_status = ? AND pri.ordered_qty < pri.requested_qty", siteID, PRStatusApproved, PRItemStatusApproved)
 
 	if sid := strings.TrimSpace(filter.StorageID); sid != "" {
 		base = base.Where("pr.target_storage_id = ?", sid)
@@ -289,7 +348,7 @@ func (r *gormRepository) ListApprovedItemsForWorkbench(ctx context.Context, filt
 		base = base.Where("pr.order_category = ?", strings.ToUpper(oc))
 	}
 	if prNo := strings.TrimSpace(filter.PRNumber); prNo != "" {
-		base = base.Where("pr.pr_number ILIKE ?", "%"+prNo+"%")
+		base = base.Where(`pr.pr_number ILIKE ? ESCAPE '\'`, escapeLike(prNo))
 	}
 
 	var total int64
@@ -298,7 +357,7 @@ func (r *gormRepository) ListApprovedItemsForWorkbench(ctx context.Context, filt
 	}
 
 	var rows []WorkbenchPRItemRow
-	err := base.
+	err = base.
 		Select(
 			"pri.id AS pr_item_id, pr.id AS pr_id, pr.pr_number, pr.department_id, pr.target_storage_id, " +
 				"pr.product_line_id, pr.order_category, pr.is_cito AS pr_is_cito, " +
@@ -316,17 +375,21 @@ func (r *gormRepository) ListApprovedItemsForWorkbench(ctx context.Context, filt
 }
 
 func (r *gormRepository) FindApprovedItemInfo(ctx context.Context, prItemID string) (*ApprovedPRItemInfo, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var row WorkbenchPRItemRow
-	err := r.conn(ctx).
+	err = r.conn(ctx).
 		Table("purchase_requisition_items pri").
 		Select(
 			"pri.id AS pr_item_id, pr.id AS pr_id, pr.pr_number, pr.department_id, pr.target_storage_id, "+
 				"pr.product_line_id, pr.order_category, pr.is_cito AS pr_is_cito, "+
 				"pri.item_id, pri.unit_id, pri.unit_name, pri.conversion_factor, pri.requested_qty, pri.ordered_qty, "+
-				"pri.estimated_unit_price, pri.preferred_supplier_id, pri.discount_1_percent, pri.discount_2_percent, pri.specifications",
+				"pri.estimated_unit_price, pr.preferred_supplier_id, pri.discount_1_percent, pri.discount_2_percent, pri.specifications",
 		).
 		Joins("JOIN purchase_requisitions pr ON pr.id = pri.purchase_requisition_id AND pr.deleted_at IS NULL").
-		Where("pri.id = ? AND pr.status = ? AND pri.item_status = ? AND pri.ordered_qty < pri.requested_qty", prItemID, PRStatusApproved, PRItemStatusApproved).
+		Where("pr.site_id = ? AND pri.id = ? AND pr.status = ? AND pri.item_status = ? AND pri.ordered_qty < pri.requested_qty", siteID, prItemID, PRStatusApproved, PRItemStatusApproved).
 		Take(&row).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -353,4 +416,9 @@ func (r *gormRepository) FindApprovedItemInfo(ctx context.Context, prItemID stri
 		Discount2Percent:    row.Discount2Percent,
 		Specifications:      row.Specifications,
 	}, nil
+}
+
+func escapeLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return "%" + r.Replace(strings.TrimSpace(s)) + "%"
 }

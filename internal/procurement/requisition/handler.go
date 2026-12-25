@@ -12,6 +12,7 @@ import (
 	"hosim-go/internal/audit"
 	"hosim-go/internal/middleware"
 	"hosim-go/internal/procurement"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/response"
 
 	"github.com/gin-gonic/gin"
@@ -282,7 +283,9 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, ErrPRNotFound), errors.Is(err, ErrPRItemNotFound):
 		response.Error(c, http.StatusNotFound, err.Error(), nil)
-	case errors.Is(err, ErrPRMakerCheckerViolation):
+	case errors.Is(err, ErrPRMakerCheckerViolation),
+		errors.Is(err, sitecontext.ErrSiteContextMissing),
+		errors.Is(err, sitecontext.ErrCrossSiteForbidden):
 		response.Error(c, http.StatusForbidden, err.Error(), nil)
 	case errors.Is(err, ErrPRNotDraft),
 		errors.Is(err, ErrPRInvalidTransition),

@@ -495,6 +495,9 @@ func (s *service) ReceivePurchase(ctx context.Context, cmd ReceivePurchaseComman
 		}
 
 		now := time.Now().UTC()
+		if err := s.ensureReceivableStorage(txCtx, cmd.StorageID); err != nil {
+			return err
+		}
 		type indexedReceive struct {
 			origIdx int
 			item    ReceivePurchaseItem
@@ -661,6 +664,9 @@ func (s *service) ReturnPurchase(ctx context.Context, cmd ReturnPurchaseCommand)
 		}
 
 		now := time.Now().UTC()
+		if err := s.ensureReceivableStorage(txCtx, cmd.StorageID); err != nil {
+			return err
+		}
 		type indexedReturn struct {
 			origIdx int
 			item    ReturnPurchaseItem
@@ -816,6 +822,14 @@ func (s *service) TransferStock(ctx context.Context, cmd TransferStockCommand) (
 				}
 				return ErrDuplicateIdempotencyKey
 			}
+		}
+
+		// Tolak mutasi stok lintas site sebelum mengunci saldo.
+		if err := s.ensureReceivableStorage(txCtx, cmd.FromStorageID); err != nil {
+			return err
+		}
+		if err := s.ensureReceivableStorage(txCtx, cmd.ToStorageID); err != nil {
+			return err
 		}
 
 		// Kunci saldo asal dan tujuan dalam urutan deterministik berdasarkan storageID untuk menghindari deadlock.

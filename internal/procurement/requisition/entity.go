@@ -98,7 +98,8 @@ var (
 // PurchaseRequisition adalah header dokumen usulan pengadaan internal unit/instalasi.
 type PurchaseRequisition struct {
 	ID              string                     `gorm:"primaryKey;size:36"`
-	PRNumber        string                     `gorm:"column:pr_number;size:50;not null;uniqueIndex:idx_purchase_requisitions_number,where:deleted_at IS NULL"`
+	SiteID          string                     `gorm:"column:site_id;size:36;not null;index"`
+	PRNumber        string                     `gorm:"column:pr_number;size:50;not null;uniqueIndex:idx_purchase_requisitions_site_number,where:deleted_at IS NULL"`
 	DepartmentID    string                     `gorm:"column:department_id;size:36;not null"`
 	TargetStorageID *string                    `gorm:"column:target_storage_id;size:36"`
 	ProductLineID   *string                    `gorm:"column:product_line_id;size:36"`

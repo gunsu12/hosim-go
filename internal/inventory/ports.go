@@ -27,6 +27,7 @@ type CatalogInventoryReader interface {
 // StorageInfo menyimpan metadata lokasi gudang/depo.
 type StorageInfo struct {
 	ID               string
+	SiteID           string
 	Name             string
 	Type             enums.StorageType
 	IsVirtualStorage bool

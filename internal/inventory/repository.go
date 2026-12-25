@@ -8,6 +8,7 @@ import (
 	"uuid"
 
 	"hosim-go/internal/database"
+	"hosim-go/internal/sitecontext"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/shopspring/decimal"
@@ -66,9 +67,14 @@ func (r *gormRepository) conn(ctx context.Context) *gorm.DB {
 }
 
 func (r *gormRepository) FindOrCreateBalanceForUpdate(ctx context.Context, storageID, itemID, actor string) (*StockBalance, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now().UTC()
 	seed := StockBalance{
 		ID:               uuid.NewV7().String(),
+		SiteID:           siteID,
 		StorageID:        storageID,
 		ItemID:           itemID,
 		Quantity:         decimal.Zero,
@@ -83,7 +89,7 @@ func (r *gormRepository) FindOrCreateBalanceForUpdate(ctx context.Context, stora
 
 	if err := r.conn(ctx).
 		Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "storage_id"}, {Name: "item_id"}},
+			Columns:   []clause.Column{{Name: "site_id"}, {Name: "storage_id"}, {Name: "item_id"}},
 			DoNothing: true,
 		}).
 		Create(&seed).Error; err != nil {
@@ -94,10 +100,14 @@ func (r *gormRepository) FindOrCreateBalanceForUpdate(ctx context.Context, stora
 }
 
 func (r *gormRepository) FindBalanceForUpdate(ctx context.Context, storageID, itemID string) (*StockBalance, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var bal StockBalance
-	err := r.conn(ctx).
+	err = r.conn(ctx).
 		Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("storage_id = ? AND item_id = ?", storageID, itemID).
+		Where("site_id = ? AND storage_id = ? AND item_id = ?", siteID, storageID, itemID).
 		First(&bal).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -109,12 +119,16 @@ func (r *gormRepository) FindBalanceForUpdate(ctx context.Context, storageID, it
 }
 
 func (r *gormRepository) FindBalanceByID(ctx context.Context, id string) (*StockBalance, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var bal StockBalance
-	err := r.conn(ctx).
+	err = r.conn(ctx).
 		Preload("Batches", func(db *gorm.DB) *gorm.DB {
 			return db.Where("is_active = ? AND quantity > 0", true).Order("expired_date ASC, created_at ASC")
 		}).
-		First(&bal, "id = ?", id).Error
+		First(&bal, "id = ? AND site_id = ?", id, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrBalanceNotFound
@@ -125,18 +139,26 @@ func (r *gormRepository) FindBalanceByID(ctx context.Context, id string) (*Stock
 }
 
 func (r *gormRepository) ExistsBalanceByID(ctx context.Context, id string) (bool, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return false, err
+	}
 	var count int64
-	if err := r.conn(ctx).Model(&StockBalance{}).Where("id = ?", id).Count(&count).Error; err != nil {
+	if err := r.conn(ctx).Model(&StockBalance{}).Where("id = ? AND site_id = ?", id, siteID).Count(&count).Error; err != nil {
 		return false, err
 	}
 	return count > 0, nil
 }
 
 func (r *gormRepository) FindBalanceByIDForUpdate(ctx context.Context, id string) (*StockBalance, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var bal StockBalance
-	err := r.conn(ctx).
+	err = r.conn(ctx).
 		Clauses(clause.Locking{Strength: "UPDATE"}).
-		First(&bal, "id = ?", id).Error
+		First(&bal, "id = ? AND site_id = ?", id, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrBalanceNotFound
@@ -147,9 +169,13 @@ func (r *gormRepository) FindBalanceByIDForUpdate(ctx context.Context, id string
 }
 
 func (r *gormRepository) FindBalanceByStorageItem(ctx context.Context, storageID, itemID string) (*StockBalance, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var bal StockBalance
-	err := r.conn(ctx).
-		Where("storage_id = ? AND item_id = ?", storageID, itemID).
+	err = r.conn(ctx).
+		Where("site_id = ? AND storage_id = ? AND item_id = ?", siteID, storageID, itemID).
 		First(&bal).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -161,9 +187,13 @@ func (r *gormRepository) FindBalanceByStorageItem(ctx context.Context, storageID
 }
 
 func (r *gormRepository) ListBalances(ctx context.Context, params ListBalanceParams) ([]StockBalance, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	page, limit := normalizePagination(params.Page, params.Limit, 20, 100)
 
-	q := r.conn(ctx).Model(&StockBalance{})
+	q := r.conn(ctx).Model(&StockBalance{}).Where("site_id = ?", siteID)
 	if params.StorageID != "" {
 		q = q.Where("storage_id = ?", params.StorageID)
 	}
@@ -191,10 +221,14 @@ func (r *gormRepository) ListBalances(ctx context.Context, params ListBalancePar
 }
 
 func (r *gormRepository) ListLowStock(ctx context.Context, query LowStockQuery) ([]StockBalance, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	page, limit := normalizePagination(query.Page, query.Limit, 20, 100)
 
 	q := r.conn(ctx).Model(&StockBalance{}).
-		Where("min_stock > 0 AND (quantity - reserved_quantity) < min_stock")
+		Where("site_id = ? AND min_stock > 0 AND (quantity - reserved_quantity) < min_stock", siteID)
 	if query.StorageID != nil && *query.StorageID != "" {
 		q = q.Where("storage_id = ?", *query.StorageID)
 	}
@@ -218,6 +252,10 @@ func (r *gormRepository) ListLowStock(ctx context.Context, query LowStockQuery) 
 }
 
 func (r *gormRepository) ListBalancesForReplenishment(ctx context.Context, query ReplenishmentQuery) ([]StockBalance, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	limit := query.Limit
 	if limit <= 0 {
 		limit = 200
@@ -226,7 +264,7 @@ func (r *gormRepository) ListBalancesForReplenishment(ctx context.Context, query
 		limit = 500
 	}
 
-	q := r.conn(ctx).Model(&StockBalance{})
+	q := r.conn(ctx).Model(&StockBalance{}).Where("site_id = ?", siteID)
 	if sid := strings.TrimSpace(query.StorageID); sid != "" {
 		q = q.Where("storage_id = ?", sid)
 	}
@@ -242,7 +280,7 @@ func (r *gormRepository) ListBalancesForReplenishment(ctx context.Context, query
 	}
 
 	var rows []StockBalance
-	err := q.Order("(CASE WHEN min_stock > 0 THEN min_stock - (quantity - reserved_quantity) ELSE max_stock - (quantity - reserved_quantity) END) DESC, updated_at DESC").
+	err = q.Order("(CASE WHEN min_stock > 0 THEN min_stock - (quantity - reserved_quantity) ELSE max_stock - (quantity - reserved_quantity) END) DESC, updated_at DESC").
 		Limit(limit).
 		Find(&rows).Error
 	if err != nil {
@@ -255,9 +293,13 @@ func (r *gormRepository) AggregateBalancesByItems(ctx context.Context, storageID
 	if len(itemIDs) == 0 {
 		return nil, nil
 	}
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	sid := strings.TrimSpace(storageID)
 	var rows []StockBalanceAggregateRow
-	err := r.conn(ctx).
+	err = r.conn(ctx).
 		Model(&StockBalance{}).
 		Select(
 			"item_id, "+
@@ -268,7 +310,7 @@ func (r *gormRepository) AggregateBalancesByItems(ctx context.Context, storageID
 				"COALESCE(MAX(CASE WHEN storage_id = ? THEN max_stock ELSE 0 END), 0) AS max_stock",
 			sid, sid, sid, sid,
 		).
-		Where("item_id IN ?", itemIDs).
+		Where("site_id = ? AND item_id IN ?", siteID, itemIDs).
 		Group("item_id").
 		Scan(&rows).Error
 	if err != nil {
@@ -282,6 +324,10 @@ func (r *gormRepository) AggregateDispenseUsageByItems(ctx context.Context, stor
 	if len(itemIDs) == 0 {
 		return out, nil
 	}
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	type usageRow struct {
 		ItemID     string
 		TotalUsage decimal.Decimal
@@ -290,7 +336,7 @@ func (r *gormRepository) AggregateDispenseUsageByItems(ctx context.Context, stor
 		Table("stock_movements sm").
 		Select("sb.item_id, COALESCE(SUM(ABS(sm.quantity)), 0) AS total_usage").
 		Joins("JOIN stock_balances sb ON sb.id = sm.stock_balance_id").
-		Where("sb.item_id IN ? AND sm.movement_type IN ? AND sm.created_at >= ?", itemIDs, []MovementType{MovementTypeDispense, MovementTypeTransferOut, MovementTypeDistributionOut}, since)
+		Where("sb.site_id = ? AND sb.item_id IN ? AND sm.movement_type IN ? AND sm.created_at >= ?", siteID, itemIDs, []MovementType{MovementTypeDispense, MovementTypeTransferOut, MovementTypeDistributionOut}, since)
 	if sid := strings.TrimSpace(storageID); sid != "" {
 		q = q.Where("sb.storage_id = ?", sid)
 	}
@@ -305,9 +351,13 @@ func (r *gormRepository) AggregateDispenseUsageByItems(ctx context.Context, stor
 }
 
 func (r *gormRepository) UpdateBalance(ctx context.Context, balance *StockBalance) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Model(&StockBalance{}).
-		Where("id = ?", balance.ID).
+		Where("id = ? AND site_id = ?", balance.ID, siteID).
 		Select("quantity", "reserved_quantity", "min_stock", "max_stock", "updated_at", "updated_by").
 		Updates(balance).Error
 }
@@ -397,9 +447,13 @@ func (r *gormRepository) ListActiveBatchesFEFOForUpdate(ctx context.Context, bal
 }
 
 func (r *gormRepository) UpdateBatch(ctx context.Context, batch *StockBatch) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Model(&StockBatch{}).
-		Where("id = ?", batch.ID).
+		Where("id = ? AND stock_balance_id IN (SELECT id FROM stock_balances WHERE site_id = ?)", batch.ID, siteID).
 		Select("quantity", "hna", "purchase_price", "is_active", "updated_at", "updated_by").
 		Updates(batch).Error
 }
@@ -409,9 +463,14 @@ func (r *gormRepository) AppendMovement(ctx context.Context, movement *StockMove
 }
 
 func (r *gormRepository) ListMovements(ctx context.Context, balanceID string, params ListMovementParams) ([]StockMovement, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	page, limit := normalizePagination(params.Page, params.Limit, 20, 100)
 
-	q := r.conn(ctx).Model(&StockMovement{}).Where("stock_balance_id = ?", balanceID)
+	q := r.conn(ctx).Model(&StockMovement{}).
+		Where("stock_balance_id = ? AND EXISTS (SELECT 1 FROM stock_balances sb WHERE sb.id = stock_movements.stock_balance_id AND sb.site_id = ?)", balanceID, siteID)
 	if params.MovementType != nil && params.MovementType.IsValid() {
 		q = q.Where("movement_type = ?", *params.MovementType)
 	}
@@ -429,8 +488,12 @@ func (r *gormRepository) ListMovements(ctx context.Context, balanceID string, pa
 }
 
 func (r *gormRepository) FindIdempotency(ctx context.Context, operation, key string) (*InventoryIdempotencyKey, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var rec InventoryIdempotencyKey
-	err := r.conn(ctx).First(&rec, "operation = ? AND idempotency_key = ?", operation, key).Error
+	err = r.conn(ctx).First(&rec, "site_id = ? AND operation = ? AND idempotency_key = ?", siteID, operation, key).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
@@ -441,6 +504,11 @@ func (r *gormRepository) FindIdempotency(ctx context.Context, operation, key str
 }
 
 func (r *gormRepository) SaveIdempotency(ctx context.Context, rec *InventoryIdempotencyKey) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	rec.SiteID = siteID
 	if err := r.conn(ctx).Create(rec).Error; err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
 			return ErrDuplicateIdempotencyKey

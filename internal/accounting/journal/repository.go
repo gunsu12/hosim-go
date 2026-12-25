@@ -441,10 +441,17 @@ func (r *repository) GenerateNextEntryNumber(ctx context.Context, entryType Jour
 		return "", err
 	}
 
-	if siteCode := strings.ToUpper(strings.TrimSpace(sitecontext.SiteCodeFromContext(ctx))); siteCode != "" {
-		return fmt.Sprintf("%s/%s/%s/%05d", prefix, siteCode, cleanPeriod, nextSeq), nil
+	siteCode := strings.ToUpper(strings.TrimSpace(sitecontext.SiteCodeFromContext(ctx)))
+	if siteCode == "" {
+		if err := r.conn(ctx).Table("sites").Select("code").Where("id = ? AND deleted_at IS NULL", siteID).Scan(&siteCode).Error; err != nil {
+			return "", err
+		}
+		siteCode = strings.ToUpper(strings.TrimSpace(siteCode))
 	}
-	return fmt.Sprintf("%s/%s/%05d", prefix, cleanPeriod, nextSeq), nil
+	if siteCode == "" {
+		return "", sitecontext.ErrSiteContextMissing
+	}
+	return fmt.Sprintf("%s/%s/%s/%05d", prefix, siteCode, cleanPeriod, nextSeq), nil
 }
 
 func (r *repository) CheckTrialBalanceDiscrepancy(ctx context.Context) (decimal.Decimal, error) {

@@ -9,6 +9,7 @@ import (
 
 	"hosim-go/internal/database"
 	"hosim-go/internal/finance/treasury"
+	"hosim-go/internal/sitecontext"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/shopspring/decimal"
@@ -64,7 +65,12 @@ func escapeLike(s string) string {
 
 // Create menyimpan header ap_payments dan baris ap_payment_allocations.
 func (r *Repository) Create(ctx context.Context, payment *treasury.APPayment) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	rec := toRecord(payment)
+	rec.SiteID = siteID
 	if err := r.conn(ctx).Create(&rec).Error; err != nil {
 		if isUniqueViolation(err) {
 			if isIdempotencyUniqueViolation(err) {
@@ -79,12 +85,16 @@ func (r *Repository) Create(ctx context.Context, payment *treasury.APPayment) er
 
 // FindByID memuat Payment Voucher beserta alokasinya.
 func (r *Repository) FindByID(ctx context.Context, id string) (*treasury.APPayment, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var rec APPaymentRecord
-	err := r.conn(ctx).
+	err = r.conn(ctx).
 		Preload("Allocations", func(db *gorm.DB) *gorm.DB {
 			return db.Order("invoice_number ASC")
 		}).
-		First(&rec, "id = ?", id).Error
+		First(&rec, "id = ? AND site_id = ?", id, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, treasury.ErrPaymentNotFound
@@ -97,9 +107,13 @@ func (r *Repository) FindByID(ctx context.Context, id string) (*treasury.APPayme
 
 // FindByIDForUpdate mengunci baris ap_payments dan alokasinya dengan SELECT ... FOR UPDATE.
 func (r *Repository) FindByIDForUpdate(ctx context.Context, id string) (*treasury.APPayment, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	tx := r.conn(ctx)
 	var rec APPaymentRecord
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&rec, "id = ?", id).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&rec, "id = ? AND site_id = ?", id, siteID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, treasury.ErrPaymentNotFound
 		}
@@ -119,12 +133,16 @@ func (r *Repository) FindByIDForUpdate(ctx context.Context, id string) (*treasur
 
 // FindByIdempotencyKey mencari Payment Voucher aktif berdasarkan idempotency_key posting.
 func (r *Repository) FindByIdempotencyKey(ctx context.Context, key string) (*treasury.APPayment, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var rec APPaymentRecord
-	err := r.conn(ctx).
+	err = r.conn(ctx).
 		Preload("Allocations", func(db *gorm.DB) *gorm.DB {
 			return db.Order("invoice_number ASC")
 		}).
-		Where("idempotency_key = ?", key).
+		Where("site_id = ? AND idempotency_key = ?", siteID, key).
 		First(&rec).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -138,12 +156,16 @@ func (r *Repository) FindByIdempotencyKey(ctx context.Context, key string) (*tre
 
 // FindByVoidIdempotencyKey mencari Payment Voucher aktif berdasarkan void_idempotency_key pembatalan.
 func (r *Repository) FindByVoidIdempotencyKey(ctx context.Context, key string) (*treasury.APPayment, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var rec APPaymentRecord
-	err := r.conn(ctx).
+	err = r.conn(ctx).
 		Preload("Allocations", func(db *gorm.DB) *gorm.DB {
 			return db.Order("invoice_number ASC")
 		}).
-		Where("void_idempotency_key = ?", key).
+		Where("site_id = ? AND void_idempotency_key = ?", siteID, key).
 		First(&rec).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -157,11 +179,15 @@ func (r *Repository) FindByVoidIdempotencyKey(ctx context.Context, key string) (
 
 // UpdateDraft memperbarui header draf dan mengganti seluruh baris alokasi secara kondisional (status = DRAFT).
 func (r *Repository) UpdateDraft(ctx context.Context, payment *treasury.APPayment) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	tx := r.conn(ctx)
 	rec := toRecord(payment)
 
 	res := tx.Model(&APPaymentRecord{}).
-		Where("id = ? AND status = ?", rec.ID, string(treasury.PaymentStatusDraft)).
+		Where("id = ? AND site_id = ? AND status = ?", rec.ID, siteID, string(treasury.PaymentStatusDraft)).
 		Updates(map[string]any{
 			"payment_date":             rec.PaymentDate,
 			"payment_method":           rec.PaymentMethod,
@@ -202,10 +228,14 @@ func (r *Repository) UpdateDraft(ctx context.Context, payment *treasury.APPaymen
 
 // UpdateStatus memperbarui status dan metadata transisi secara kondisional (WHERE id = ? AND status = expectedStatus).
 func (r *Repository) UpdateStatus(ctx context.Context, payment *treasury.APPayment, expectedStatus treasury.PaymentStatus) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	rec := toRecord(payment)
 	res := r.conn(ctx).
 		Model(&APPaymentRecord{}).
-		Where("id = ? AND status = ?", rec.ID, string(expectedStatus)).
+		Where("id = ? AND site_id = ? AND status = ?", rec.ID, siteID, string(expectedStatus)).
 		Updates(map[string]any{
 			"status":           rec.Status,
 			"submitted_at":     rec.SubmittedAt,
@@ -232,11 +262,15 @@ func (r *Repository) UpdateStatus(ctx context.Context, payment *treasury.APPayme
 
 // UpdatePosted menyimpan status POSTED, journal_entry_id, reference_number, dan settlement_id tiap alokasi.
 func (r *Repository) UpdatePosted(ctx context.Context, payment *treasury.APPayment) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	tx := r.conn(ctx)
 	rec := toRecord(payment)
 
 	res := tx.Model(&APPaymentRecord{}).
-		Where("id = ? AND status = ?", rec.ID, string(treasury.PaymentStatusApproved)).
+		Where("id = ? AND site_id = ? AND status = ?", rec.ID, siteID, string(treasury.PaymentStatusApproved)).
 		Updates(map[string]any{
 			"status":           string(treasury.PaymentStatusPosted),
 			"reference_number": rec.ReferenceNumber,
@@ -272,10 +306,14 @@ func (r *Repository) UpdatePosted(ctx context.Context, payment *treasury.APPayme
 
 // UpdateVoided menyimpan status VOIDED, reversal_journal_entry_id, reversal_date, dan void_idempotency_key.
 func (r *Repository) UpdateVoided(ctx context.Context, payment *treasury.APPayment) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	rec := toRecord(payment)
 	res := r.conn(ctx).
 		Model(&APPaymentRecord{}).
-		Where("id = ? AND status = ?", rec.ID, string(treasury.PaymentStatusPosted)).
+		Where("id = ? AND site_id = ? AND status = ?", rec.ID, siteID, string(treasury.PaymentStatusPosted)).
 		Updates(map[string]any{
 			"status":                    string(treasury.PaymentStatusVoided),
 			"void_idempotency_key":      rec.VoidIdempotencyKey,
@@ -301,9 +339,13 @@ func (r *Repository) UpdateVoided(ctx context.Context, payment *treasury.APPayme
 
 // SoftDeleteDraft menghapus baris alokasi draf secara eksplisit dan menandai soft delete header dalam transaksi.
 func (r *Repository) SoftDeleteDraft(ctx context.Context, id string, reason *string, actor string, now time.Time) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	tx := r.conn(ctx)
 	res := tx.Model(&APPaymentRecord{}).
-		Where("id = ? AND status = ?", id, string(treasury.PaymentStatusDraft)).
+		Where("id = ? AND site_id = ? AND status = ?", id, siteID, string(treasury.PaymentStatusDraft)).
 		Updates(map[string]any{
 			"status":        string(treasury.PaymentStatusCancelled),
 			"cancelled_at":  now,
@@ -325,8 +367,12 @@ func (r *Repository) SoftDeleteDraft(ctx context.Context, id string, reason *str
 
 // List mengembalikan daftar Payment Voucher terpaginasi dengan filter eksplisit.
 func (r *Repository) List(ctx context.Context, filter treasury.ListPaymentsFilter) ([]treasury.APPayment, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	page, limit := normPage(filter.Page, filter.Limit)
-	q := r.conn(ctx).Model(&APPaymentRecord{})
+	q := r.conn(ctx).Model(&APPaymentRecord{}).Where("site_id = ?", siteID)
 
 	if supID := strings.TrimSpace(filter.SupplierID); supID != "" {
 		q = q.Where("supplier_id = ?", supID)
@@ -369,17 +415,22 @@ func (r *Repository) List(ctx context.Context, filter treasury.ListPaymentsFilte
 
 // SumPostedNetCashByMonth menjumlahkan net_cash_amount dari ap_payments berstatus POSTED pada bulan tertentu.
 func (r *Repository) SumPostedNetCashByMonth(ctx context.Context, year int, month time.Month) (decimal.Decimal, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return decimal.Zero, err
+	}
 	start := time.Date(year, month, 1, 0, 0, 0, 0, time.UTC)
 	end := start.AddDate(0, 1, 0)
 	var sum decimal.Decimal
-	err := r.conn(ctx).Raw(`
+	err = r.conn(ctx).Raw(`
 		SELECT COALESCE(SUM(net_cash_amount), 0)
 		FROM ap_payments
-		WHERE deleted_at IS NULL
+		WHERE site_id = ?
+		  AND deleted_at IS NULL
 		  AND status = 'POSTED'
 		  AND payment_date >= ?::date
 		  AND payment_date < ?::date
-	`, start.Format("2006-01-02"), end.Format("2006-01-02")).Scan(&sum).Error
+	`, siteID, start.Format("2006-01-02"), end.Format("2006-01-02")).Scan(&sum).Error
 	if err != nil {
 		return decimal.Zero, err
 	}
@@ -393,6 +444,10 @@ func (r *Repository) GetPendingAllocatedAmounts(ctx context.Context, invoiceIDs 
 	if len(invoiceIDs) == 0 {
 		return result, nil
 	}
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	type pendingRow struct {
 		PurchaseInvoiceID string
@@ -402,6 +457,7 @@ func (r *Repository) GetPendingAllocatedAmounts(ctx context.Context, invoiceIDs 
 		Table("ap_payment_allocations AS apa").
 		Select("apa.purchase_invoice_id, COALESCE(SUM(apa.allocated_amount), 0) AS pending_amount").
 		Joins("JOIN ap_payments ap ON ap.id = apa.ap_payment_id").
+		Where("ap.site_id = ?", siteID).
 		Where("ap.deleted_at IS NULL").
 		Where("ap.status IN ?", []string{string(treasury.PaymentStatusSubmitted), string(treasury.PaymentStatusApproved)}).
 		Where("apa.purchase_invoice_id IN ?", invoiceIDs)

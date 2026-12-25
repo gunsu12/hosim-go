@@ -9,6 +9,7 @@ import (
 	"time"
 	"uuid"
 
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/enums"
 
 	"github.com/shopspring/decimal"
@@ -18,7 +19,14 @@ func (s *service) resolveVirtualTransitStorage(ctx context.Context) (*StorageInf
 	if s.virtualStorageResolver == nil {
 		return nil, ErrVirtualStorageNotFound
 	}
-	return s.virtualStorageResolver.GetVirtualTransitStorage(ctx)
+	info, err := s.virtualStorageResolver.GetVirtualTransitStorage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if activeSiteID := sitecontext.SiteIDFromContext(ctx); activeSiteID != "" && info.SiteID != "" && info.SiteID != activeSiteID {
+		return nil, ErrCrossSiteOperationNotAllowed
+	}
+	return info, nil
 }
 
 func (s *service) ensureStockableItem(ctx context.Context, itemID string) error {
@@ -844,6 +852,9 @@ func (s *service) DeliverDistribution(ctx context.Context, id string, req Delive
 		if err := s.ensureReceivableStorage(txCtx, doc.ToStorageID); err != nil {
 			return err
 		}
+		if err := s.ensureVirtualStorageInActiveSite(txCtx, doc.VirtualStorageID); err != nil {
+			return err
+		}
 		before := ToDistributionResponse(doc)
 
 		var linkedReq *DistributionRequest
@@ -1125,7 +1136,6 @@ func (s *service) ConfirmDistribution(ctx context.Context, id string, req Confir
 
 		totalReceived := decimal.Zero
 		hasDiscrepancy := false
-		anyReturned := false
 		headerNote := ""
 		if req.Notes != nil {
 			headerNote = strings.TrimSpace(*req.Notes)
@@ -1148,7 +1158,6 @@ func (s *service) ConfirmDistribution(ctx context.Context, id string, req Confir
 			retQty := line.DispatchedQty.Sub(recvQty)
 			if retQty.IsPositive() {
 				hasDiscrepancy = true
-				anyReturned = true
 				if headerNote == "" && lineNote == nil {
 					return fmt.Errorf("%w: batch %s selisih %s", ErrDistributionDiscrepancyReasonReq, line.BatchNumber, retQty.String())
 				}
@@ -1162,10 +1171,11 @@ func (s *service) ConfirmDistribution(ctx context.Context, id string, req Confir
 		if err := s.ensureReceivableStorage(txCtx, doc.ToStorageID); err != nil {
 			return err
 		}
-		if anyReturned {
-			if err := s.ensureReceivableStorage(txCtx, doc.FromStorageID); err != nil {
-				return err
-			}
+		if err := s.ensureReceivableStorage(txCtx, doc.FromStorageID); err != nil {
+			return err
+		}
+		if err := s.ensureVirtualStorageInActiveSite(txCtx, doc.VirtualStorageID); err != nil {
+			return err
 		}
 
 		if !totalReceived.IsPositive() {
@@ -1487,6 +1497,9 @@ func (s *service) RejectDistribution(ctx context.Context, id string, req RejectD
 			return ErrDistributionReceiverSameAsDeliverer
 		}
 		if err := s.ensureReceivableStorage(txCtx, doc.FromStorageID); err != nil {
+			return err
+		}
+		if err := s.ensureVirtualStorageInActiveSite(txCtx, doc.VirtualStorageID); err != nil {
 			return err
 		}
 		before := ToDistributionResponse(doc)

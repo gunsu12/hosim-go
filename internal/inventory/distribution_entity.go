@@ -86,6 +86,7 @@ var (
 // DistributionRequest merepresentasikan permintaan distribusi stok dari unit/depo tujuan ke gudang asal.
 type DistributionRequest struct {
 	ID              string                    `gorm:"primaryKey;size:36"`
+	SiteID          string                    `gorm:"column:site_id;size:36;not null;index"`
 	RequestNumber   string                    `gorm:"column:request_number;size:50;not null"`
 	FromStorageID   string                    `gorm:"column:from_storage_id;size:36;not null"`
 	ToStorageID     string                    `gorm:"column:to_storage_id;size:36;not null"`
@@ -149,6 +150,7 @@ func (i *DistributionRequestItem) BeforeCreate(_ *gorm.DB) error {
 // StockDistribution merepresentasikan dokumen distribusi/pengiriman stok (SBBK) melalui lokasi virtual transit.
 type StockDistribution struct {
 	ID                    string             `gorm:"primaryKey;size:36"`
+	SiteID                string             `gorm:"column:site_id;size:36;not null;index"`
 	DistributionNumber    string             `gorm:"column:distribution_number;size:50;not null"`
 	DistributionRequestID *string            `gorm:"column:distribution_request_id;size:36"`
 	FromStorageID         string             `gorm:"column:from_storage_id;size:36;not null"`

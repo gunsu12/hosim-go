@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"hosim-go/internal/middleware"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/response"
 
 	"github.com/gin-gonic/gin"
@@ -39,6 +40,10 @@ func (h *Handler) GetSummary(c *gin.Context) {
 	}
 	res, err := h.service.GetSummary(c.Request.Context(), filter)
 	if err != nil {
+		if errors.Is(err, sitecontext.ErrSiteContextMissing) || errors.Is(err, sitecontext.ErrCrossSiteForbidden) {
+			response.Error(c, http.StatusForbidden, err.Error(), nil)
+			return
+		}
 		if errors.Is(err, ErrInvalidDateRange) {
 			response.Error(c, http.StatusBadRequest, err.Error(), nil)
 			return

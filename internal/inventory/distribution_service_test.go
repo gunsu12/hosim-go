@@ -256,13 +256,13 @@ type fakeDistStorageChecker struct{}
 
 func (fakeDistStorageChecker) GetStorageInfo(_ context.Context, id string) (*StorageInfo, error) {
 	if id == "virtual-transit" {
-		return &StorageInfo{ID: id, Name: "Lokasi Virtual Transit Distribusi", Type: enums.StorageTypeVirtual}, nil
+		return &StorageInfo{ID: id, Name: "Lokasi Virtual Transit Distribusi", Type: enums.StorageTypeVirtual, IsVirtualStorage: true}, nil
 	}
 	return &StorageInfo{ID: id, Name: id, Type: enums.StorageTypeCentral}, nil
 }
 
 func (fakeDistStorageChecker) GetVirtualTransitStorage(_ context.Context) (*StorageInfo, error) {
-	return &StorageInfo{ID: "virtual-transit", Name: "Lokasi Virtual Transit Distribusi", Type: enums.StorageTypeVirtual}, nil
+	return &StorageInfo{ID: "virtual-transit", Name: "Lokasi Virtual Transit Distribusi", Type: enums.StorageTypeVirtual, IsVirtualStorage: true}, nil
 }
 
 func seedBatch(f *fakeDistStore, storageID, itemID, batchNo, expDate string, qty, reserved, hna, cost int64) {

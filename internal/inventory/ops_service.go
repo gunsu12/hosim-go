@@ -9,6 +9,7 @@ import (
 	"time"
 	"uuid"
 
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/enums"
 
 	"github.com/shopspring/decimal"
@@ -46,8 +47,28 @@ func (s *service) ensureReceivableStorage(ctx context.Context, storageID string)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrStorageNotAllowed, err)
 	}
+	if activeSiteID := sitecontext.SiteIDFromContext(ctx); activeSiteID != "" && info.SiteID != "" && info.SiteID != activeSiteID {
+		return ErrCrossSiteOperationNotAllowed
+	}
 	if info.IsVirtualStorage || info.Type == enums.StorageTypeVirtual {
 		return fmt.Errorf("%w: lokasi '%s' bertipe virtual", ErrStorageNotAllowed, info.Name)
+	}
+	return nil
+}
+
+func (s *service) ensureVirtualStorageInActiveSite(ctx context.Context, storageID string) error {
+	if s.storageChecker == nil {
+		return nil
+	}
+	info, err := s.storageChecker.GetStorageInfo(ctx, storageID)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrStorageNotAllowed, err)
+	}
+	if activeSiteID := sitecontext.SiteIDFromContext(ctx); activeSiteID != "" && info.SiteID != "" && info.SiteID != activeSiteID {
+		return ErrCrossSiteOperationNotAllowed
+	}
+	if !info.IsVirtualStorage || info.Type != enums.StorageTypeVirtual {
+		return fmt.Errorf("%w: lokasi '%s' bukan lokasi virtual transit", ErrStorageNotAllowed, info.Name)
 	}
 	return nil
 }
@@ -900,6 +921,12 @@ func (s *service) FulfillTransferRequest(ctx context.Context, id string, idempot
 		}
 		if doc.Status != TransferRequestStatusApproved {
 			return ErrTransferRequestInvalidState
+		}
+		if err := s.ensureReceivableStorage(txCtx, doc.FromStorageID); err != nil {
+			return err
+		}
+		if err := s.ensureReceivableStorage(txCtx, doc.ToStorageID); err != nil {
+			return err
 		}
 		before := ToTransferRequestResponse(doc)
 		sort.Slice(doc.Items, func(i, j int) bool {

@@ -127,7 +127,8 @@ var (
 // PurchaseOrder adalah header dokumen Purchase Order / Surat Pesanan.
 type PurchaseOrder struct {
 	ID                       string                    `gorm:"primaryKey;size:36"`
-	PONumber                 string                    `gorm:"column:po_number;size:50;not null;uniqueIndex:idx_purchase_orders_number,where:deleted_at IS NULL"`
+	SiteID                   string                    `gorm:"column:site_id;size:36;not null;index"`
+	PONumber                 string                    `gorm:"column:po_number;size:50;not null;uniqueIndex:idx_purchase_orders_site_number,where:deleted_at IS NULL"`
 	SupplierID               string                    `gorm:"column:supplier_id;size:36;not null"`
 	OrderCategory            procurement.OrderCategory `gorm:"column:order_category;size:30;not null"`
 	TargetStorageID          *string                   `gorm:"column:target_storage_id;size:36"`

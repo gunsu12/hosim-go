@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"hosim-go/internal/sitecontext"
+
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -47,6 +49,10 @@ func isUniqueErr(err error) bool {
 }
 
 func (r *gormRepository) ListExpiringBatches(ctx context.Context, params ListExpiringBatchesParams) ([]ExpiringBatchResponse, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	page, limit := normalizePagination(params.Page, params.Limit, 20, 100)
 	days := params.Days
 	if days <= 0 {
@@ -61,7 +67,7 @@ func (r *gormRepository) ListExpiringBatches(ctx context.Context, params ListExp
 
 	q := r.conn(ctx).Table("stock_batches sb").
 		Joins("JOIN stock_balances bal ON bal.id = sb.stock_balance_id").
-		Where("sb.quantity > 0")
+		Where("bal.site_id = ? AND sb.quantity > 0", siteID)
 	if sid := strings.TrimSpace(params.StorageID); sid != "" {
 		q = q.Where("bal.storage_id = ?", sid)
 	}
@@ -143,8 +149,15 @@ func (r *gormRepository) ListExpiringBatches(ctx context.Context, params ListExp
 }
 
 func (r *gormRepository) FindBatchByIDForUpdate(ctx context.Context, batchID string) (*StockBatch, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var batch StockBatch
-	err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&batch, "id = ?", batchID).Error
+	err = r.conn(ctx).
+		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("id = ? AND stock_balance_id IN (SELECT id FROM stock_balances WHERE site_id = ?)", batchID, siteID).
+		First(&batch).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrBatchNotFound
@@ -155,12 +168,16 @@ func (r *gormRepository) FindBatchByIDForUpdate(ctx context.Context, batchID str
 }
 
 func (r *gormRepository) FindBatchSnapshot(ctx context.Context, storageID, itemID, batchNumber string, expiredDate time.Time) (*StockBatch, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	exp := time.Date(expiredDate.Year(), expiredDate.Month(), expiredDate.Day(), 0, 0, 0, 0, time.UTC)
 	var batch StockBatch
-	err := r.conn(ctx).Table("stock_batches sb").
+	err = r.conn(ctx).Table("stock_batches sb").
 		Select("sb.*").
 		Joins("JOIN stock_balances bal ON bal.id = sb.stock_balance_id").
-		Where("bal.storage_id = ? AND bal.item_id = ? AND sb.batch_number = ? AND sb.expired_date = ?", storageID, itemID, batchNumber, exp).
+		Where("bal.site_id = ? AND bal.storage_id = ? AND bal.item_id = ? AND sb.batch_number = ? AND sb.expired_date = ?", siteID, storageID, itemID, batchNumber, exp).
 		First(&batch).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -176,12 +193,21 @@ func (r *gormRepository) NextOpnameNumber(ctx context.Context, date time.Time) (
 }
 
 func (r *gormRepository) CreateOpname(ctx context.Context, op *StockOpname) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	op.SiteID = siteID
 	return r.conn(ctx).Create(op).Error
 }
 
 func (r *gormRepository) FindOpnameByID(ctx context.Context, id string) (*StockOpname, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var op StockOpname
-	if err := r.conn(ctx).Preload("Items").First(&op, "id = ?", id).Error; err != nil {
+	if err := r.conn(ctx).Preload("Items").First(&op, "id = ? AND site_id = ?", id, siteID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrOpnameNotFound
 		}
@@ -191,8 +217,12 @@ func (r *gormRepository) FindOpnameByID(ctx context.Context, id string) (*StockO
 }
 
 func (r *gormRepository) FindOpnameByIDForUpdate(ctx context.Context, id string) (*StockOpname, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var op StockOpname
-	if err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&op, "id = ?", id).Error; err != nil {
+	if err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&op, "id = ? AND site_id = ?", id, siteID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrOpnameNotFound
 		}
@@ -207,8 +237,12 @@ func (r *gormRepository) FindOpnameByIDForUpdate(ctx context.Context, id string)
 }
 
 func (r *gormRepository) FindOpnameByIdempotencyKey(ctx context.Context, key string) (*StockOpname, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var op StockOpname
-	if err := r.conn(ctx).Preload("Items").Where("idempotency_key = ?", key).First(&op).Error; err != nil {
+	if err := r.conn(ctx).Preload("Items").Where("site_id = ? AND idempotency_key = ?", siteID, key).First(&op).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrOpnameNotFound
 		}
@@ -218,11 +252,14 @@ func (r *gormRepository) FindOpnameByIdempotencyKey(ctx context.Context, key str
 }
 
 func (r *gormRepository) ListOpnames(ctx context.Context, params ListOpnamesParams) ([]StockOpname, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	page, limit := normalizePagination(params.Page, params.Limit, 20, 100)
-	q := r.conn(ctx).Model(&StockOpname{})
-	if s := strings.TrimSpace(params.Search); s != "" {
-		like := "%" + s + "%"
-		q = q.Where("opname_number ILIKE ? OR reason ILIKE ?", like, like)
+	q := r.conn(ctx).Model(&StockOpname{}).Where("site_id = ?", siteID)
+	if like := escapeLikePattern(params.Search); like != "" {
+		q = q.Where(`opname_number ILIKE ? ESCAPE '\' OR reason ILIKE ? ESCAPE '\'`, like, like)
 	}
 	if sid := strings.TrimSpace(params.StorageID); sid != "" {
 		q = q.Where("storage_id = ?", sid)
@@ -245,9 +282,13 @@ func (r *gormRepository) ListOpnames(ctx context.Context, params ListOpnamesPara
 }
 
 func (r *gormRepository) UpdateOpnameDraft(ctx context.Context, op *StockOpname) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	tx := r.conn(ctx)
 	res := tx.Model(&StockOpname{}).
-		Where("id = ? AND status = ?", op.ID, OpnameStatusDraft).
+		Where("id = ? AND site_id = ? AND status = ?", op.ID, siteID, OpnameStatusDraft).
 		Updates(map[string]any{
 			"opname_type":          op.OpnameType,
 			"storage_id":           op.StorageID,
@@ -279,26 +320,41 @@ func (r *gormRepository) UpdateOpnameDraft(ctx context.Context, op *StockOpname)
 }
 
 func (r *gormRepository) UpdateOpnamePosted(ctx context.Context, op *StockOpname) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	tx := r.conn(ctx)
+	res := tx.Model(&StockOpname{}).
+		Where("id = ? AND site_id = ? AND status = ?", op.ID, siteID, OpnameStatusDraft).
+		Select("status", "total_variance_value", "idempotency_key", "journal_entry_id", "posted_at", "posted_by", "updated_at", "updated_by").
+		Updates(op)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrOpnameInvalidTransition
+	}
 	for i := range op.Items {
 		it := &op.Items[i]
 		if err := tx.Model(&StockOpnameItem{}).
-			Where("id = ?", it.ID).
+			Where("id = ? AND stock_opname_id = ?", it.ID, op.ID).
 			Select("system_qty", "variance_qty", "unit_hna", "unit_cost", "variance_value", "stock_balance_id", "stock_batch_id", "stock_movement_id").
 			Updates(it).Error; err != nil {
 			return err
 		}
 	}
-	return tx.Model(&StockOpname{}).
-		Where("id = ? AND status = ?", op.ID, OpnameStatusDraft).
-		Select("status", "total_variance_value", "idempotency_key", "journal_entry_id", "posted_at", "posted_by", "updated_at", "updated_by").
-		Updates(op).Error
+	return nil
 }
 
 func (r *gormRepository) UpdateOpnameCancelled(ctx context.Context, op *StockOpname) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Model(&StockOpname{}).
-		Where("id = ? AND status = ?", op.ID, OpnameStatusDraft).
+		Where("id = ? AND site_id = ? AND status = ?", op.ID, siteID, OpnameStatusDraft).
 		Select("status", "cancelled_at", "cancelled_by", "cancel_reason", "updated_at", "updated_by").
 		Updates(op).Error
 }
@@ -308,12 +364,21 @@ func (r *gormRepository) NextTransferRequestNumber(ctx context.Context, date tim
 }
 
 func (r *gormRepository) CreateTransferRequest(ctx context.Context, tr *StockTransferRequest) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	tr.SiteID = siteID
 	return r.conn(ctx).Create(tr).Error
 }
 
 func (r *gormRepository) FindTransferRequestByID(ctx context.Context, id string) (*StockTransferRequest, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var tr StockTransferRequest
-	if err := r.conn(ctx).Preload("Items").First(&tr, "id = ?", id).Error; err != nil {
+	if err := r.conn(ctx).Preload("Items").First(&tr, "id = ? AND site_id = ?", id, siteID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrTransferRequestNotFound
 		}
@@ -323,8 +388,12 @@ func (r *gormRepository) FindTransferRequestByID(ctx context.Context, id string)
 }
 
 func (r *gormRepository) FindTransferRequestByIDForUpdate(ctx context.Context, id string) (*StockTransferRequest, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var tr StockTransferRequest
-	if err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&tr, "id = ?", id).Error; err != nil {
+	if err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&tr, "id = ? AND site_id = ?", id, siteID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrTransferRequestNotFound
 		}
@@ -339,8 +408,12 @@ func (r *gormRepository) FindTransferRequestByIDForUpdate(ctx context.Context, i
 }
 
 func (r *gormRepository) FindTransferRequestByIdempotencyKey(ctx context.Context, key string) (*StockTransferRequest, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var tr StockTransferRequest
-	if err := r.conn(ctx).Preload("Items").Where("idempotency_key = ?", key).First(&tr).Error; err != nil {
+	if err := r.conn(ctx).Preload("Items").Where("site_id = ? AND idempotency_key = ?", siteID, key).First(&tr).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrTransferRequestNotFound
 		}
@@ -350,11 +423,14 @@ func (r *gormRepository) FindTransferRequestByIdempotencyKey(ctx context.Context
 }
 
 func (r *gormRepository) ListTransferRequests(ctx context.Context, params ListTransferRequestsParams) ([]StockTransferRequest, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	page, limit := normalizePagination(params.Page, params.Limit, 20, 100)
-	q := r.conn(ctx).Model(&StockTransferRequest{})
-	if s := strings.TrimSpace(params.Search); s != "" {
-		like := "%" + s + "%"
-		q = q.Where("request_number ILIKE ? OR notes ILIKE ?", like, like)
+	q := r.conn(ctx).Model(&StockTransferRequest{}).Where("site_id = ?", siteID)
+	if like := escapeLikePattern(params.Search); like != "" {
+		q = q.Where(`request_number ILIKE ? ESCAPE '\' OR notes ILIKE ? ESCAPE '\'`, like, like)
 	}
 	if sid := strings.TrimSpace(params.FromStorageID); sid != "" {
 		q = q.Where("from_storage_id = ?", sid)
@@ -377,37 +453,59 @@ func (r *gormRepository) ListTransferRequests(ctx context.Context, params ListTr
 }
 
 func (r *gormRepository) UpdateTransferRequestStatus(ctx context.Context, tr *StockTransferRequest) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	tx := r.conn(ctx)
+	res := tx.Model(&StockTransferRequest{}).
+		Where("id = ? AND site_id = ?", tr.ID, siteID).
+		Select("status", "submitted_at", "submitted_by", "approved_at", "approved_by", "rejected_at", "rejected_by", "rejection_reason", "cancelled_at", "cancelled_by", "cancel_reason", "updated_at", "updated_by").
+		Updates(tr)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrTransferRequestNotFound
+	}
 	if tr.Status == TransferRequestStatusApproved {
 		for i := range tr.Items {
 			it := &tr.Items[i]
 			if err := tx.Model(&StockTransferRequestItem{}).
-				Where("id = ?", it.ID).
+				Where("id = ? AND transfer_request_id = ?", it.ID, tr.ID).
 				Select("approved_qty").
 				Updates(it).Error; err != nil {
 				return err
 			}
 		}
 	}
-	return tx.Model(&StockTransferRequest{}).
-		Where("id = ?", tr.ID).
-		Select("status", "submitted_at", "submitted_by", "approved_at", "approved_by", "rejected_at", "rejected_by", "rejection_reason", "cancelled_at", "cancelled_by", "cancel_reason", "updated_at", "updated_by").
-		Updates(tr).Error
+	return nil
 }
 
 func (r *gormRepository) UpdateTransferRequestFulfilled(ctx context.Context, tr *StockTransferRequest) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	tx := r.conn(ctx)
+	res := tx.Model(&StockTransferRequest{}).
+		Where("id = ? AND site_id = ? AND status = ?", tr.ID, siteID, TransferRequestStatusApproved).
+		Select("status", "idempotency_key", "fulfilled_at", "fulfilled_by", "updated_at", "updated_by").
+		Updates(tr)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrTransferRequestInvalidState
+	}
 	for i := range tr.Items {
 		it := &tr.Items[i]
 		if err := tx.Model(&StockTransferRequestItem{}).
-			Where("id = ?", it.ID).
+			Where("id = ? AND transfer_request_id = ?", it.ID, tr.ID).
 			Select("fulfilled_qty").
 			Updates(it).Error; err != nil {
 			return err
 		}
 	}
-	return tx.Model(&StockTransferRequest{}).
-		Where("id = ? AND status = ?", tr.ID, TransferRequestStatusApproved).
-		Select("status", "idempotency_key", "fulfilled_at", "fulfilled_by", "updated_at", "updated_by").
-		Updates(tr).Error
+	return nil
 }

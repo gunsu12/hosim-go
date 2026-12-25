@@ -22,7 +22,7 @@ func TestGORMColumnNamesMatchMigration00024(t *testing.T) {
 			model:     &persistence.APPaymentRecord{},
 			wantTable: "ap_payments",
 			wantColumns: []string{
-				"id", "payment_number", "supplier_id", "payment_date", "payment_method",
+				"id", "site_id", "payment_number", "supplier_id", "payment_date", "payment_method",
 				"treasury_coa_code", "reference_number", "total_allocated_amount",
 				"bank_fee_amount", "bank_fee_coa_code",
 				"early_discount_amount", "early_discount_coa_code",
