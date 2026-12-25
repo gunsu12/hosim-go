@@ -443,24 +443,24 @@ Seluruh keputusan desain & hasil kritik teknis telah dikunci pada **25 Desember 
 > Perbarui checkbox ini setiap kali satu deliverable selesai dan lolos verifikasi.
 
 ### Fase 1 — Pondasi Site, User Site Isolation, Organisasi, Pasien & Nakes (UU PDP)
-- [ ] Goose migration: buat tabel `sites` (`code` exact 4 char `^[A-Z0-9]{4}$`, partial unique `code` & `is_default`) dan seed Default Site (`RS01`).
-- [ ] Goose migration: tambah `users.site_id`, `users.scope_version`, `audit_logs.site_id` + index `idx_audit_logs_site_created`, dan tabel `patient_mrn_sequences` (backfill dari `MAX(medical_record_no)`).
-- [ ] Goose migration: tambah `site_id`, backfill ke `RS01`, set `NOT NULL`, ganti unique index komposit, dan tambah composite FK `(site_id, id)` pada `departements`, `service_units`, `rooms`, `storages`, `referals`, `customer_types`, `customers`, `patients`, dan `practitioners`.
-- [ ] Backend `internal/organization/site`: entity, repository, service, handler CRUD (`/api/v1/sites`), invariant imutabilitas `code`, proteksi hapus, serta auto-provisioning atomik (1 Virtual Transit Storage + `customer_types`/penjamin immutable + `patient_mrn_sequences`).
-- [ ] RBAC `internal/auth/seeder.go`: tambah izin `site:read`, `site:create`, `site:update`, `site:delete`, `site:clone` (khusus `ADMIN`).
-- [ ] Auth & Middleware: JWT membawa `site_id` & `scope_version`, implementasi `SiteContext Middleware` (header `X-Site-ID` khusus `ADMIN`, tolak lintas site `403` untuk non-`ADMIN`, cek `scope_version` & `site.is_active`), serta endpoint atomik `POST /api/v1/users/:id/transfer-site`.
-- [ ] Update modul `department`, `serviceunit`, `room`, `storage` (maks 1 virtual storage per `site_id`), `referal`, `customer`, `patient` (pakai `patient_mrn_sequences`), dan `practitioner` agar seluruh query/write ter-scope `ctx.SiteID` dan menulis `audit_logs.site_id`.
-- [ ] Update urutan seeder di `cmd/seed` (`site -> auth -> customer -> department -> service_unit -> room -> storage -> practitioner -> ...`).
-- [ ] Frontend: halaman **Master Site / Rumah Sakit** (`/master/site`) khusus `ADMIN`, **Site Switcher** di `TopBar.svelte` (badge statis 4-char untuk non-`ADMIN`), kirim header `X-Site-ID` di `authFetch`, dan aksi **Transfer Site** di *Kelola Pengguna*.
-- [ ] Unit & integration test Fase 1 (auto-provisioning site baru, isolasi pasien/nakes lintas site, `TransferUserSite`, sequence MRN atomik).
+- [x] Goose migration: buat tabel `sites` (`code` exact 4 char `^[A-Z0-9]{4}$`, partial unique `code` & `is_default`) dan seed Default Site (`RS01`).
+- [x] Goose migration: tambah `users.site_id`, `users.scope_version`, `audit_logs.site_id` + index `idx_audit_logs_site_created`, dan tabel `patient_mrn_sequences` (backfill dari `MAX(medical_record_no)`).
+- [x] Goose migration: tambah `site_id`, backfill ke `RS01`, set `NOT NULL`, ganti unique index komposit, dan tambah composite FK `(site_id, id)` pada `departements`, `service_units`, `rooms`, `storages`, `referals`, `customer_types`, `customers`, `patients`, dan `practitioners`.
+- [x] Backend `internal/organization/site`: entity, repository, service, handler CRUD (`/api/v1/sites`), invariant imutabilitas `code`, proteksi hapus, serta auto-provisioning atomik (1 Virtual Transit Storage + `customer_types`/penjamin immutable + `patient_mrn_sequences`).
+- [x] RBAC `internal/auth/seeder.go`: tambah izin `site:read`, `site:create`, `site:update`, `site:delete`, `site:clone` (khusus `ADMIN`).
+- [x] Auth & Middleware: JWT membawa `site_id` & `scope_version`, implementasi `SiteContext Middleware` (header `X-Site-ID` khusus `ADMIN`, tolak lintas site `403` untuk non-`ADMIN`, cek `scope_version` & `site.is_active`), serta endpoint atomik `POST /api/v1/users/:id/transfer-site`.
+- [x] Update modul `department`, `serviceunit`, `room`, `storage` (maks 1 virtual storage per `site_id`), `referal`, `customer`, `patient` (pakai `patient_mrn_sequences`), dan `practitioner` agar seluruh query/write ter-scope `ctx.SiteID` dan menulis `audit_logs.site_id`.
+- [x] Update urutan seeder di `cmd/seed` (`site -> auth -> customer -> department -> service_unit -> room -> storage -> practitioner -> ...`).
+- [x] Frontend: halaman **Master Site / Rumah Sakit** (`/master/site`) khusus `ADMIN`, **Site Switcher** di `TopBar.svelte` (badge statis 4-char untuk non-`ADMIN`), kirim header `X-Site-ID` di `authFetch`, dan aksi **Transfer Site** di *Kelola Pengguna*.
+- [x] Unit & integration test Fase 1 (auto-provisioning site baru, isolasi pasien/nakes lintas site, `TransferUserSite`, sequence MRN atomik).
 
 ### Fase 2 — Isolasi Akuntansi, Katalog Item, & Tarif + Clone Setup
-- [ ] Goose migration: tambah `site_id`, backfill ke `RS01`, set `NOT NULL`, ganti unique index komposit, dan tambah composite FK pada `chart_of_accounts`, `fiscal_years`, `fiscal_periods` (`(site_id, period_key)`), `journal_entries`, `item_categories`, `item_product_lines`, `items` (+ sub-tabel), `tariff_classes`, `tariff_components`, `tariff_price_plans`, `price_schemas`, `suppliers`, dan `supplier_items`.
-- [ ] Goose migration: tambah `site_id` pada `journal_sequences` dan ubah PK ke `(site_id, prefix, period_key)`.
-- [ ] Update modul `accounting` (`account`, `fiscalperiod`, `journal`, `ledger`, `report`), `catalog/item`, `finance` (`tariffclass`, `tariffcomponent`, `priceplan`, `priceschema`), dan `procurement/supplier` agar seluruh query `GetByCode`, validasi COA, dan tutup buku terisolasi per `site_id`.
-- [ ] Implementasi `POST /api/v1/sites/:id/clone-setup` dengan **bulk SQL / batched inserts** (aman terhadap `WriteTimeout: 15s`), advisory lock per target site, mode idempoten skip-existing, remap `parent_id`/`category_id`/`product_line_id`, validasi COA target, dan audit `SITE_SETUP_CLONED`.
-- [ ] Frontend: dialog **Clone Setup** di halaman Master Site + sinkronisasi refresh modul saat `ADMIN` mengganti site di TopBar.
-- [ ] Unit & integration test Fase 2 (COA & periode tutup buku independen antara 2 site, `clone-setup` tanpa saldo, penolakan lintas site).
+- [x] Goose migration: tambah `site_id`, backfill ke `RS01`, set `NOT NULL`, ganti unique index komposit, dan tambah composite FK pada `chart_of_accounts`, `fiscal_years`, `fiscal_periods` (`(site_id, period_key)`), `journal_entries`, `item_categories`, `item_product_lines`, `items` (+ sub-tabel), `tariff_classes`, `tariff_components`, `tariff_price_plans`, `price_schemas`, `suppliers`, dan `supplier_items`.
+- [x] Goose migration: tambah `site_id` pada `journal_sequences` dan ubah PK ke `(site_id, prefix, period_key)`.
+- [x] Update modul `accounting` (`account`, `fiscalperiod`, `journal`, `ledger`, `report`), `catalog/item`, `finance` (`tariffclass`, `tariffcomponent`, `priceplan`, `priceschema`), dan `procurement/supplier` agar seluruh query `GetByCode`, validasi COA, dan tutup buku terisolasi per `site_id`.
+- [x] Implementasi `POST /api/v1/sites/:id/clone-setup` dengan **bulk SQL / batched inserts** (aman terhadap `WriteTimeout: 15s`), advisory lock per target site, mode idempoten skip-existing, remap `parent_id`/`category_id`/`product_line_id`, validasi COA target, dan audit `SITE_SETUP_CLONED`.
+- [x] Frontend: dialog **Clone Setup** di halaman Master Site + sinkronisasi refresh modul saat `ADMIN` mengganti site di TopBar.
+- [x] Unit & integration test Fase 2 (COA & periode tutup buku independen antara 2 site, `clone-setup` tanpa saldo, penolakan lintas site).
 
 ### Fase 3 — Isolasi Inventory, Procurement, Treasury & Penomoran 4-Char
 - [ ] Goose migration: tambah `site_id`, backfill ke `RS01`, set `NOT NULL`, composite FK, dan unique index komposit (nomor dokumen & seluruh `idempotency_key`) pada `stock_balances`, `inventory_idempotency_keys`, `stock_opnames`, `stock_transfer_requests`, `distribution_requests`, `stock_distributions`, `purchase_requisitions`, `purchase_orders`, `goods_receipts`, `purchase_returns`, `purchase_invoices`, `ap_payments`, dan `purchase_return_refunds`.

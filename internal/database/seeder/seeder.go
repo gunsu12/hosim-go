@@ -8,15 +8,21 @@ import (
 	"hosim-go/internal/auth"
 	"hosim-go/internal/catalog/item"
 	"hosim-go/internal/finance/customer"
+	"hosim-go/internal/organization/site"
 	"hosim-go/internal/organization/storage"
 	"hosim-go/internal/practitioner"
 
 	"gorm.io/gorm"
 )
 
-// RunAll menjalankan seluruh seeder esensial (RBAC, Referensi SatuSehat, Tenaga Medis Default, Master Katalog, Master Customer, COA, Storage/Gudang)
+// RunAll menjalankan seluruh seeder esensial dengan urutan Multi-Site:
+// site -> auth (RBAC) -> customer -> referensi SatuSehat -> practitioner -> catalog -> accounting COA -> storage
 func RunAll(db *gorm.DB) error {
 	log.Println("[SEEDER] Memulai proses seeding database...")
+
+	if err := RunSite(db); err != nil {
+		return fmt.Errorf("seeder site gagal: %w", err)
+	}
 
 	if err := RunRBAC(db); err != nil {
 		return fmt.Errorf("seeder RBAC gagal: %w", err)
@@ -48,6 +54,13 @@ func RunAll(db *gorm.DB) error {
 
 	log.Println("[SEEDER] Seluruh data seeder berhasil diinisialisasi.")
 	return nil
+}
+
+// RunSite menginisialisasi site default (RS01) secara idempoten.
+func RunSite(db *gorm.DB) error {
+	log.Println("[SEEDER] Menjalankan seeder Site default (RS01)...")
+	_, err := site.SeedDefaultSite(db)
+	return err
 }
 
 // RunRBAC menginisialisasi permissions, roles, mapping role-permission, dan superadmin

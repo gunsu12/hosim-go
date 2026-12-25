@@ -37,6 +37,7 @@ import (
 	"hosim-go/internal/organization/referal"
 	"hosim-go/internal/organization/room"
 	"hosim-go/internal/organization/serviceunit"
+	"hosim-go/internal/organization/site"
 	"hosim-go/internal/organization/storage"
 	"hosim-go/internal/patient"
 	"hosim-go/internal/practitioner"
@@ -92,39 +93,69 @@ func main() {
 		}
 	}
 
+	// Infrastruktur Transaksi, Audit Trail, & Zona Waktu Bisnis
+	txManager := database.NewTransactionManager(db)
+	auditWriter := audit.NewWriter(db)
+	bizLoc := config.BusinessLocation(cfg.AppTimezone)
+
+	// Master Site / Rumah Sakit (Multi-Site) & SiteContext Middleware
+	siteRepo := site.NewRepository(db)
+	baseSiteResolver := &siteContextResolverAdapter{db: db, siteRepo: siteRepo}
+	cachedSiteResolver := middleware.NewCachedSiteContextResolver(baseSiteResolver, 30*time.Second)
+	siteMiddleware := middleware.SiteContextMiddleware(cachedSiteResolver)
+	siteService := site.NewService(
+		siteRepo,
+		site.WithTransactionManager(txManager),
+		site.WithAuditWriter(auditWriter),
+		site.WithProvisioner(&siteProvisionerAdapter{db: db}),
+		site.WithDependencyChecker(&siteDependencyCheckerAdapter{db: db}),
+		site.WithTransactionChecker(&siteTransactionCheckerAdapter{db: db}),
+		site.WithCacheInvalidator(cachedSiteResolver),
+		site.WithSetupCloner(site.NewGormSetupCloner(db)),
+	)
+	siteHandler := site.NewHandler(siteService)
+
 	// Master Tenaga Medis (Practitioner)
 	practitionerRepo := practitioner.NewRepository(db)
-	practitionerService := practitioner.NewService(practitionerRepo)
+	practitionerService := practitioner.NewService(practitionerRepo, practitioner.WithAuditWriter(auditWriter))
 	practitionerHandler := practitioner.NewHandler(practitionerService)
 
 	// Modul Autentikasi
 	authRepo := auth.NewRepository(db)
-	authService := auth.NewService(authRepo, cfg, practitionerService)
-	authHandler := auth.NewHandler(authService, cfg.JWTSecret)
+	authService := auth.NewServiceWithOptions(
+		authRepo,
+		cfg,
+		practitionerService,
+		auth.WithTransactionManager(txManager),
+		auth.WithAuditWriter(auditWriter),
+		auth.WithSiteReader(&authSiteReaderAdapter{siteRepo: siteRepo}),
+		auth.WithCacheInvalidator(cachedSiteResolver),
+	)
+	authHandler := auth.NewHandler(authService, cfg.JWTSecret, siteMiddleware)
 
 	// Master Departemen
 	departmentRepo := department.NewRepository(db)
-	departmentService := department.NewService(departmentRepo)
+	departmentService := department.NewService(departmentRepo, department.WithAuditWriter(auditWriter))
 	departmentHandler := department.NewHandler(departmentService)
 
 	// Master Debitur / Customer
 	customerRepo := customer.NewRepository(db)
-	customerService := customer.NewService(customerRepo)
+	customerService := customer.NewService(customerRepo, customer.WithAuditWriter(auditWriter))
 	customerHandler := customer.NewHandler(customerService)
 
 	// Master Rujukan / Referal
 	referalRepo := referal.NewRepository(db)
-	referalService := referal.NewService(referalRepo)
+	referalService := referal.NewService(referalRepo, referal.WithAuditWriter(auditWriter))
 	referalHandler := referal.NewHandler(referalService)
 
 	// Master Unit Layanan / Service Unit
 	serviceUnitRepo := serviceunit.NewRepository(db)
-	serviceUnitService := serviceunit.NewService(serviceUnitRepo)
+	serviceUnitService := serviceunit.NewService(serviceUnitRepo, serviceunit.WithAuditWriter(auditWriter))
 	serviceUnitHandler := serviceunit.NewHandler(serviceUnitService)
 
 	// Master Ruangan / Room
 	roomRepo := room.NewRepository(db)
-	roomService := room.NewService(roomRepo)
+	roomService := room.NewService(roomRepo, room.WithAuditWriter(auditWriter))
 	roomHandler := room.NewHandler(roomService)
 
 	// Master Kelas Tarif / Tariff Class
@@ -164,7 +195,11 @@ func main() {
 
 	// Master Pasien
 	patientRepo := patient.NewRepository(db)
-	patientService := patient.NewService(patientRepo)
+	patientService := patient.NewService(
+		patientRepo,
+		patient.WithTransactionManager(txManager),
+		patient.WithAuditWriter(auditWriter),
+	)
 	patientHandler := patient.NewHandler(patientService)
 
 	// Master Katalog Item (Obat, BMHP, Aset, Tarif)
@@ -181,11 +216,6 @@ func main() {
 	// Master Kategori Item
 	itemCategoryService := item.NewCategoryService(itemRepo)
 	itemCategoryHandler := item.NewCategoryHandler(itemCategoryService)
-
-	// Infrastruktur Transaksi, Audit Trail, & Zona Waktu Bisnis
-	txManager := database.NewTransactionManager(db)
-	auditWriter := audit.NewWriter(db)
-	bizLoc := config.BusinessLocation(cfg.AppTimezone)
 
 	// Master Gudang & Depo (Storage)
 	storageRepo := storage.NewRepository(db)
@@ -432,7 +462,7 @@ func main() {
 	r.Use(func(c *gin.Context) {
 		c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
 		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		c.Writer.Header().Set("Access-Control-Allow-Headers", "Origin, Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization")
+		c.Writer.Header().Set("Access-Control-Allow-Headers", "Origin, Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, X-Site-ID, X-Correlation-ID")
 
 		if c.Request.Method == http.MethodOptions {
 			c.AbortWithStatus(http.StatusNoContent)
@@ -474,10 +504,12 @@ func main() {
 		// Daftarkan route Autentikasi (/api/v1/auth/*)
 		authHandler.RegisterRoutes(v1)
 
-		// Rute Master Data Terproteksi (Memerlukan JWT Access Token)
+		// Rute Master Data Terproteksi (Memerlukan JWT Access Token & SiteContext)
 		protected := v1.Group("")
-		protected.Use(middleware.AuthMiddleware(cfg.JWTSecret))
+		protected.Use(middleware.AuthMiddleware(cfg.JWTSecret), siteMiddleware)
 		{
+			siteHandler.RegisterRoutes(protected)
+			protected.POST("/users/:id/transfer-site", middleware.RequireRole("ADMIN"), authHandler.TransferUserSite)
 			departmentHandler.RegisterRoutes(protected)
 			customerHandler.RegisterRoutes(protected)
 			referalHandler.RegisterRoutes(protected)
@@ -642,4 +674,173 @@ func (a *storageStockCheckerAdapter) HasActiveDistribution(ctx context.Context, 
 		return false, err
 	}
 	return distCount > 0, nil
+}
+
+type siteContextResolverAdapter struct {
+	db       *gorm.DB
+	siteRepo site.Repository
+}
+
+func (a *siteContextResolverAdapter) GetUserSiteState(ctx context.Context, userID string) (*middleware.UserSiteState, error) {
+	var row struct {
+		ID           string  `gorm:"column:id"`
+		SiteID       *string `gorm:"column:site_id"`
+		ScopeVersion int     `gorm:"column:scope_version"`
+		IsActive     bool    `gorm:"column:is_active"`
+	}
+	if err := database.DBFromContextOr(ctx, a.db).
+		Table("users").
+		Select("id, site_id, scope_version, is_active").
+		Where("id = ? AND deleted_at IS NULL", userID).
+		First(&row).Error; err != nil {
+		return nil, err
+	}
+	sv := row.ScopeVersion
+	if sv <= 0 {
+		sv = 1
+	}
+	return &middleware.UserSiteState{
+		UserID:       row.ID,
+		SiteID:       row.SiteID,
+		ScopeVersion: sv,
+		IsActive:     row.IsActive,
+	}, nil
+}
+
+func (a *siteContextResolverAdapter) GetSiteByID(ctx context.Context, siteID string) (*middleware.SiteInfo, error) {
+	s, err := a.siteRepo.FindByID(ctx, siteID)
+	if err != nil {
+		return nil, err
+	}
+	return &middleware.SiteInfo{
+		ID:       s.ID,
+		Code:     s.Code,
+		Name:     s.Name,
+		IsActive: s.IsActive,
+	}, nil
+}
+
+func (a *siteContextResolverAdapter) GetDefaultSite(ctx context.Context) (*middleware.SiteInfo, error) {
+	s, err := a.siteRepo.FindDefault(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &middleware.SiteInfo{
+		ID:       s.ID,
+		Code:     s.Code,
+		Name:     s.Name,
+		IsActive: s.IsActive,
+	}, nil
+}
+
+type authSiteReaderAdapter struct {
+	siteRepo site.Repository
+}
+
+func (a *authSiteReaderAdapter) GetSiteBasicByID(ctx context.Context, id string) (*auth.SiteBasic, error) {
+	s, err := a.siteRepo.FindByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return &auth.SiteBasic{ID: s.ID, Code: s.Code, Name: s.Name, IsActive: s.IsActive}, nil
+}
+
+func (a *authSiteReaderAdapter) GetDefaultSiteBasic(ctx context.Context) (*auth.SiteBasic, error) {
+	s, err := a.siteRepo.FindDefault(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &auth.SiteBasic{ID: s.ID, Code: s.Code, Name: s.Name, IsActive: s.IsActive}, nil
+}
+
+func (a *authSiteReaderAdapter) ListSiteBasicsByIDs(ctx context.Context, ids []string) (map[string]auth.SiteBasic, error) {
+	rows, err := a.siteRepo.FindByIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]auth.SiteBasic, len(rows))
+	for _, s := range rows {
+		out[s.ID] = auth.SiteBasic{ID: s.ID, Code: s.Code, Name: s.Name, IsActive: s.IsActive}
+	}
+	return out, nil
+}
+
+type siteProvisionerAdapter struct {
+	db *gorm.DB
+}
+
+func (a *siteProvisionerAdapter) ProvisionNewSite(ctx context.Context, siteID string, operator string) error {
+	tx := database.DBFromContextOr(ctx, a.db)
+	if _, _, err := storage.SeedVirtualTransitStorageForSite(tx, siteID, operator); err != nil {
+		return err
+	}
+	if err := customer.SeedDefaultImmutableCustomersForSite(tx, siteID, operator); err != nil {
+		return err
+	}
+	return tx.Exec(`
+		INSERT INTO patient_mrn_sequences (site_id, last_seq, updated_at)
+		VALUES (?, 0, CURRENT_TIMESTAMP)
+		ON CONFLICT (site_id) DO NOTHING
+	`, siteID).Error
+}
+
+type siteDependencyCheckerAdapter struct {
+	db *gorm.DB
+}
+
+func (a *siteDependencyCheckerAdapter) FindActiveDependency(ctx context.Context, siteID string) (string, error) {
+	db := database.DBFromContextOr(ctx, a.db)
+	checks := []struct {
+		table string
+		query string
+		label string
+	}{
+		{"departements", "site_id = ? AND deleted_at IS NULL", "departemen aktif"},
+		{"service_units", "site_id = ? AND deleted_at IS NULL", "unit layanan aktif"},
+		{"storages", "site_id = ? AND is_virtual_storage = FALSE AND deleted_at IS NULL", "gudang/depo non-virtual aktif"},
+		{"patients", "site_id = ? AND deleted_at IS NULL", "data pasien aktif"},
+		{"practitioners", "site_id = ? AND deleted_at IS NULL", "data tenaga medis aktif"},
+		{"users", "site_id = ? AND deleted_at IS NULL", "akun pengguna aktif"},
+		{"chart_of_accounts", "site_id = ? AND deleted_at IS NULL", "bagan akun (COA) aktif"},
+		{"items", "site_id = ? AND deleted_at IS NULL", "katalog item aktif"},
+		{"suppliers", "site_id = ? AND deleted_at IS NULL", "data supplier aktif"},
+		{"journal_entries", "site_id = ? AND deleted_at IS NULL", "entri jurnal akuntansi"},
+	}
+	for _, chk := range checks {
+		var count int64
+		if err := db.Table(chk.table).Where(chk.query, siteID).Count(&count).Error; err != nil {
+			return "", err
+		}
+		if count > 0 {
+			return chk.label, nil
+		}
+	}
+	return "", nil
+}
+
+type siteTransactionCheckerAdapter struct {
+	db *gorm.DB
+}
+
+func (a *siteTransactionCheckerAdapter) HasTransactions(ctx context.Context, siteID string) (bool, error) {
+	db := database.DBFromContextOr(ctx, a.db)
+	var patientCount int64
+	if err := db.Table("patients").Where("site_id = ?", siteID).Count(&patientCount).Error; err != nil {
+		return false, err
+	}
+	if patientCount > 0 {
+		return true, nil
+	}
+	var journalCount int64
+	if err := db.Table("journal_entries").Where("site_id = ?", siteID).Count(&journalCount).Error; err != nil {
+		return false, err
+	}
+	if journalCount > 0 {
+		return true, nil
+	}
+	var auditCount int64
+	if err := db.Table("audit_logs").Where("site_id = ? AND resource_type <> 'SITE'", siteID).Count(&auditCount).Error; err != nil {
+		return false, err
+	}
+	return auditCount > 0, nil
 }

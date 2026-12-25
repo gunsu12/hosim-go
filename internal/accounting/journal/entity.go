@@ -101,6 +101,7 @@ var (
 // JournalEntry merepresentasikan header lembar voucher transaksi jurnal.
 type JournalEntry struct {
 	ID              string              `gorm:"primaryKey;type:varchar(36)" json:"id"`
+	SiteID          string              `gorm:"type:varchar(36);not null;index" json:"site_id,omitempty"`
 	EntryNumber     string              `gorm:"type:varchar(50);not null" json:"entry_number"`
 	EntryDate       time.Time           `gorm:"type:date;not null" json:"entry_date"`
 	FiscalPeriodID  string              `gorm:"type:varchar(36);not null;index" json:"fiscal_period_id"`

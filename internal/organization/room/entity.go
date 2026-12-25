@@ -11,7 +11,8 @@ import (
 
 type Room struct {
 	ID            string                  `gorm:"size:36;primaryKey" json:"id"`
-	Code          string                  `gorm:"uniqueIndex;size:50;not null" json:"code"`
+	SiteID        string                  `gorm:"column:site_id;size:36;not null;index" json:"site_id"`
+	Code          string                  `gorm:"size:50;not null" json:"code"`
 	Name          string                  `gorm:"size:150;not null" json:"name"`
 	Capacity      int                     `gorm:"not null" json:"capacity"`
 	Location      string                  `gorm:"size:150" json:"location"`

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"hosim-go/internal/database"
+	"hosim-go/internal/sitecontext"
 
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -34,14 +35,24 @@ func (r *repository) runTx(ctx context.Context, fn func(tx *gorm.DB) error) erro
 }
 
 func (r *repository) SaveDraft(ctx context.Context, entry *JournalEntry) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	entry.SiteID = siteID
 	return r.conn(ctx).Create(entry).Error
 }
 
 func (r *repository) UpdateDraft(ctx context.Context, entry *JournalEntry) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	entry.SiteID = siteID
 	return r.runTx(ctx, func(tx *gorm.DB) error {
 		// 1. Verifikasi status harus DRAFT dengan row-level lock (FOR UPDATE)
 		var existing JournalEntry
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&existing, "id = ?", entry.ID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&existing, "id = ? AND site_id = ?", entry.ID, siteID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrJournalNotFound
 			}
@@ -69,10 +80,14 @@ func (r *repository) UpdateDraft(ctx context.Context, entry *JournalEntry) error
 }
 
 func (r *repository) DeleteDraft(ctx context.Context, id string, actor string) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.runTx(ctx, func(tx *gorm.DB) error {
 		// 1. Verifikasi status harus DRAFT dengan row-level lock (FOR UPDATE)
 		var existing JournalEntry
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&existing, "id = ?", id).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&existing, "id = ? AND site_id = ?", id, siteID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrJournalNotFound
 			}
@@ -90,7 +105,7 @@ func (r *repository) DeleteDraft(ctx context.Context, id string, actor string) e
 		// 3. Tandai soft-delete secara atomik pada header
 		now := time.Now().UTC()
 		return tx.Model(&JournalEntry{}).
-			Where("id = ? AND status = ?", id, JournalStatusDraft).
+			Where("id = ? AND site_id = ? AND status = ?", id, siteID, JournalStatusDraft).
 			Updates(map[string]any{
 				"deleted_at": gorm.DeletedAt{Time: now, Valid: true},
 				"deleted_by": actor,
@@ -101,12 +116,16 @@ func (r *repository) DeleteDraft(ctx context.Context, id string, actor string) e
 }
 
 func (r *repository) FindByID(ctx context.Context, id string) (*JournalEntry, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var entry JournalEntry
-	err := r.conn(ctx).
+	err = r.conn(ctx).
 		Preload("Lines", func(db *gorm.DB) *gorm.DB {
 			return db.Order("line_number ASC")
 		}).
-		First(&entry, "id = ?", id).Error
+		First(&entry, "id = ? AND site_id = ?", id, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrJournalNotFound
@@ -117,12 +136,16 @@ func (r *repository) FindByID(ctx context.Context, id string) (*JournalEntry, er
 }
 
 func (r *repository) FindByEntryNumber(ctx context.Context, entryNumber string) (*JournalEntry, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var entry JournalEntry
-	err := r.conn(ctx).
+	err = r.conn(ctx).
 		Preload("Lines", func(db *gorm.DB) *gorm.DB {
 			return db.Order("line_number ASC")
 		}).
-		First(&entry, "entry_number = ?", entryNumber).Error
+		First(&entry, "entry_number = ? AND site_id = ?", entryNumber, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrJournalNotFound
@@ -133,12 +156,16 @@ func (r *repository) FindByEntryNumber(ctx context.Context, entryNumber string) 
 }
 
 func (r *repository) FindByIdempotencyKey(ctx context.Context, key string) (*JournalEntry, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var entry JournalEntry
-	err := r.conn(ctx).
+	err = r.conn(ctx).
 		Preload("Lines", func(db *gorm.DB) *gorm.DB {
 			return db.Order("line_number ASC")
 		}).
-		First(&entry, "idempotency_key = ?", key).Error
+		First(&entry, "idempotency_key = ? AND site_id = ?", key, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrJournalNotFound
@@ -149,12 +176,16 @@ func (r *repository) FindByIdempotencyKey(ctx context.Context, key string) (*Jou
 }
 
 func (r *repository) FindBySourceRef(ctx context.Context, module, sourceID string) (*JournalEntry, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var entry JournalEntry
-	err := r.conn(ctx).
+	err = r.conn(ctx).
 		Preload("Lines", func(db *gorm.DB) *gorm.DB {
 			return db.Order("line_number ASC")
 		}).
-		First(&entry, "source_module = ? AND source_id = ?", module, sourceID).Error
+		First(&entry, "source_module = ? AND source_id = ? AND site_id = ?", module, sourceID, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrJournalNotFound
@@ -165,7 +196,11 @@ func (r *repository) FindBySourceRef(ctx context.Context, module, sourceID strin
 }
 
 func (r *repository) List(ctx context.Context, params ListJournalParams) ([]*JournalEntry, int64, error) {
-	query := r.conn(ctx).Model(&JournalEntry{})
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	query := r.conn(ctx).Model(&JournalEntry{}).Where("site_id = ?", siteID)
 
 	if params.StartDate != nil {
 		dateStr := params.StartDate.Format("2006-01-02")
@@ -207,7 +242,7 @@ func (r *repository) List(ctx context.Context, params ListJournalParams) ([]*Jou
 	offset := (page - 1) * limit
 
 	var entries []*JournalEntry
-	err := query.
+	err = query.
 		Preload("Lines", func(db *gorm.DB) *gorm.DB {
 			return db.Order("line_number ASC")
 		}).
@@ -239,13 +274,17 @@ func verifyVoucherBalanceInTx(tx *gorm.DB, journalEntryID string) error {
 }
 
 func (r *repository) PostEntry(ctx context.Context, entry *JournalEntry) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.runTx(ctx, func(tx *gorm.DB) error {
 		// 1. Kunci baris periode fiskal dengan FOR SHARE untuk mencegah TOCTOU race saat penutupan periode
 		var periodStatus string
 		if err := tx.Table("fiscal_periods").
 			Clauses(clause.Locking{Strength: "SHARE"}).
 			Select("status").
-			Where("id = ?", entry.FiscalPeriodID).
+			Where("id = ? AND site_id = ?", entry.FiscalPeriodID, siteID).
 			Scan(&periodStatus).Error; err != nil {
 			return err
 		}
@@ -255,7 +294,7 @@ func (r *repository) PostEntry(ctx context.Context, entry *JournalEntry) error {
 
 		// 2. Simpan perubahan status menjadi POSTED secara atomik bersyarat
 		res := tx.Model(&JournalEntry{}).
-			Where("id = ? AND status = ?", entry.ID, JournalStatusDraft).
+			Where("id = ? AND site_id = ? AND status = ?", entry.ID, siteID, JournalStatusDraft).
 			Updates(map[string]any{
 				"status":     JournalStatusPosted,
 				"posted_at":  entry.PostedAt,
@@ -276,13 +315,18 @@ func (r *repository) PostEntry(ctx context.Context, entry *JournalEntry) error {
 }
 
 func (r *repository) CreatePostedEntry(ctx context.Context, entry *JournalEntry) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	entry.SiteID = siteID
 	return r.runTx(ctx, func(tx *gorm.DB) error {
 		// 1. Kunci baris periode fiskal dengan FOR SHARE di dalam transaksi ini
 		var periodStatus string
 		if err := tx.Table("fiscal_periods").
 			Clauses(clause.Locking{Strength: "SHARE"}).
 			Select("status").
-			Where("id = ?", entry.FiscalPeriodID).
+			Where("id = ? AND site_id = ?", entry.FiscalPeriodID, siteID).
 			Scan(&periodStatus).Error; err != nil {
 			return err
 		}
@@ -301,13 +345,18 @@ func (r *repository) CreatePostedEntry(ctx context.Context, entry *JournalEntry)
 }
 
 func (r *repository) ReverseEntry(ctx context.Context, original *JournalEntry, reversal *JournalEntry) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	reversal.SiteID = siteID
 	return r.runTx(ctx, func(tx *gorm.DB) error {
 		// 1. Kunci baris periode reversal dengan FOR SHARE di dalam transaksi ini
 		var periodStatus string
 		if err := tx.Table("fiscal_periods").
 			Clauses(clause.Locking{Strength: "SHARE"}).
 			Select("status").
-			Where("id = ?", reversal.FiscalPeriodID).
+			Where("id = ? AND site_id = ?", reversal.FiscalPeriodID, siteID).
 			Scan(&periodStatus).Error; err != nil {
 			return err
 		}
@@ -317,7 +366,7 @@ func (r *repository) ReverseEntry(ctx context.Context, original *JournalEntry, r
 
 		// 2. Update status dan audit metadata jurnal asal menjadi REVERSED secara atomik bersyarat
 		res := tx.Model(&JournalEntry{}).
-			Where("id = ? AND status = ?", original.ID, JournalStatusPosted).
+			Where("id = ? AND site_id = ? AND status = ?", original.ID, siteID, JournalStatusPosted).
 			Updates(map[string]any{
 				"status":          JournalStatusReversed,
 				"reversed_at":     original.ReversedAt,
@@ -371,34 +420,45 @@ func entryNumberPrefix(entryType JournalType) string {
 }
 
 func (r *repository) GenerateNextEntryNumber(ctx context.Context, entryType JournalType, periodKey string) (string, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return "", err
+	}
 	prefix := entryNumberPrefix(entryType)
 
 	cleanPeriod := strings.ReplaceAll(periodKey, "-", "")
 
 	var nextSeq int64
-	err := r.conn(ctx).Raw(`
-		INSERT INTO journal_sequences (prefix, period_key, last_seq, updated_at)
-		VALUES (?, ?, 1, CURRENT_TIMESTAMP)
-		ON CONFLICT (prefix, period_key) DO UPDATE
+	err = r.conn(ctx).Raw(`
+		INSERT INTO journal_sequences (site_id, prefix, period_key, last_seq, updated_at)
+		VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)
+		ON CONFLICT (site_id, prefix, period_key) DO UPDATE
 		SET last_seq = journal_sequences.last_seq + 1,
 		    updated_at = CURRENT_TIMESTAMP
 		RETURNING last_seq
-	`, prefix, cleanPeriod).Scan(&nextSeq).Error
+	`, siteID, prefix, cleanPeriod).Scan(&nextSeq).Error
 	if err != nil {
 		return "", err
 	}
 
+	if siteCode := strings.ToUpper(strings.TrimSpace(sitecontext.SiteCodeFromContext(ctx))); siteCode != "" {
+		return fmt.Sprintf("%s/%s/%s/%05d", prefix, siteCode, cleanPeriod, nextSeq), nil
+	}
 	return fmt.Sprintf("%s/%s/%05d", prefix, cleanPeriod, nextSeq), nil
 }
 
 func (r *repository) CheckTrialBalanceDiscrepancy(ctx context.Context) (decimal.Decimal, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return decimal.Zero, err
+	}
 	var discrepancy decimal.Decimal
-	err := r.conn(ctx).Raw(`
+	err = r.conn(ctx).Raw(`
 		SELECT COALESCE(ROUND(SUM(CASE WHEN jel.entry_position = 'DEBIT' THEN jel.amount ELSE -jel.amount END), 4), 0)
 		FROM journal_entry_lines jel
 		JOIN journal_entries je ON je.id = jel.journal_entry_id
-		WHERE je.status IN ('POSTED', 'REVERSED') AND je.deleted_at IS NULL
-	`).Scan(&discrepancy).Error
+		WHERE je.site_id = ? AND je.status IN ('POSTED', 'REVERSED') AND je.deleted_at IS NULL
+	`, siteID).Scan(&discrepancy).Error
 	if err != nil {
 		return decimal.Zero, err
 	}

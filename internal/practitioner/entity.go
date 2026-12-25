@@ -11,8 +11,9 @@ import (
 
 type Practitioner struct {
 	ID                  string       `gorm:"primaryKey;size:36" json:"id"`
-	NIK                 string       `gorm:"column:nik;uniqueIndex:idx_practitioners_nik,where:nik != '' AND nik IS NOT NULL AND deleted_at IS NULL;size:16" json:"nik"`
-	NIP                 string       `gorm:"column:nip;uniqueIndex:idx_practitioners_nip,where:nip != '' AND nip IS NOT NULL AND deleted_at IS NULL;size:50" json:"nip,omitempty"`
+	SiteID              string       `gorm:"column:site_id;size:36;not null;index" json:"site_id"`
+	NIK                 string       `gorm:"column:nik;size:16" json:"nik"`
+	NIP                 string       `gorm:"column:nip;size:50" json:"nip,omitempty"`
 	Name                string       `gorm:"size:150;not null" json:"name"`
 	Gender              enums.Gender `gorm:"size:10;not null" json:"gender"`
 	SIP                 string       `gorm:"column:sip;size:50" json:"sip,omitempty"`
@@ -24,7 +25,7 @@ type Practitioner struct {
 	Specialty           *Specialty   `gorm:"foreignKey:SpecialtyID;references:ID" json:"specialty,omitempty"`
 	Phone               string       `gorm:"size:20" json:"phone"`
 	Email               string       `gorm:"size:100" json:"email"`
-	IhsPractitionerID   string       `gorm:"uniqueIndex:idx_practitioners_ihs,where:ihs_practitioner_id != '' AND ihs_practitioner_id IS NOT NULL AND deleted_at IS NULL;size:50" json:"ihs_practitioner_id,omitempty"`
+	IhsPractitionerID   string       `gorm:"size:50" json:"ihs_practitioner_id,omitempty"`
 	IhsPractitionerName string       `gorm:"size:150" json:"ihs_practitioner_name,omitempty"`
 	IsActive            bool         `gorm:"default:true;index" json:"is_active"`
 

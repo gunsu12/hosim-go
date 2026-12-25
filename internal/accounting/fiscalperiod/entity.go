@@ -48,7 +48,8 @@ var (
 // FiscalYear merepresentasikan tahun buku akuntansi (1 Januari - 31 Desember).
 type FiscalYear struct {
 	ID                        string          `gorm:"primaryKey;type:varchar(36)" json:"id"`
-	Year                      int             `gorm:"type:integer;uniqueIndex;not null" json:"year"`
+	SiteID                    string          `gorm:"type:varchar(36);not null;index" json:"site_id,omitempty"`
+	Year                      int             `gorm:"type:integer;not null" json:"year"`
 	StartDate                 time.Time       `gorm:"type:date;not null" json:"start_date"`
 	EndDate                   time.Time       `gorm:"type:date;not null" json:"end_date"`
 	IsClosed                  bool            `gorm:"type:boolean;not null;default:false" json:"is_closed"`
@@ -78,9 +79,10 @@ func (y *FiscalYear) BeforeCreate(tx *gorm.DB) error {
 // FiscalPeriod merepresentasikan satu periode akuntansi bulanan (misal: 2026-10) atau periode penutup (2026-13).
 type FiscalPeriod struct {
 	ID                 string       `gorm:"primaryKey;type:varchar(36)" json:"id"`
+	SiteID             string       `gorm:"type:varchar(36);not null;index" json:"site_id,omitempty"`
 	FiscalYearID       string       `gorm:"type:varchar(36);not null;index" json:"fiscal_year_id"`
 	PeriodNumber       int          `gorm:"type:integer;not null" json:"period_number"`
-	PeriodKey          string       `gorm:"type:varchar(7);uniqueIndex;not null" json:"period_key"`
+	PeriodKey          string       `gorm:"type:varchar(7);not null" json:"period_key"`
 	Name               string       `gorm:"type:varchar(100);not null" json:"name"`
 	StartDate          time.Time    `gorm:"type:date;not null" json:"start_date"`
 	EndDate            time.Time    `gorm:"type:date;not null" json:"end_date"`

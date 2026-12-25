@@ -1,6 +1,7 @@
 package account
 
 import (
+	"errors"
 	"log"
 	"strings"
 	"time"
@@ -748,14 +749,26 @@ var DefaultFamilyCOA = []SeedCOAItem{
 
 // SeedFamilyChartOfAccounts mengeksekusi inisialisasi bagan akun keluarga secara terstruktur dan idempotent.
 func SeedFamilyChartOfAccounts(db *gorm.DB) error {
-	log.Println("[SEEDER] Memeriksa & melakukan seeding Bagan Akun Keuangan Keluarga (Family COA)...")
+	siteID, err := resolveDefaultSiteID(db)
+	if err != nil {
+		return err
+	}
+	return SeedFamilyChartOfAccountsForSite(db, siteID)
+}
+
+func SeedFamilyChartOfAccountsForSite(db *gorm.DB, siteID string) error {
+	siteID = strings.TrimSpace(siteID)
+	if siteID == "" {
+		return errors.New("site_id wajib diisi")
+	}
+	log.Printf("[SEEDER] Memeriksa & melakukan seeding Bagan Akun Keuangan Keluarga (Family COA) (site=%s)...", siteID)
 
 	now := time.Now()
 	accountMap := make(map[string]ChartOfAccount)
 
-	// 1. Muat akun yang sudah ada di database
+	// 1. Muat akun yang sudah ada di database untuk site ini
 	var existingAccounts []ChartOfAccount
-	if err := db.Find(&existingAccounts).Error; err != nil {
+	if err := db.Where("site_id = ?", siteID).Find(&existingAccounts).Error; err != nil {
 		return err
 	}
 	for _, acc := range existingAccounts {
@@ -793,7 +806,7 @@ func SeedFamilyChartOfAccounts(db *gorm.DB) error {
 				"updated_at":          now,
 				"updated_by":          "system-family-seeder",
 			}
-			if err := db.Model(&ChartOfAccount{}).Where("id = ?", existing.ID).Updates(updates).Error; err != nil {
+			if err := db.Model(&ChartOfAccount{}).Where("site_id = ? AND id = ?", siteID, existing.ID).Updates(updates).Error; err != nil {
 				return err
 			}
 			// Update cache lokal
@@ -823,7 +836,7 @@ func SeedFamilyChartOfAccounts(db *gorm.DB) error {
 
 				// Jika parent sebelumnya ditandai postable, jadikan header (non-postable)
 				if parent.IsPostable {
-					if err := db.Model(&ChartOfAccount{}).Where("id = ?", parent.ID).Update("is_postable", false).Error; err != nil {
+					if err := db.Model(&ChartOfAccount{}).Where("site_id = ? AND id = ?", siteID, parent.ID).Update("is_postable", false).Error; err != nil {
 						return err
 					}
 					parent.IsPostable = false
@@ -834,6 +847,7 @@ func SeedFamilyChartOfAccounts(db *gorm.DB) error {
 
 		newAccount := ChartOfAccount{
 			ID:                uuid.NewV7().String(),
+			SiteID:            siteID,
 			ParentID:          parentID,
 			ParentCode:        parentCode,
 			Code:              strings.TrimSpace(item.Code),

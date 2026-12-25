@@ -38,6 +38,7 @@ var (
 // TariffPricePlan merepresentasikan entitas header buku tarif rumah sakit
 type TariffPricePlan struct {
 	ID                 string          `gorm:"size:36;primaryKey" json:"id"`
+	SiteID             string          `gorm:"size:36;not null;index" json:"site_id,omitempty"`
 	Code               string          `gorm:"size:50;not null" json:"code"`
 	Name               string          `gorm:"size:150;not null" json:"name"`
 	Description        *string         `gorm:"type:text" json:"description,omitempty"`

@@ -9,7 +9,8 @@ import (
 
 type TariffClass struct {
 	ID          string         `gorm:"size:36;primaryKey" json:"id"`
-	Code        string         `gorm:"uniqueIndex;size:50;not null" json:"code"`
+	SiteID      string         `gorm:"size:36;not null;index" json:"site_id,omitempty"`
+	Code        string         `gorm:"size:50;not null" json:"code"`
 	Name        string         `gorm:"size:150;not null" json:"name"`
 	IsActive    bool           `gorm:"default:true;index" json:"is_active"`
 	Description *string        `gorm:"size:255" json:"description,omitempty"`

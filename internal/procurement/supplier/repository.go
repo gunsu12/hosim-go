@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"hosim-go/internal/database"
+	"hosim-go/internal/sitecontext"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -47,13 +48,23 @@ func (r *gormRepository) conn(ctx context.Context) *gorm.DB {
 }
 
 func (r *gormRepository) Create(ctx context.Context, s *Supplier) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	s.SiteID = siteID
 	return r.conn(ctx).Create(s).Error
 }
 
 func (r *gormRepository) Update(ctx context.Context, s *Supplier) error {
-	return r.conn(ctx).
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	s.SiteID = siteID
+	res := r.conn(ctx).
 		Model(&Supplier{}).
-		Where("id = ?", s.ID).
+		Where("id = ? AND site_id = ?", s.ID, siteID).
 		Select(
 			"code", "name", "supplier_type", "npwp",
 			"pbf_license_number", "pbf_license_expiry", "is_pkp",
@@ -61,14 +72,25 @@ func (r *gormRepository) Update(ctx context.Context, s *Supplier) error {
 			"address", "bank_name", "bank_account_number", "bank_account_holder",
 			"is_active", "updated_at", "updated_by",
 		).
-		Updates(s).Error
+		Updates(s)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrSupplierNotFound
+	}
+	return nil
 }
 
 func (r *gormRepository) SoftDelete(ctx context.Context, id, actor string) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	return r.conn(ctx).
 		Model(&Supplier{}).
-		Where("id = ? AND deleted_at IS NULL", id).
+		Where("id = ? AND site_id = ? AND deleted_at IS NULL", id, siteID).
 		Updates(map[string]any{
 			"deleted_at": gorm.DeletedAt{Time: now, Valid: true},
 			"deleted_by": actor,
@@ -78,8 +100,12 @@ func (r *gormRepository) SoftDelete(ctx context.Context, id, actor string) error
 }
 
 func (r *gormRepository) FindByID(ctx context.Context, id string) (*Supplier, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var s Supplier
-	err := r.conn(ctx).First(&s, "id = ?", id).Error
+	err = r.conn(ctx).First(&s, "id = ? AND site_id = ?", id, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrSupplierNotFound
@@ -93,16 +119,24 @@ func (r *gormRepository) FindByIDs(ctx context.Context, ids []string) ([]Supplie
 	if len(ids) == 0 {
 		return nil, nil
 	}
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var rows []Supplier
-	if err := r.conn(ctx).Where("id IN ?", ids).Find(&rows).Error; err != nil {
+	if err := r.conn(ctx).Where("site_id = ? AND id IN ?", siteID, ids).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	return rows, nil
 }
 
 func (r *gormRepository) FindByIDForUpdate(ctx context.Context, id string) (*Supplier, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var s Supplier
-	err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&s, "id = ?", id).Error
+	err = r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&s, "id = ? AND site_id = ?", id, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrSupplierNotFound
@@ -113,8 +147,12 @@ func (r *gormRepository) FindByIDForUpdate(ctx context.Context, id string) (*Sup
 }
 
 func (r *gormRepository) FindByCode(ctx context.Context, code string) (*Supplier, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var s Supplier
-	err := r.conn(ctx).First(&s, "code = ?", code).Error
+	err = r.conn(ctx).First(&s, "code = ? AND site_id = ?", code, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrSupplierNotFound
@@ -125,6 +163,10 @@ func (r *gormRepository) FindByCode(ctx context.Context, code string) (*Supplier
 }
 
 func (r *gormRepository) List(ctx context.Context, params ListParams) ([]Supplier, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	page := params.Page
 	if page <= 0 {
 		page = 1
@@ -137,10 +179,10 @@ func (r *gormRepository) List(ctx context.Context, params ListParams) ([]Supplie
 		limit = 100
 	}
 
-	q := r.conn(ctx).Model(&Supplier{})
+	q := r.conn(ctx).Model(&Supplier{}).Where("site_id = ?", siteID)
 	if search := strings.TrimSpace(params.Search); search != "" {
 		like := "%" + search + "%"
-		q = q.Where("code ILIKE ? OR name ILIKE ?", like, like)
+		q = q.Where("(code ILIKE ? OR name ILIKE ?)", like, like)
 	}
 	if params.SupplierType != nil && params.SupplierType.IsValid() {
 		q = q.Where("supplier_type = ?", *params.SupplierType)
@@ -162,27 +204,48 @@ func (r *gormRepository) List(ctx context.Context, params ListParams) ([]Supplie
 }
 
 func (r *gormRepository) CreateSupplierItem(ctx context.Context, si *SupplierItem) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	si.SiteID = siteID
 	return r.conn(ctx).Create(si).Error
 }
 
 func (r *gormRepository) UpdateSupplierItem(ctx context.Context, si *SupplierItem) error {
-	return r.conn(ctx).
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	si.SiteID = siteID
+	res := r.conn(ctx).
 		Model(&SupplierItem{}).
-		Where("id = ?", si.ID).
+		Where("id = ? AND site_id = ?", si.ID, siteID).
 		Select(
 			"supplier_id", "item_id", "unit_id", "supplier_item_code", "supplier_item_name",
 			"unit_price", "discount_1_percent", "discount_2_percent",
 			"lead_time_days", "min_order_qty", "is_preferred", "is_active",
 			"last_quoted_date", "notes", "updated_at", "updated_by",
 		).
-		Updates(si).Error
+		Updates(si)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrSupplierItemNotFound
+	}
+	return nil
 }
 
 func (r *gormRepository) SoftDeleteSupplierItem(ctx context.Context, id, actor string) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	return r.conn(ctx).
 		Model(&SupplierItem{}).
-		Where("id = ? AND deleted_at IS NULL", id).
+		Where("id = ? AND site_id = ? AND deleted_at IS NULL", id, siteID).
 		Updates(map[string]any{
 			"deleted_at": gorm.DeletedAt{Time: now, Valid: true},
 			"deleted_by": actor,
@@ -192,8 +255,12 @@ func (r *gormRepository) SoftDeleteSupplierItem(ctx context.Context, id, actor s
 }
 
 func (r *gormRepository) FindSupplierItemByID(ctx context.Context, id string) (*SupplierItem, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var si SupplierItem
-	if err := r.conn(ctx).First(&si, "id = ?", id).Error; err != nil {
+	if err := r.conn(ctx).First(&si, "id = ? AND site_id = ?", id, siteID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrSupplierItemNotFound
 		}
@@ -203,8 +270,12 @@ func (r *gormRepository) FindSupplierItemByID(ctx context.Context, id string) (*
 }
 
 func (r *gormRepository) FindSupplierItemBySupplierAndItem(ctx context.Context, supplierID, itemID string) (*SupplierItem, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var si SupplierItem
-	if err := r.conn(ctx).First(&si, "supplier_id = ? AND item_id = ?", supplierID, itemID).Error; err != nil {
+	if err := r.conn(ctx).First(&si, "site_id = ? AND supplier_id = ? AND item_id = ?", siteID, supplierID, itemID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrSupplierItemNotFound
 		}
@@ -214,9 +285,13 @@ func (r *gormRepository) FindSupplierItemBySupplierAndItem(ctx context.Context, 
 }
 
 func (r *gormRepository) ClearPreferredByItemExcept(ctx context.Context, itemID, exceptID, actor string) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Model(&SupplierItem{}).
-		Where("item_id = ? AND id <> ? AND is_preferred = TRUE AND deleted_at IS NULL", itemID, exceptID).
+		Where("site_id = ? AND item_id = ? AND id <> ? AND is_preferred = TRUE AND deleted_at IS NULL", siteID, itemID, exceptID).
 		Updates(map[string]any{
 			"is_preferred": false,
 			"updated_at":   time.Now().UTC(),
@@ -225,6 +300,10 @@ func (r *gormRepository) ClearPreferredByItemExcept(ctx context.Context, itemID,
 }
 
 func (r *gormRepository) ListSupplierItems(ctx context.Context, params SupplierItemListParams) ([]SupplierItemResponse, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	page := params.Page
 	if page <= 0 {
 		page = 1
@@ -239,9 +318,9 @@ func (r *gormRepository) ListSupplierItems(ctx context.Context, params SupplierI
 
 	base := r.conn(ctx).
 		Table("supplier_items si").
-		Joins("JOIN suppliers s ON s.id = si.supplier_id AND s.deleted_at IS NULL").
-		Joins("JOIN items i ON i.id = si.item_id AND i.deleted_at IS NULL").
-		Where("si.deleted_at IS NULL")
+		Joins("JOIN suppliers s ON s.id = si.supplier_id AND s.site_id = ? AND s.deleted_at IS NULL", siteID).
+		Joins("JOIN items i ON i.id = si.item_id AND i.site_id = ? AND i.deleted_at IS NULL", siteID).
+		Where("si.site_id = ? AND si.deleted_at IS NULL", siteID)
 
 	if sid := strings.TrimSpace(params.SupplierID); sid != "" {
 		base = base.Where("si.supplier_id = ?", sid)
@@ -275,7 +354,7 @@ func (r *gormRepository) ListSupplierItems(ctx context.Context, params SupplierI
 		ItemCode     string
 		ItemName     string
 	}
-	err := base.
+	err = base.
 		Select("si.*, s.code AS supplier_code, s.name AS supplier_name, i.code AS item_code, i.name AS item_name").
 		Order("si.is_preferred DESC, s.name ASC, i.name ASC").
 		Offset((page - 1) * limit).
@@ -302,6 +381,10 @@ func (r *gormRepository) FindBestQuotesByItems(ctx context.Context, itemIDs []st
 	if len(itemIDs) == 0 {
 		return out, nil
 	}
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	q := r.conn(ctx).
 		Table("supplier_items si").
 		Select(
@@ -309,8 +392,8 @@ func (r *gormRepository) FindBestQuotesByItems(ctx context.Context, itemIDs []st
 				"si.item_id, si.unit_id, si.supplier_item_code, si.supplier_item_name, "+
 				"si.unit_price, si.discount_1_percent, si.discount_2_percent, si.lead_time_days, si.min_order_qty, si.is_preferred",
 		).
-		Joins("JOIN suppliers s ON s.id = si.supplier_id AND s.deleted_at IS NULL AND s.is_active = TRUE").
-		Where("si.item_id IN ? AND si.is_active = TRUE AND si.deleted_at IS NULL", itemIDs)
+		Joins("JOIN suppliers s ON s.id = si.supplier_id AND s.site_id = ? AND s.deleted_at IS NULL AND s.is_active = TRUE", siteID).
+		Where("si.site_id = ? AND si.item_id IN ? AND si.is_active = TRUE AND si.deleted_at IS NULL", siteID, itemIDs)
 	if supplierID != nil && strings.TrimSpace(*supplierID) != "" {
 		q = q.Where("si.supplier_id = ?", strings.TrimSpace(*supplierID))
 	}

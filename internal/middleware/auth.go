@@ -16,6 +16,10 @@ const (
 	ContextUserRole        = "user_role"
 	ContextUserPermissions = "user_permissions"
 	ContextPractitionerID  = "practitioner_id"
+	ContextSiteID          = "site_id"
+	ContextSiteCode        = "site_code"
+	ContextClaimSiteID     = "claim_site_id"
+	ContextScopeVersion    = "scope_version"
 )
 
 // AuthMiddleware memvalidasi JWT Bearer token pada request header
@@ -51,6 +55,14 @@ func AuthMiddleware(jwtSecret string) gin.HandlerFunc {
 		if claims.PractitionerID != nil && *claims.PractitionerID != "" {
 			c.Set(ContextPractitionerID, *claims.PractitionerID)
 		}
+		if claims.SiteID != nil && *claims.SiteID != "" {
+			c.Set(ContextClaimSiteID, *claims.SiteID)
+		}
+		scopeVersion := claims.ScopeVersion
+		if scopeVersion <= 0 {
+			scopeVersion = 1
+		}
+		c.Set(ContextScopeVersion, scopeVersion)
 
 		c.Next()
 	}
@@ -216,6 +228,36 @@ func GetPractitionerID(c *gin.Context) string {
 	return ""
 }
 
+// GetSiteID mengambil site_id aktif yang telah diverifikasi SiteContextMiddleware.
+func GetSiteID(c *gin.Context) string {
+	if val, exists := c.Get(ContextSiteID); exists {
+		if id, ok := val.(string); ok {
+			return id
+		}
+	}
+	return ""
+}
+
+// GetSiteCode mengambil site_code aktif yang telah diverifikasi SiteContextMiddleware.
+func GetSiteCode(c *gin.Context) string {
+	if val, exists := c.Get(ContextSiteCode); exists {
+		if code, ok := val.(string); ok {
+			return code
+		}
+	}
+	return ""
+}
+
+// GetScopeVersion mengambil scope_version dari klaim JWT pengguna.
+func GetScopeVersion(c *gin.Context) int {
+	if val, exists := c.Get(ContextScopeVersion); exists {
+		if v, ok := val.(int); ok {
+			return v
+		}
+	}
+	return 1
+}
+
 // Principal memuat data identitas pengguna yang sedang terotentikasi
 type Principal struct {
 	UserID         string   `json:"user_id"`
@@ -223,6 +265,8 @@ type Principal struct {
 	Role           string   `json:"role"`
 	Permissions    []string `json:"permissions"`
 	PractitionerID *string  `json:"practitioner_id,omitempty"`
+	SiteID         string   `json:"site_id,omitempty"`
+	SiteCode       string   `json:"site_code,omitempty"`
 }
 
 // GetPrincipal mengekstrak seluruh informasi principal pengguna dari context Gin
@@ -237,5 +281,7 @@ func GetPrincipal(c *gin.Context) Principal {
 		Role:           GetUserRole(c),
 		Permissions:    GetUserPermissions(c),
 		PractitionerID: pracID,
+		SiteID:         GetSiteID(c),
+		SiteCode:       GetSiteCode(c),
 	}
 }

@@ -109,3 +109,33 @@ func TestGenerateRefreshToken(t *testing.T) {
 		t.Errorf("Panjang token seharusnya 64 karakter hex, didapat: %d", len(token1))
 	}
 }
+
+func TestJWT_GenerateAndValidateWithScope(t *testing.T) {
+	secret := "test-secret-key-12345"
+	siteID := "site-rs01"
+	pracID := "prac-001"
+
+	tokenString, err := jwt.GenerateAccessTokenWithScope(jwt.TokenInput{
+		UserID:         "usr-123",
+		Username:       "dokter_rs01",
+		Role:           "DOCTOR",
+		Permissions:    []string{"patient:read"},
+		PractitionerID: &pracID,
+		SiteID:         &siteID,
+		ScopeVersion:   3,
+	}, secret, 15*time.Minute)
+	if err != nil {
+		t.Fatalf("GenerateAccessTokenWithScope gagal: %v", err)
+	}
+
+	claims, err := jwt.ValidateToken(tokenString, secret)
+	if err != nil {
+		t.Fatalf("ValidateToken gagal: %v", err)
+	}
+	if claims.SiteID == nil || *claims.SiteID != siteID {
+		t.Fatalf("SiteID tidak cocok. Diharapkan %q, didapat %v", siteID, claims.SiteID)
+	}
+	if claims.ScopeVersion != 3 {
+		t.Fatalf("ScopeVersion tidak cocok. Diharapkan 3, didapat %d", claims.ScopeVersion)
+	}
+}

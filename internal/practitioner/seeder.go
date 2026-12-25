@@ -81,10 +81,21 @@ func SeedProfessionsAndSpecialties(db *gorm.DB) error {
 	return nil
 }
 
-// SeedDefaultPractitioner mengisi data awal tenaga medis dokter secara idempoten
+// SeedDefaultPractitioner mengisi data awal tenaga medis dokter pada site default secara idempoten
 func SeedDefaultPractitioner(db *gorm.DB) error {
+	var siteRow struct {
+		ID string `gorm:"column:id"`
+	}
+	if err := db.Table("sites").Select("id").Where("is_default = ? AND deleted_at IS NULL", true).Order("created_at ASC").Limit(1).Scan(&siteRow).Error; err != nil {
+		return err
+	}
+	if siteRow.ID == "" {
+		log.Println("[WARN] Site default belum ditemukan, melewati seeder practitioner.")
+		return nil
+	}
+
 	var count int64
-	db.Model(&Practitioner{}).Where("name LIKE ?", "%Hendra Wijaya%").Count(&count)
+	db.Model(&Practitioner{}).Where("site_id = ? AND name LIKE ?", siteRow.ID, "%Hendra Wijaya%").Count(&count)
 	if count > 0 {
 		return nil
 	}
@@ -97,6 +108,7 @@ func SeedDefaultPractitioner(db *gorm.DB) error {
 
 	expiry := time.Now().AddDate(3, 0, 0)
 	doc := Practitioner{
+		SiteID:              siteRow.ID,
 		NIK:                 "3171012345678901",
 		NIP:                 "198501152010121001",
 		Name:                "dr. Hendra Wijaya, Sp.B",

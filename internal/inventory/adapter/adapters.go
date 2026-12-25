@@ -12,6 +12,7 @@ import (
 	"hosim-go/internal/database"
 	"hosim-go/internal/inventory"
 	"hosim-go/internal/organization/storage"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/enums"
 
 	"gorm.io/gorm"
@@ -78,9 +79,13 @@ func (a *StorageGormAdapter) GetStorageInfo(ctx context.Context, storageID strin
 		return nil, errors.New("koneksi database storage reader belum diinisialisasi")
 	}
 	var st storage.Storage
-	if err := database.DBFromContextOr(ctx, a.db).
+	q := database.DBFromContextOr(ctx, a.db).
 		Select("id", "name", "type", "is_virtual_storage").
-		First(&st, "id = ?", storageID).Error; err != nil {
+		Where("id = ?", storageID)
+	if siteID := sitecontext.SiteIDFromContext(ctx); siteID != "" {
+		q = q.Where("site_id = ?", siteID)
+	}
+	if err := q.First(&st).Error; err != nil {
 		return nil, err
 	}
 	return &inventory.StorageInfo{
@@ -91,17 +96,19 @@ func (a *StorageGormAdapter) GetStorageInfo(ctx context.Context, storageID strin
 	}, nil
 }
 
-// GetVirtualTransitStorage menemukan lokasi virtual transit aktif pertama untuk alur distribusi stok.
+// GetVirtualTransitStorage menemukan lokasi virtual transit aktif pada site aktif untuk alur distribusi stok.
 func (a *StorageGormAdapter) GetVirtualTransitStorage(ctx context.Context) (*inventory.StorageInfo, error) {
 	if a.db == nil {
 		return nil, errors.New("koneksi database storage reader belum diinisialisasi")
 	}
 	var st storage.Storage
-	if err := database.DBFromContextOr(ctx, a.db).
+	q := database.DBFromContextOr(ctx, a.db).
 		Select("id", "name", "type", "is_virtual_storage").
-		Where("is_virtual_storage = ? AND type = ?", true, enums.StorageTypeVirtual).
-		Order("created_at ASC, id ASC").
-		First(&st).Error; err != nil {
+		Where("is_virtual_storage = ? AND type = ?", true, enums.StorageTypeVirtual)
+	if siteID := sitecontext.SiteIDFromContext(ctx); siteID != "" {
+		q = q.Where("site_id = ?", siteID)
+	}
+	if err := q.Order("created_at ASC, id ASC").First(&st).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, inventory.ErrVirtualStorageNotFound
 		}

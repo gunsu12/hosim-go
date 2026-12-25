@@ -1219,94 +1219,130 @@ var DefaultTariffItems = []TariffItemSeedSpec{
 	},
 }
 
-// SeedCatalogItems memastikan master kategori & lini produk tersedia, lalu mengisi seluruh item obat, barang umum, dan tarif
+// SeedCatalogItems memastikan master kategori & lini produk tersedia, lalu mengisi seluruh item obat, barang umum, dan tarif pada site default
 func SeedCatalogItems(db *gorm.DB) error {
+	siteID, err := resolveDefaultSiteID(db)
+	if err != nil {
+		return err
+	}
+	return SeedCatalogItemsForSite(db, siteID)
+}
+
+// SeedCatalogItemsForSite memastikan master kategori & lini produk tersedia, lalu mengisi seluruh item obat, barang umum, dan tarif untuk satu site
+func SeedCatalogItemsForSite(db *gorm.DB, siteID string) error {
 	if db == nil {
 		return errors.New("koneksi database tidak boleh nil")
 	}
-	if err := SeedItemCategories(db); err != nil {
+	if err := SeedItemCategoriesForSite(db, siteID); err != nil {
 		return err
 	}
-	if err := SeedItemProductLines(db); err != nil {
+	if err := SeedItemProductLinesForSite(db, siteID); err != nil {
 		return err
 	}
-	return seedAllItems(db)
+	return seedAllItemsForSite(db, siteID)
 }
 
-// SeedMedicationItems memastikan master kategori & lini produk tersedia, lalu mengisi data master obat secara idempoten
+// SeedMedicationItems memastikan master kategori & lini produk tersedia, lalu mengisi data master obat pada site default secara idempoten
 func SeedMedicationItems(db *gorm.DB) error {
+	siteID, err := resolveDefaultSiteID(db)
+	if err != nil {
+		return err
+	}
+	return SeedMedicationItemsForSite(db, siteID)
+}
+
+// SeedMedicationItemsForSite memastikan master kategori & lini produk tersedia, lalu mengisi data master obat untuk satu site secara idempoten
+func SeedMedicationItemsForSite(db *gorm.DB, siteID string) error {
 	if db == nil {
 		return errors.New("koneksi database tidak boleh nil")
 	}
-	if err := SeedItemCategories(db); err != nil {
+	if err := SeedItemCategoriesForSite(db, siteID); err != nil {
 		return err
 	}
-	if err := SeedItemProductLines(db); err != nil {
+	if err := SeedItemProductLinesForSite(db, siteID); err != nil {
 		return err
 	}
-	return runCatalogItemTx(db, func(tx *gorm.DB, cats map[string]ItemCategory, pls map[string]string) error {
-		return seedMedicationItemsTx(tx, cats, pls)
+	return runCatalogItemTx(db, siteID, func(tx *gorm.DB, cats map[string]ItemCategory, pls map[string]string) error {
+		return seedMedicationItemsTx(tx, siteID, cats, pls)
 	})
 }
 
-// SeedGeneralItems memastikan master kategori & lini produk tersedia, lalu mengisi data master barang umum secara idempoten
+// SeedGeneralItems memastikan master kategori & lini produk tersedia, lalu mengisi data master barang umum pada site default secara idempoten
 func SeedGeneralItems(db *gorm.DB) error {
+	siteID, err := resolveDefaultSiteID(db)
+	if err != nil {
+		return err
+	}
+	return SeedGeneralItemsForSite(db, siteID)
+}
+
+// SeedGeneralItemsForSite memastikan master kategori & lini produk tersedia, lalu mengisi data master barang umum untuk satu site secara idempoten
+func SeedGeneralItemsForSite(db *gorm.DB, siteID string) error {
 	if db == nil {
 		return errors.New("koneksi database tidak boleh nil")
 	}
-	if err := SeedItemCategories(db); err != nil {
+	if err := SeedItemCategoriesForSite(db, siteID); err != nil {
 		return err
 	}
-	if err := SeedItemProductLines(db); err != nil {
+	if err := SeedItemProductLinesForSite(db, siteID); err != nil {
 		return err
 	}
-	return runCatalogItemTx(db, func(tx *gorm.DB, cats map[string]ItemCategory, pls map[string]string) error {
-		return seedGeneralItemsTx(tx, cats, pls)
+	return runCatalogItemTx(db, siteID, func(tx *gorm.DB, cats map[string]ItemCategory, pls map[string]string) error {
+		return seedGeneralItemsTx(tx, siteID, cats, pls)
 	})
 }
 
-// SeedTariffItems memastikan master kategori tersedia, lalu mengisi data master tarif layanan secara idempoten
+// SeedTariffItems memastikan master kategori tersedia, lalu mengisi data master tarif layanan pada site default secara idempoten
 func SeedTariffItems(db *gorm.DB) error {
+	siteID, err := resolveDefaultSiteID(db)
+	if err != nil {
+		return err
+	}
+	return SeedTariffItemsForSite(db, siteID)
+}
+
+// SeedTariffItemsForSite memastikan master kategori tersedia, lalu mengisi data master tarif layanan untuk satu site secara idempoten
+func SeedTariffItemsForSite(db *gorm.DB, siteID string) error {
 	if db == nil {
 		return errors.New("koneksi database tidak boleh nil")
 	}
-	if err := SeedItemCategories(db); err != nil {
+	if err := SeedItemCategoriesForSite(db, siteID); err != nil {
 		return err
 	}
-	return runCatalogItemTx(db, func(tx *gorm.DB, cats map[string]ItemCategory, _ map[string]string) error {
-		return seedTariffItemsTx(tx, cats)
+	return runCatalogItemTx(db, siteID, func(tx *gorm.DB, cats map[string]ItemCategory, _ map[string]string) error {
+		return seedTariffItemsTx(tx, siteID, cats)
 	})
 }
 
-func seedAllItems(db *gorm.DB) error {
-	return runCatalogItemTx(db, func(tx *gorm.DB, cats map[string]ItemCategory, pls map[string]string) error {
-		if err := seedMedicationItemsTx(tx, cats, pls); err != nil {
+func seedAllItemsForSite(db *gorm.DB, siteID string) error {
+	return runCatalogItemTx(db, siteID, func(tx *gorm.DB, cats map[string]ItemCategory, pls map[string]string) error {
+		if err := seedMedicationItemsTx(tx, siteID, cats, pls); err != nil {
 			return err
 		}
-		if err := seedGeneralItemsTx(tx, cats, pls); err != nil {
+		if err := seedGeneralItemsTx(tx, siteID, cats, pls); err != nil {
 			return err
 		}
-		if err := seedTariffItemsTx(tx, cats); err != nil {
+		if err := seedTariffItemsTx(tx, siteID, cats); err != nil {
 			return err
 		}
 		return nil
 	})
 }
 
-func runCatalogItemTx(db *gorm.DB, fn func(tx *gorm.DB, cats map[string]ItemCategory, pls map[string]string) error) error {
+func runCatalogItemTx(db *gorm.DB, siteID string, fn func(tx *gorm.DB, cats map[string]ItemCategory, pls map[string]string) error) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		if tx.Dialector != nil && tx.Dialector.Name() == "postgres" {
-			if err := tx.Exec("SELECT pg_advisory_xact_lock(78014202)").Error; err != nil {
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext('catalog_item_seeder:' || ?))", siteID).Error; err != nil {
 				return fmt.Errorf("gagal memperoleh advisory lock catalog item seeder: %w", err)
 			}
 		}
 
-		cats, err := loadActiveCategoriesByCode(tx)
+		cats, err := loadActiveCategoriesByCode(tx, siteID)
 		if err != nil {
 			return err
 		}
 
-		pls, err := loadActiveProductLineIDsByCode(tx)
+		pls, err := loadActiveProductLineIDsByCode(tx, siteID)
 		if err != nil {
 			return err
 		}
@@ -1315,9 +1351,9 @@ func runCatalogItemTx(db *gorm.DB, fn func(tx *gorm.DB, cats map[string]ItemCate
 	})
 }
 
-func loadActiveCategoriesByCode(tx *gorm.DB) (map[string]ItemCategory, error) {
+func loadActiveCategoriesByCode(tx *gorm.DB, siteID string) (map[string]ItemCategory, error) {
 	var list []ItemCategory
-	if err := tx.Find(&list).Error; err != nil {
+	if err := tx.Where("site_id = ?", siteID).Find(&list).Error; err != nil {
 		return nil, fmt.Errorf("gagal membaca daftar kategori item: %w", err)
 	}
 	result := make(map[string]ItemCategory, len(list))
@@ -1327,9 +1363,9 @@ func loadActiveCategoriesByCode(tx *gorm.DB) (map[string]ItemCategory, error) {
 	return result, nil
 }
 
-func loadActiveProductLineIDsByCode(tx *gorm.DB) (map[string]string, error) {
+func loadActiveProductLineIDsByCode(tx *gorm.DB, siteID string) (map[string]string, error) {
 	var list []ItemProductLine
-	if err := tx.Find(&list).Error; err != nil {
+	if err := tx.Where("site_id = ?", siteID).Find(&list).Error; err != nil {
 		return nil, fmt.Errorf("gagal membaca daftar lini produk item: %w", err)
 	}
 	result := make(map[string]string, len(list))
@@ -1339,14 +1375,14 @@ func loadActiveProductLineIDsByCode(tx *gorm.DB) (map[string]string, error) {
 	return result, nil
 }
 
-func seedMedicationItemsTx(tx *gorm.DB, cats map[string]ItemCategory, pls map[string]string) error {
+func seedMedicationItemsTx(tx *gorm.DB, siteID string, cats map[string]ItemCategory, pls map[string]string) error {
 	now := time.Now().UTC()
 	created := 0
 	existing := 0
 
 	for _, spec := range DefaultMedicationItems {
 		var count int64
-		if err := tx.Model(&Item{}).Where("code = ?", spec.Code).Count(&count).Error; err != nil {
+		if err := tx.Model(&Item{}).Where("site_id = ? AND code = ?", siteID, spec.Code).Count(&count).Error; err != nil {
 			return fmt.Errorf("gagal memeriksa item obat %s: %w", spec.Code, err)
 		}
 		if count > 0 {
@@ -1371,6 +1407,7 @@ func seedMedicationItemsTx(tx *gorm.DB, cats map[string]ItemCategory, pls map[st
 		itemID := uuid.NewV7().String()
 		baseItem := Item{
 			ID:            itemID,
+			SiteID:        siteID,
 			Code:          spec.Code,
 			Name:          spec.Name,
 			GenericName:   spec.GenericName,
@@ -1434,14 +1471,14 @@ func seedMedicationItemsTx(tx *gorm.DB, cats map[string]ItemCategory, pls map[st
 	return nil
 }
 
-func seedGeneralItemsTx(tx *gorm.DB, cats map[string]ItemCategory, pls map[string]string) error {
+func seedGeneralItemsTx(tx *gorm.DB, siteID string, cats map[string]ItemCategory, pls map[string]string) error {
 	now := time.Now().UTC()
 	created := 0
 	existing := 0
 
 	for _, spec := range DefaultGeneralItems {
 		var count int64
-		if err := tx.Model(&Item{}).Where("code = ?", spec.Code).Count(&count).Error; err != nil {
+		if err := tx.Model(&Item{}).Where("site_id = ? AND code = ?", siteID, spec.Code).Count(&count).Error; err != nil {
 			return fmt.Errorf("gagal memeriksa item barang umum %s: %w", spec.Code, err)
 		}
 		if count > 0 {
@@ -1470,6 +1507,7 @@ func seedGeneralItemsTx(tx *gorm.DB, cats map[string]ItemCategory, pls map[strin
 		itemID := uuid.NewV7().String()
 		baseItem := Item{
 			ID:            itemID,
+			SiteID:        siteID,
 			Code:          spec.Code,
 			Name:          spec.Name,
 			GenericName:   spec.GenericName,
@@ -1526,14 +1564,14 @@ func seedGeneralItemsTx(tx *gorm.DB, cats map[string]ItemCategory, pls map[strin
 	return nil
 }
 
-func seedTariffItemsTx(tx *gorm.DB, cats map[string]ItemCategory) error {
+func seedTariffItemsTx(tx *gorm.DB, siteID string, cats map[string]ItemCategory) error {
 	now := time.Now().UTC()
 	created := 0
 	existing := 0
 
 	for _, spec := range DefaultTariffItems {
 		var count int64
-		if err := tx.Model(&Item{}).Where("code = ?", spec.Code).Count(&count).Error; err != nil {
+		if err := tx.Model(&Item{}).Where("site_id = ? AND code = ?", siteID, spec.Code).Count(&count).Error; err != nil {
 			return fmt.Errorf("gagal memeriksa item tarif %s: %w", spec.Code, err)
 		}
 		if count > 0 {
@@ -1557,6 +1595,7 @@ func seedTariffItemsTx(tx *gorm.DB, cats map[string]ItemCategory) error {
 		itemID := uuid.NewV7().String()
 		baseItem := Item{
 			ID:            itemID,
+			SiteID:        siteID,
 			Code:          spec.Code,
 			Name:          spec.Name,
 			ItemType:      enums.ItemTypeTariff,

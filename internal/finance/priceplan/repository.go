@@ -6,6 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"hosim-go/internal/database"
+	"hosim-go/internal/sitecontext"
+
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -46,24 +49,70 @@ func NewRepository(db *gorm.DB) Repository {
 	return &repository{db: db}
 }
 
+func (r *repository) conn(ctx context.Context) *gorm.DB {
+	return database.DBFromContextOr(ctx, r.db)
+}
+
+func (r *repository) runTx(ctx context.Context, fn func(tx *gorm.DB) error) error {
+	if tx := database.GetTxFromContext(ctx); tx != nil {
+		return fn(tx.WithContext(ctx))
+	}
+	return r.db.WithContext(ctx).Transaction(fn)
+}
+
+func (r *repository) ensurePlanOwnedBySite(ctx context.Context, tx *gorm.DB, siteID, planID string) error {
+	var count int64
+	if err := tx.Table("tariff_price_plans").
+		Where("id = ? AND site_id = ? AND deleted_at IS NULL", planID, siteID).
+		Count(&count).Error; err != nil {
+		return err
+	}
+	if count == 0 {
+		return ErrPricePlanNotFound
+	}
+	return nil
+}
+
 func (r *repository) CreatePlan(ctx context.Context, plan *TariffPricePlan) error {
-	return r.db.WithContext(ctx).Create(plan).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	plan.SiteID = siteID
+	return r.conn(ctx).Create(plan).Error
 }
 
 func (r *repository) UpdatePlan(ctx context.Context, plan *TariffPricePlan) error {
-	return r.db.WithContext(ctx).
-		Model(plan).
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	plan.SiteID = siteID
+	res := r.conn(ctx).
+		Model(&TariffPricePlan{}).
+		Where("id = ? AND site_id = ? AND deleted_at IS NULL", plan.ID, siteID).
 		Select("Name", "Description", "EffectiveFrom", "EffectiveTo", "Status", "IsDefault", "CustomerID", "DefaultCitoPercent", "ApprovedAt", "ApprovedBy", "UpdatedBy", "UpdatedAt").
-		Updates(plan).Error
+		Updates(plan)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 func (r *repository) FindPlanByID(ctx context.Context, id string) (*TariffPricePlan, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var plan TariffPricePlan
-	query := r.db.WithContext(ctx).
+	query := r.conn(ctx).
 		Table("tariff_price_plans").
 		Select("tariff_price_plans.*, customers.name AS customer_name, (SELECT COUNT(1) FROM tariff_price_plan_items WHERE tariff_price_plan_items.price_plan_id = tariff_price_plans.id AND tariff_price_plan_items.deleted_at IS NULL) AS total_items").
-		Joins("LEFT JOIN customers ON customers.id = tariff_price_plans.customer_id").
-		Where("tariff_price_plans.id = ? AND tariff_price_plans.deleted_at IS NULL", id)
+		Joins("LEFT JOIN customers ON customers.id = tariff_price_plans.customer_id AND customers.site_id = ?", siteID).
+		Where("tariff_price_plans.id = ? AND tariff_price_plans.site_id = ? AND tariff_price_plans.deleted_at IS NULL", id, siteID)
 
 	if err := query.First(&plan).Error; err != nil {
 		return nil, err
@@ -72,9 +121,13 @@ func (r *repository) FindPlanByID(ctx context.Context, id string) (*TariffPriceP
 }
 
 func (r *repository) FindPlanByCode(ctx context.Context, code string) (*TariffPricePlan, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var plan TariffPricePlan
-	err := r.db.WithContext(ctx).
-		Where("code = ? AND deleted_at IS NULL", code).
+	err = r.conn(ctx).
+		Where("code = ? AND site_id = ? AND deleted_at IS NULL", code, siteID).
 		First(&plan).Error
 	if err != nil {
 		return nil, err
@@ -83,14 +136,18 @@ func (r *repository) FindPlanByCode(ctx context.Context, code string) (*TariffPr
 }
 
 func (r *repository) FindAllPlans(ctx context.Context, params PlanListParams) ([]TariffPricePlan, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	var plans []TariffPricePlan
 	var total int64
 
-	query := r.db.WithContext(ctx).
+	query := r.conn(ctx).
 		Table("tariff_price_plans").
 		Select("tariff_price_plans.*, customers.name AS customer_name, (SELECT COUNT(1) FROM tariff_price_plan_items WHERE tariff_price_plan_items.price_plan_id = tariff_price_plans.id AND tariff_price_plan_items.deleted_at IS NULL) AS total_items").
-		Joins("LEFT JOIN customers ON customers.id = tariff_price_plans.customer_id").
-		Where("tariff_price_plans.deleted_at IS NULL")
+		Joins("LEFT JOIN customers ON customers.id = tariff_price_plans.customer_id AND customers.site_id = ?", siteID).
+		Where("tariff_price_plans.site_id = ? AND tariff_price_plans.deleted_at IS NULL", siteID)
 
 	if params.Search != "" {
 		s := "%" + strings.ToLower(params.Search) + "%"
@@ -118,7 +175,7 @@ func (r *repository) FindAllPlans(ctx context.Context, params PlanListParams) ([
 	}
 	offset := (params.Page - 1) * params.Limit
 
-	err := query.Order("tariff_price_plans.effective_from DESC, tariff_price_plans.created_at DESC").
+	err = query.Order("tariff_price_plans.effective_from DESC, tariff_price_plans.created_at DESC").
 		Limit(params.Limit).
 		Offset(offset).
 		Find(&plans).Error
@@ -127,10 +184,14 @@ func (r *repository) FindAllPlans(ctx context.Context, params PlanListParams) ([
 }
 
 func (r *repository) CheckDefaultConflict(ctx context.Context, planID string, effectiveFrom time.Time, effectiveTo *time.Time) (bool, error) {
-	// Memeriksa apakah ada buku tarif default lain yang berstatus ACTIVE dengan overlap tanggal
-	query := r.db.WithContext(ctx).
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return false, err
+	}
+	// Memeriksa apakah ada buku tarif default lain yang berstatus ACTIVE dengan overlap tanggal pada site yang sama
+	query := r.conn(ctx).
 		Table("tariff_price_plans").
-		Where("is_default = true AND status = ? AND deleted_at IS NULL", PricePlanStatusActive)
+		Where("site_id = ? AND is_default = true AND status = ? AND deleted_at IS NULL", siteID, PricePlanStatusActive)
 
 	if planID != "" {
 		query = query.Where("id != ?", planID)
@@ -152,7 +213,14 @@ func (r *repository) CheckDefaultConflict(ctx context.Context, planID string, ef
 }
 
 func (r *repository) AddItem(ctx context.Context, item *TariffPricePlanItem) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	return r.runTx(ctx, func(tx *gorm.DB) error {
+		if err := r.ensurePlanOwnedBySite(ctx, tx, siteID, item.PricePlanID); err != nil {
+			return err
+		}
 		// Validasi duplikasi (item_id, tariff_class_id) dalam price_plan
 		var count int64
 		err := tx.Table("tariff_price_plan_items").
@@ -181,7 +249,14 @@ func (r *repository) AddItem(ctx context.Context, item *TariffPricePlanItem) err
 }
 
 func (r *repository) UpdateItem(ctx context.Context, item *TariffPricePlanItem) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	return r.runTx(ctx, func(tx *gorm.DB) error {
+		if err := r.ensurePlanOwnedBySite(ctx, tx, siteID, item.PricePlanID); err != nil {
+			return err
+		}
 		if err := tx.Omit(clause.Associations).Save(item).Error; err != nil {
 			return err
 		}
@@ -203,9 +278,13 @@ func (r *repository) UpdateItem(ctx context.Context, item *TariffPricePlanItem) 
 }
 
 func (r *repository) DeleteItem(ctx context.Context, planID, itemID string, deletedBy string) error {
-	return r.db.WithContext(ctx).
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	return r.conn(ctx).
 		Table("tariff_price_plan_items").
-		Where("id = ? AND price_plan_id = ? AND deleted_at IS NULL", itemID, planID).
+		Where("id = ? AND price_plan_id = ? AND deleted_at IS NULL AND price_plan_id IN (SELECT id FROM tariff_price_plans WHERE site_id = ? AND deleted_at IS NULL)", itemID, planID, siteID).
 		Updates(map[string]any{
 			"deleted_at": time.Now(),
 			"deleted_by": deletedBy,
@@ -213,12 +292,17 @@ func (r *repository) DeleteItem(ctx context.Context, planID, itemID string, dele
 }
 
 func (r *repository) FindItemByID(ctx context.Context, planID, itemID string) (*TariffPricePlanItem, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var item TariffPricePlanItem
-	err := r.db.WithContext(ctx).
+	err = r.conn(ctx).
 		Table("tariff_price_plan_items").
 		Select("tariff_price_plan_items.*, items.name AS item_name, items.code AS item_code, tariff_classes.name AS tariff_class_name, tariff_classes.code AS tariff_class_code").
-		Joins("JOIN items ON items.id = tariff_price_plan_items.item_id").
-		Joins("JOIN tariff_classes ON tariff_classes.id = tariff_price_plan_items.tariff_class_id").
+		Joins("JOIN tariff_price_plans ON tariff_price_plans.id = tariff_price_plan_items.price_plan_id AND tariff_price_plans.site_id = ? AND tariff_price_plans.deleted_at IS NULL", siteID).
+		Joins("JOIN items ON items.id = tariff_price_plan_items.item_id AND items.site_id = ?", siteID).
+		Joins("JOIN tariff_classes ON tariff_classes.id = tariff_price_plan_items.tariff_class_id AND tariff_classes.site_id = ?", siteID).
 		Where("tariff_price_plan_items.id = ? AND tariff_price_plan_items.price_plan_id = ? AND tariff_price_plan_items.deleted_at IS NULL", itemID, planID).
 		First(&item).Error
 	if err != nil {
@@ -227,10 +311,10 @@ func (r *repository) FindItemByID(ctx context.Context, planID, itemID string) (*
 
 	// Load komponen beserta informasi nama master komponen
 	var components []TariffPricePlanItemComponent
-	err = r.db.WithContext(ctx).
+	err = r.conn(ctx).
 		Table("tariff_price_plan_item_components").
 		Select("tariff_price_plan_item_components.*, tariff_components.code AS component_code, tariff_components.name AS component_name, tariff_components.component_type AS component_type, tariff_components.default_coa_code AS default_coa_code").
-		Joins("JOIN tariff_components ON tariff_components.id = tariff_price_plan_item_components.component_id").
+		Joins("JOIN tariff_components ON tariff_components.id = tariff_price_plan_item_components.component_id AND tariff_components.site_id = ?", siteID).
 		Where("tariff_price_plan_item_components.plan_item_id = ?", item.ID).
 		Find(&components).Error
 	if err != nil {
@@ -242,14 +326,19 @@ func (r *repository) FindItemByID(ctx context.Context, planID, itemID string) (*
 }
 
 func (r *repository) FindItemsByPlanID(ctx context.Context, planID string, params ItemListParams) ([]TariffPricePlanItem, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	var items []TariffPricePlanItem
 	var total int64
 
-	query := r.db.WithContext(ctx).
+	query := r.conn(ctx).
 		Table("tariff_price_plan_items").
 		Select("tariff_price_plan_items.*, items.name AS item_name, items.code AS item_code, tariff_classes.name AS tariff_class_name, tariff_classes.code AS tariff_class_code").
-		Joins("JOIN items ON items.id = tariff_price_plan_items.item_id").
-		Joins("JOIN tariff_classes ON tariff_classes.id = tariff_price_plan_items.tariff_class_id").
+		Joins("JOIN tariff_price_plans ON tariff_price_plans.id = tariff_price_plan_items.price_plan_id AND tariff_price_plans.site_id = ? AND tariff_price_plans.deleted_at IS NULL", siteID).
+		Joins("JOIN items ON items.id = tariff_price_plan_items.item_id AND items.site_id = ?", siteID).
+		Joins("JOIN tariff_classes ON tariff_classes.id = tariff_price_plan_items.tariff_class_id AND tariff_classes.site_id = ?", siteID).
 		Where("tariff_price_plan_items.price_plan_id = ? AND tariff_price_plan_items.deleted_at IS NULL", planID)
 
 	if params.Search != "" {
@@ -278,7 +367,7 @@ func (r *repository) FindItemsByPlanID(ctx context.Context, planID string, param
 	}
 	offset := (params.Page - 1) * params.Limit
 
-	err := query.Order("items.name ASC, tariff_classes.code ASC").
+	err = query.Order("items.name ASC, tariff_classes.code ASC").
 		Limit(params.Limit).
 		Offset(offset).
 		Find(&items).Error
@@ -294,10 +383,10 @@ func (r *repository) FindItemsByPlanID(ctx context.Context, planID string, param
 		}
 
 		var components []TariffPricePlanItemComponent
-		err = r.db.WithContext(ctx).
+		err = r.conn(ctx).
 			Table("tariff_price_plan_item_components").
 			Select("tariff_price_plan_item_components.*, tariff_components.code AS component_code, tariff_components.name AS component_name, tariff_components.component_type AS component_type, tariff_components.default_coa_code AS default_coa_code").
-			Joins("JOIN tariff_components ON tariff_components.id = tariff_price_plan_item_components.component_id").
+			Joins("JOIN tariff_components ON tariff_components.id = tariff_price_plan_item_components.component_id AND tariff_components.site_id = ?", siteID).
 			Where("tariff_price_plan_item_components.plan_item_id IN ?", itemIDs).
 			Find(&components).Error
 		if err != nil {
@@ -318,10 +407,15 @@ func (r *repository) FindItemsByPlanID(ctx context.Context, planID string, param
 }
 
 func (r *repository) FindAllItemsByPlanID(ctx context.Context, planID string) ([]TariffPricePlanItem, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var items []TariffPricePlanItem
-	err := r.db.WithContext(ctx).
+	err = r.conn(ctx).
 		Table("tariff_price_plan_items").
-		Where("price_plan_id = ? AND deleted_at IS NULL", planID).
+		Joins("JOIN tariff_price_plans ON tariff_price_plans.id = tariff_price_plan_items.price_plan_id AND tariff_price_plans.site_id = ? AND tariff_price_plans.deleted_at IS NULL", siteID).
+		Where("tariff_price_plan_items.price_plan_id = ? AND tariff_price_plan_items.deleted_at IS NULL", planID).
 		Find(&items).Error
 	if err != nil {
 		return nil, err
@@ -337,7 +431,7 @@ func (r *repository) FindAllItemsByPlanID(ctx context.Context, planID string) ([
 	}
 
 	var components []TariffPricePlanItemComponent
-	err = r.db.WithContext(ctx).
+	err = r.conn(ctx).
 		Table("tariff_price_plan_item_components").
 		Where("plan_item_id IN ?", itemIDs).
 		Find(&components).Error
@@ -358,7 +452,14 @@ func (r *repository) FindAllItemsByPlanID(ctx context.Context, planID string) ([
 }
 
 func (r *repository) BatchUpsertItems(ctx context.Context, planID string, items []TariffPricePlanItem, operator string) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	return r.runTx(ctx, func(tx *gorm.DB) error {
+		if err := r.ensurePlanOwnedBySite(ctx, tx, siteID, planID); err != nil {
+			return err
+		}
 		for _, it := range items {
 			it.PricePlanID = planID
 			it.CreatedBy = operator
@@ -413,11 +514,15 @@ func (r *repository) BatchUpsertItems(ctx context.Context, planID string, items 
 
 // FindActiveCustomPlan mencari buku tarif aktif khusus penjamin (PKS) yang berlaku pada txDate
 func (r *repository) FindActiveCustomPlan(ctx context.Context, customerID string, txDate time.Time) (*TariffPricePlan, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var plan TariffPricePlan
 	dateStr := txDate.Format("2006-01-02")
 
-	err := r.db.WithContext(ctx).
-		Where("customer_id = ? AND status = ? AND deleted_at IS NULL", customerID, PricePlanStatusActive).
+	err = r.conn(ctx).
+		Where("site_id = ? AND customer_id = ? AND status = ? AND deleted_at IS NULL", siteID, customerID, PricePlanStatusActive).
 		Where("effective_from <= ? AND (effective_to IS NULL OR effective_to >= ?)", dateStr, dateStr).
 		Order("effective_from DESC, created_at DESC").
 		First(&plan).Error
@@ -429,11 +534,15 @@ func (r *repository) FindActiveCustomPlan(ctx context.Context, customerID string
 
 // FindActiveDefaultPlan mencari buku tarif standar RS (is_default = true) yang berlaku pada txDate
 func (r *repository) FindActiveDefaultPlan(ctx context.Context, txDate time.Time) (*TariffPricePlan, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var plan TariffPricePlan
 	dateStr := txDate.Format("2006-01-02")
 
-	err := r.db.WithContext(ctx).
-		Where("is_default = true AND status = ? AND deleted_at IS NULL", PricePlanStatusActive).
+	err = r.conn(ctx).
+		Where("site_id = ? AND is_default = true AND status = ? AND deleted_at IS NULL", siteID, PricePlanStatusActive).
 		Where("effective_from <= ? AND (effective_to IS NULL OR effective_to >= ?)", dateStr, dateStr).
 		Order("effective_from DESC, created_at DESC").
 		First(&plan).Error
@@ -445,12 +554,17 @@ func (r *repository) FindActiveDefaultPlan(ctx context.Context, txDate time.Time
 
 // FindPlanItemForLookup mengambil baris item beserta seluruh komponen biaya dan metadata item/komponen untuk lookup
 func (r *repository) FindPlanItemForLookup(ctx context.Context, planID, itemID, tariffClassID string) (*TariffPricePlanItem, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var item TariffPricePlanItem
-	err := r.db.WithContext(ctx).
+	err = r.conn(ctx).
 		Table("tariff_price_plan_items").
 		Select("tariff_price_plan_items.*, items.name AS item_name, items.code AS item_code, tariff_classes.name AS tariff_class_name, tariff_classes.code AS tariff_class_code").
-		Joins("JOIN items ON items.id = tariff_price_plan_items.item_id").
-		Joins("JOIN tariff_classes ON tariff_classes.id = tariff_price_plan_items.tariff_class_id").
+		Joins("JOIN tariff_price_plans ON tariff_price_plans.id = tariff_price_plan_items.price_plan_id AND tariff_price_plans.site_id = ? AND tariff_price_plans.deleted_at IS NULL", siteID).
+		Joins("JOIN items ON items.id = tariff_price_plan_items.item_id AND items.site_id = ?", siteID).
+		Joins("JOIN tariff_classes ON tariff_classes.id = tariff_price_plan_items.tariff_class_id AND tariff_classes.site_id = ?", siteID).
 		Where("tariff_price_plan_items.price_plan_id = ? AND tariff_price_plan_items.item_id = ? AND tariff_price_plan_items.tariff_class_id = ? AND tariff_price_plan_items.is_active = true AND tariff_price_plan_items.deleted_at IS NULL",
 			planID, itemID, tariffClassID).
 		First(&item).Error
@@ -459,10 +573,10 @@ func (r *repository) FindPlanItemForLookup(ctx context.Context, planID, itemID, 
 	}
 
 	var components []TariffPricePlanItemComponent
-	err = r.db.WithContext(ctx).
+	err = r.conn(ctx).
 		Table("tariff_price_plan_item_components").
 		Select("tariff_price_plan_item_components.*, tariff_components.code AS component_code, tariff_components.name AS component_name, tariff_components.component_type AS component_type, tariff_components.default_coa_code AS default_coa_code").
-		Joins("JOIN tariff_components ON tariff_components.id = tariff_price_plan_item_components.component_id").
+		Joins("JOIN tariff_components ON tariff_components.id = tariff_price_plan_item_components.component_id AND tariff_components.site_id = ?", siteID).
 		Where("tariff_price_plan_item_components.plan_item_id = ?", item.ID).
 		Find(&components).Error
 	if err != nil {
@@ -473,9 +587,17 @@ func (r *repository) FindPlanItemForLookup(ctx context.Context, planID, itemID, 
 	return &item, nil
 }
 
-// ClonePlan menyalin seluruh isi buku tarif acuan ke buku tarif baru berstatus DRAFT
+// ClonePlan menyalin seluruh isi buku tarif acuan ke buku tarif baru berstatus DRAFT dalam site yang sama
 func (r *repository) ClonePlan(ctx context.Context, sourcePlanID string, newPlan *TariffPricePlan) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	newPlan.SiteID = siteID
+	return r.runTx(ctx, func(tx *gorm.DB) error {
+		if err := r.ensurePlanOwnedBySite(ctx, tx, siteID, sourcePlanID); err != nil {
+			return err
+		}
 		// 1. Simpan header buku tarif baru
 		if err := tx.Create(newPlan).Error; err != nil {
 			return err

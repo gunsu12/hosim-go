@@ -41,10 +41,73 @@ type serviceUnitSeedRow struct {
 }
 
 // SeedStorages menginisialisasi data master gudang utama, depo farmasi, serta
-// storage untuk setiap unit layanan aktif secara idempoten.
+// storage untuk setiap unit layanan aktif pada site default secara idempoten.
 func SeedStorages(db *gorm.DB) error {
 	if db == nil {
 		return errors.New("koneksi database tidak boleh nil")
+	}
+
+	var siteRow struct {
+		ID string `gorm:"column:id"`
+	}
+	if err := db.Table("sites").Select("id").Where("is_default = ? AND deleted_at IS NULL", true).Order("created_at ASC").Limit(1).Scan(&siteRow).Error; err != nil {
+		return fmt.Errorf("gagal menemukan site default: %w", err)
+	}
+	if siteRow.ID == "" {
+		return errors.New("site default belum tersedia; jalankan migrasi/seeder site terlebih dahulu")
+	}
+	return SeedStoragesForSite(db, siteRow.ID)
+}
+
+// SeedVirtualTransitStorageForSite memastikan tepat 1 lokasi virtual transit tersedia untuk siteID.
+// Aman dipanggil di dalam transaksi pembuatan site baru.
+func SeedVirtualTransitStorageForSite(tx *gorm.DB, siteID string, operator string) (*Storage, bool, error) {
+	if tx == nil {
+		return nil, false, errors.New("koneksi database tidak boleh nil")
+	}
+	siteID = strings.TrimSpace(siteID)
+	if siteID == "" {
+		return nil, false, errors.New("site_id wajib diisi")
+	}
+	op := strings.TrimSpace(operator)
+	if op == "" {
+		op = "SYSTEM"
+	}
+
+	var existing Storage
+	err := tx.Where("site_id = ? AND is_virtual_storage = ? AND deleted_at IS NULL", siteID, true).First(&existing).Error
+	if err == nil {
+		return &existing, false, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, false, err
+	}
+
+	st := &Storage{
+		SiteID:           siteID,
+		Name:             VirtualTransitStorageName,
+		Type:             enums.StorageTypeVirtual,
+		IsVirtualStorage: true,
+		Capacity:         0,
+		Location:         "Virtual In-Transit (Distribusi Antar-Gudang & Unit)",
+		CreatedBy:        op,
+		UpdatedBy:        op,
+	}
+	if err := tx.Create(st).Error; err != nil {
+		return nil, false, err
+	}
+	return st, true, nil
+}
+
+// SeedStoragesForSite menginisialisasi data master gudang utama, depo farmasi, virtual transit,
+// dan storage unit layanan untuk satu site secara idempoten.
+func SeedStoragesForSite(db *gorm.DB, siteID string) error {
+	if db == nil {
+		return errors.New("koneksi database tidak boleh nil")
+	}
+	siteID = strings.TrimSpace(siteID)
+	if siteID == "" {
+		return errors.New("site_id wajib diisi")
 	}
 
 	return db.Transaction(func(tx *gorm.DB) error {
@@ -56,12 +119,14 @@ func SeedStorages(db *gorm.DB) error {
 
 		coreSpecs := []Storage{
 			{
+				SiteID:   siteID,
 				Name:     CentralMedicalStorageName,
 				Type:     enums.StorageTypeCentral,
 				Capacity: 10000,
 				Location: "Gedung Logistik Medis / Farmasi Lt. 1",
 			},
 			{
+				SiteID:   siteID,
 				Name:     CentralNonMedicalStorageName,
 				Type:     enums.StorageTypeCentral,
 				Capacity: 10000,
@@ -94,6 +159,7 @@ func SeedStorages(db *gorm.DB) error {
 
 		depoSpecs := []Storage{
 			{
+				SiteID:          siteID,
 				Name:            DepoOutpatientStorageName,
 				Type:            enums.StorageTypeDepo,
 				Capacity:        3000,
@@ -101,6 +167,7 @@ func SeedStorages(db *gorm.DB) error {
 				Location:        "Instalasi Farmasi Rawat Jalan Lt. 1",
 			},
 			{
+				SiteID:          siteID,
 				Name:            DepoInpatientStorageName,
 				Type:            enums.StorageTypeDepo,
 				Capacity:        3000,
@@ -134,13 +201,7 @@ func SeedStorages(db *gorm.DB) error {
 
 		virtualCreated := 0
 		virtualExisting := 0
-		if _, vCreated, err := ensureStorage(tx, Storage{
-			Name:             VirtualTransitStorageName,
-			Type:             enums.StorageTypeVirtual,
-			IsVirtualStorage: true,
-			Capacity:         0,
-			Location:         "Virtual In-Transit (Distribusi Antar-Gudang & Unit)",
-		}); err != nil {
+		if _, vCreated, err := SeedVirtualTransitStorageForSite(tx, siteID, "SYSTEM"); err != nil {
 			return fmt.Errorf("gagal seeding %s: %w", VirtualTransitStorageName, err)
 		} else if vCreated {
 			virtualCreated++
@@ -151,9 +212,9 @@ func SeedStorages(db *gorm.DB) error {
 		var units []serviceUnitSeedRow
 		if err := tx.Table("service_units su").
 			Select("su.id, su.code, su.name, su.departement_id, d.departement_type, su.address, su.type, su.storage_id, st.id AS active_storage_id").
-			Joins("LEFT JOIN departements d ON d.id = su.departement_id AND d.deleted_at IS NULL").
-			Joins("LEFT JOIN storages st ON st.id = su.storage_id AND st.deleted_at IS NULL").
-			Where("su.deleted_at IS NULL").
+			Joins("LEFT JOIN departements d ON d.id = su.departement_id AND d.site_id = su.site_id AND d.deleted_at IS NULL").
+			Joins("LEFT JOIN storages st ON st.id = su.storage_id AND st.site_id = su.site_id AND st.deleted_at IS NULL").
+			Where("su.site_id = ? AND su.deleted_at IS NULL", siteID).
 			Order("su.name ASC, su.code ASC").
 			Scan(&units).Error; err != nil {
 			return fmt.Errorf("gagal membaca daftar unit layanan aktif: %w", err)
@@ -189,7 +250,7 @@ func SeedStorages(db *gorm.DB) error {
 			storageName := buildServiceUnitStorageName(u.Name, "")
 
 			var existingByName Storage
-			lookupErr := tx.Where("name = ? AND type = ?", storageName, enums.StorageTypeCabinet).First(&existingByName).Error
+			lookupErr := tx.Where("site_id = ? AND name = ? AND type = ?", siteID, storageName, enums.StorageTypeCabinet).First(&existingByName).Error
 			if lookupErr == nil && usedStorageIDs[existingByName.ID] {
 				suffix := strings.TrimSpace(u.Code)
 				if suffix == "" {
@@ -205,6 +266,7 @@ func SeedStorages(db *gorm.DB) error {
 			}
 
 			st, stCreated, err := ensureStorage(tx, Storage{
+				SiteID:          siteID,
 				DepartementID:   u.DepartementID,
 				Name:            storageName,
 				Type:            enums.StorageTypeCabinet,
@@ -225,7 +287,7 @@ func SeedStorages(db *gorm.DB) error {
 			usedStorageIDs[st.ID] = true
 
 			if err := tx.Table("service_units").
-				Where("id = ? AND deleted_at IS NULL", u.ID).
+				Where("id = ? AND site_id = ? AND deleted_at IS NULL", u.ID, siteID).
 				Updates(map[string]any{
 					"storage_id": st.ID,
 					"updated_at": time.Now().UTC(),
@@ -237,7 +299,8 @@ func SeedStorages(db *gorm.DB) error {
 		}
 
 		log.Printf(
-			"[SEEDER][STORAGE] Gudang Utama (baru: %d, existing: %d) | Depo (baru: %d, existing: %d) | Virtual Transit (baru: %d, existing: %d) | Unit Layanan (storage baru: %d, existing: %d, ditautkan: %d, sudah memiliki storage: %d)",
+			"[SEEDER][STORAGE][site=%s] Gudang Utama (baru: %d, existing: %d) | Depo (baru: %d, existing: %d) | Virtual Transit (baru: %d, existing: %d) | Unit Layanan (storage baru: %d, existing: %d, ditautkan: %d, sudah memiliki storage: %d)",
+			siteID,
 			centralCreated,
 			centralExisting,
 			depoCreated,
@@ -256,7 +319,7 @@ func SeedStorages(db *gorm.DB) error {
 
 func ensureStorage(tx *gorm.DB, spec Storage) (*Storage, bool, error) {
 	var existing Storage
-	err := tx.Where("name = ? AND type = ?", spec.Name, spec.Type).First(&existing).Error
+	err := tx.Where("site_id = ? AND name = ? AND type = ?", spec.SiteID, spec.Name, spec.Type).First(&existing).Error
 	if err == nil {
 		updates := make(map[string]any)
 		if existing.StorageParentID == nil && spec.StorageParentID != nil {

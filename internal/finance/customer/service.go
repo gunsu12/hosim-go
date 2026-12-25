@@ -6,6 +6,10 @@ import (
 	"net/mail"
 	"net/url"
 	"strings"
+	"time"
+
+	"hosim-go/internal/audit"
+	"hosim-go/internal/sitecontext"
 
 	"gorm.io/gorm"
 )
@@ -81,12 +85,44 @@ type Service interface {
 	ListCustomerTypes(ctx context.Context) ([]CustomerType, error)
 }
 
-type service struct {
-	repo Repository
+type Option func(*service)
+
+func WithAuditWriter(w audit.AuditWriter) Option {
+	return func(s *service) { s.auditWriter = w }
 }
 
-func NewService(repo Repository) Service {
-	return &service{repo: repo}
+type service struct {
+	repo        Repository
+	auditWriter audit.AuditWriter
+}
+
+func NewService(repo Repository, opts ...Option) Service {
+	s := &service{repo: repo}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
+}
+
+func (s *service) writeAudit(ctx context.Context, operator, action, resourceID string, before, after any) {
+	if s.auditWriter == nil {
+		return
+	}
+	actor := audit.ResolveActor(ctx, operator)
+	_ = s.auditWriter.Write(ctx, audit.AuditEntry{
+		ActorID:       actor.ActorID,
+		ActorUsername: actor.ActorUsername,
+		ActorRole:     actor.ActorRole,
+		Action:        action,
+		ResourceType:  "CUSTOMER",
+		ResourceID:    resourceID,
+		Before:        before,
+		After:         after,
+		CorrelationID: actor.CorrelationID,
+		Timestamp:     time.Now().UTC(),
+	})
 }
 
 func (s *service) CreateCustomer(ctx context.Context, req CreateCustomerRequest, operatorID string) (*Customer, error) {
@@ -137,6 +173,7 @@ func (s *service) CreateCustomer(ctx context.Context, req CreateCustomerRequest,
 	}
 
 	customer := &Customer{
+		SiteID:         sitecontext.SiteIDFromContext(ctx),
 		Code:           req.Code,
 		Name:           req.Name,
 		Address:        sanitizeStringPtr(req.Address),
@@ -160,6 +197,7 @@ func (s *service) CreateCustomer(ctx context.Context, req CreateCustomerRequest,
 		}
 		return nil, err
 	}
+	s.writeAudit(ctx, operatorID, "CUSTOMER_CREATED", created.ID, nil, created)
 	return created, nil
 }
 
@@ -234,6 +272,7 @@ func (s *service) UpdateCustomer(ctx context.Context, id string, req UpdateCusto
 		}
 		return nil, err
 	}
+	s.writeAudit(ctx, operatorID, "CUSTOMER_UPDATED", updated.ID, nil, updated)
 	return updated, nil
 }
 
@@ -250,7 +289,11 @@ func (s *service) DeleteCustomer(ctx context.Context, id string, operatorID stri
 		return ErrCustomerImmutable
 	}
 
-	return s.repo.Delete(ctx, id, operatorID)
+	if err := s.repo.Delete(ctx, id, operatorID); err != nil {
+		return err
+	}
+	s.writeAudit(ctx, operatorID, "CUSTOMER_DELETED", id, customer, nil)
+	return nil
 }
 
 func (s *service) GetCustomerByID(ctx context.Context, id string) (*Customer, error) {

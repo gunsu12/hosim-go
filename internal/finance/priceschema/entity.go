@@ -71,7 +71,8 @@ var (
 // PriceSchema merepresentasikan header skema penyesuaian harga PKS.
 type PriceSchema struct {
 	ID                string    `gorm:"primaryKey;size:36" json:"id"`
-	Code              string    `gorm:"uniqueIndex:idx_price_schemas_code;size:50;not null" json:"code"`
+	SiteID            string    `gorm:"size:36;not null;index;uniqueIndex:idx_price_schemas_site_code" json:"site_id,omitempty"`
+	Code              string    `gorm:"uniqueIndex:idx_price_schemas_site_code;size:50;not null" json:"code"`
 	Name              string    `gorm:"size:150;not null" json:"name"`
 	Description       *string   `gorm:"type:text" json:"description,omitempty"`
 	BasePricePlanID   *string   `gorm:"size:36;index:idx_price_schemas_base_price_plan_id" json:"base_price_plan_id,omitempty"`

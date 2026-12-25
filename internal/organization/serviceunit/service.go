@@ -5,9 +5,13 @@ import (
 	"errors"
 	"net/mail"
 	"strings"
+	"time"
 
+	"hosim-go/internal/audit"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/enums"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
 
@@ -17,6 +21,8 @@ var (
 	ErrInvalidEmail                 = errors.New("format email tidak valid")
 	ErrCodeRequired                 = errors.New("kode unit layanan wajib diisi")
 	ErrNameRequired                 = errors.New("nama unit layanan wajib diisi")
+	ErrDepartmentNotFound           = errors.New("departemen tidak ditemukan pada site aktif")
+	ErrStorageNotFound              = errors.New("storage tidak ditemukan pada site aktif")
 )
 
 type CreateServiceUnitRequest struct {
@@ -72,12 +78,61 @@ type Service interface {
 	ListServiceUnits(ctx context.Context, params ListParams) ([]ServiceUnit, int64, error)
 }
 
-type service struct {
-	repo Repository
+type Option func(*service)
+
+func WithAuditWriter(w audit.AuditWriter) Option {
+	return func(s *service) { s.auditWriter = w }
 }
 
-func NewService(repo Repository) Service {
-	return &service{repo: repo}
+type service struct {
+	repo        Repository
+	auditWriter audit.AuditWriter
+}
+
+func NewService(repo Repository, opts ...Option) Service {
+	s := &service{repo: repo}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
+}
+
+func (s *service) writeAudit(ctx context.Context, operator, action, resourceID string, before, after any) {
+	if s.auditWriter == nil {
+		return
+	}
+	actor := audit.ResolveActor(ctx, operator)
+	_ = s.auditWriter.Write(ctx, audit.AuditEntry{
+		ActorID:       actor.ActorID,
+		ActorUsername: actor.ActorUsername,
+		ActorRole:     actor.ActorRole,
+		Action:        action,
+		ResourceType:  "SERVICE_UNIT",
+		ResourceID:    resourceID,
+		Before:        before,
+		After:         after,
+		CorrelationID: actor.CorrelationID,
+		Timestamp:     time.Now().UTC(),
+	})
+}
+
+func translateServiceUnitPGError(err error) error {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return err
+	}
+	if pgErr.Code == "23503" {
+		msg := strings.ToLower(pgErr.ConstraintName)
+		if strings.Contains(msg, "departement") {
+			return ErrDepartmentNotFound
+		}
+		if strings.Contains(msg, "storage") {
+			return ErrStorageNotFound
+		}
+	}
+	return err
 }
 
 func (s *service) CreateServiceUnit(ctx context.Context, req CreateServiceUnitRequest, operatorID string) (*ServiceUnit, error) {
@@ -124,6 +179,7 @@ func (s *service) CreateServiceUnit(ctx context.Context, req CreateServiceUnitRe
 	}
 
 	su := &ServiceUnit{
+		SiteID:               sitecontext.SiteIDFromContext(ctx),
 		Code:                 req.Code,
 		Name:                 req.Name,
 		DepartementID:        sanitizeStringPtr(req.DepartementID),
@@ -142,7 +198,12 @@ func (s *service) CreateServiceUnit(ctx context.Context, req CreateServiceUnitRe
 		UpdatedBy:            operatorID,
 	}
 
-	return s.repo.Create(ctx, su)
+	created, err := s.repo.Create(ctx, su)
+	if err != nil {
+		return nil, translateServiceUnitPGError(err)
+	}
+	s.writeAudit(ctx, operatorID, "SERVICE_UNIT_CREATED", created.ID, nil, created)
+	return created, nil
 }
 
 func (s *service) UpdateServiceUnit(ctx context.Context, id string, req UpdateServiceUnitRequest, operatorID string) (*ServiceUnit, error) {
@@ -209,18 +270,27 @@ func (s *service) UpdateServiceUnit(ctx context.Context, id string, req UpdateSe
 	}
 	su.UpdatedBy = operatorID
 
-	return s.repo.Update(ctx, su)
+	updated, err := s.repo.Update(ctx, su)
+	if err != nil {
+		return nil, translateServiceUnitPGError(err)
+	}
+	s.writeAudit(ctx, operatorID, "SERVICE_UNIT_UPDATED", updated.ID, nil, updated)
+	return updated, nil
 }
 
 func (s *service) DeleteServiceUnit(ctx context.Context, id string, operatorID string) error {
-	_, err := s.repo.FindByID(ctx, id)
+	su, err := s.repo.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrServiceUnitNotFound
 		}
 		return err
 	}
-	return s.repo.Delete(ctx, id, operatorID)
+	if err := s.repo.Delete(ctx, id, operatorID); err != nil {
+		return err
+	}
+	s.writeAudit(ctx, operatorID, "SERVICE_UNIT_DELETED", id, su, nil)
+	return nil
 }
 
 func (s *service) GetServiceUnitByID(ctx context.Context, id string) (*ServiceUnit, error) {

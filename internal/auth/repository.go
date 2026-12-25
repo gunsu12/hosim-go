@@ -6,7 +6,10 @@ import (
 	"strings"
 	"time"
 
+	"hosim-go/internal/database"
+
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type Repository interface {
@@ -15,9 +18,10 @@ type Repository interface {
 	FindByEmail(ctx context.Context, email string) (*User, error)
 	FindByUsernameOrEmail(ctx context.Context, identifier string) (*User, error)
 	FindUserByID(ctx context.Context, id string) (*User, error)
+	FindUserByIDForUpdate(ctx context.Context, id string) (*User, error)
 	FindByPractitionerID(ctx context.Context, practitionerID string) (*User, error)
 	CountUsers(ctx context.Context) (int64, error)
-	ListUsers(ctx context.Context, search string, roleID string, isActive *bool, page, limit int) ([]User, int64, error)
+	ListUsers(ctx context.Context, search string, roleID string, siteID string, isActive *bool, page, limit int) ([]User, int64, error)
 	UpdateUser(ctx context.Context, user *User) error
 	DeleteUser(ctx context.Context, id string, deletedBy string) error
 
@@ -52,7 +56,7 @@ func NewRepository(db *gorm.DB) Repository {
 }
 
 func (r *repository) CreateUser(ctx context.Context, user *User) (*User, error) {
-	if err := r.db.WithContext(ctx).Create(user).Error; err != nil {
+	if err := database.DBFromContextOr(ctx, r.db).Create(user).Error; err != nil {
 		return nil, err
 	}
 	return user, nil
@@ -60,7 +64,7 @@ func (r *repository) CreateUser(ctx context.Context, user *User) (*User, error) 
 
 func (r *repository) FindByUsername(ctx context.Context, username string) (*User, error) {
 	var user User
-	if err := r.db.WithContext(ctx).Preload("Role.Permissions").Where("username = ?", username).First(&user).Error; err != nil {
+	if err := database.DBFromContextOr(ctx, r.db).Preload("Role.Permissions").Where("username = ?", username).First(&user).Error; err != nil {
 		return nil, err
 	}
 	return &user, nil
@@ -68,7 +72,7 @@ func (r *repository) FindByUsername(ctx context.Context, username string) (*User
 
 func (r *repository) FindByEmail(ctx context.Context, email string) (*User, error) {
 	var user User
-	if err := r.db.WithContext(ctx).Preload("Role.Permissions").Where("email = ?", email).First(&user).Error; err != nil {
+	if err := database.DBFromContextOr(ctx, r.db).Preload("Role.Permissions").Where("email = ?", email).First(&user).Error; err != nil {
 		return nil, err
 	}
 	return &user, nil
@@ -76,7 +80,7 @@ func (r *repository) FindByEmail(ctx context.Context, email string) (*User, erro
 
 func (r *repository) FindByUsernameOrEmail(ctx context.Context, identifier string) (*User, error) {
 	var user User
-	if err := r.db.WithContext(ctx).Preload("Role.Permissions").Where("username = ? OR email = ?", identifier, identifier).First(&user).Error; err != nil {
+	if err := database.DBFromContextOr(ctx, r.db).Preload("Role.Permissions").Where("username = ? OR email = ?", identifier, identifier).First(&user).Error; err != nil {
 		return nil, err
 	}
 	return &user, nil
@@ -84,7 +88,18 @@ func (r *repository) FindByUsernameOrEmail(ctx context.Context, identifier strin
 
 func (r *repository) FindUserByID(ctx context.Context, id string) (*User, error) {
 	var user User
-	if err := r.db.WithContext(ctx).Preload("Role.Permissions").First(&user, "id = ?", id).Error; err != nil {
+	if err := database.DBFromContextOr(ctx, r.db).Preload("Role.Permissions").First(&user, "id = ?", id).Error; err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
+func (r *repository) FindUserByIDForUpdate(ctx context.Context, id string) (*User, error) {
+	var user User
+	if err := database.DBFromContextOr(ctx, r.db).
+		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Preload("Role.Permissions").
+		First(&user, "id = ?", id).Error; err != nil {
 		return nil, err
 	}
 	return &user, nil
@@ -92,7 +107,7 @@ func (r *repository) FindUserByID(ctx context.Context, id string) (*User, error)
 
 func (r *repository) FindByPractitionerID(ctx context.Context, practitionerID string) (*User, error) {
 	var user User
-	if err := r.db.WithContext(ctx).Preload("Role.Permissions").Where("practitioner_id = ?", practitionerID).First(&user).Error; err != nil {
+	if err := database.DBFromContextOr(ctx, r.db).Preload("Role.Permissions").Where("practitioner_id = ?", practitionerID).First(&user).Error; err != nil {
 		return nil, err
 	}
 	return &user, nil
@@ -100,23 +115,26 @@ func (r *repository) FindByPractitionerID(ctx context.Context, practitionerID st
 
 func (r *repository) CountUsers(ctx context.Context) (int64, error) {
 	var count int64
-	if err := r.db.WithContext(ctx).Model(&User{}).Count(&count).Error; err != nil {
+	if err := database.DBFromContextOr(ctx, r.db).Model(&User{}).Count(&count).Error; err != nil {
 		return 0, err
 	}
 	return count, nil
 }
 
-func (r *repository) ListUsers(ctx context.Context, search string, roleID string, isActive *bool, page, limit int) ([]User, int64, error) {
+func (r *repository) ListUsers(ctx context.Context, search string, roleID string, siteID string, isActive *bool, page, limit int) ([]User, int64, error) {
 	var users []User
 	var total int64
 
-	query := r.db.WithContext(ctx).Model(&User{})
+	query := database.DBFromContextOr(ctx, r.db).Model(&User{})
 	if search != "" {
 		s := "%" + strings.ToLower(search) + "%"
 		query = query.Where("LOWER(username) LIKE ? OR LOWER(email) LIKE ? OR LOWER(name) LIKE ?", s, s, s)
 	}
 	if roleID != "" {
 		query = query.Where("role_id = ?", roleID)
+	}
+	if strings.TrimSpace(siteID) != "" {
+		query = query.Where("site_id = ?", strings.TrimSpace(siteID))
 	}
 	if isActive != nil {
 		query = query.Where("is_active = ?", *isActive)
@@ -141,14 +159,14 @@ func (r *repository) ListUsers(ctx context.Context, search string, roleID string
 }
 
 func (r *repository) UpdateUser(ctx context.Context, user *User) error {
-	return r.db.WithContext(ctx).Model(user).
-		Select("Name", "Email", "Password", "RoleID", "PractitionerID", "IsActive", "UpdatedBy", "UpdatedAt").
+	return database.DBFromContextOr(ctx, r.db).Model(user).
+		Select("Name", "Email", "Password", "RoleID", "SiteID", "ScopeVersion", "PractitionerID", "IsActive", "UpdatedBy", "UpdatedAt").
 		Updates(user).Error
 }
 
 func (r *repository) DeleteUser(ctx context.Context, id string, deletedBy string) error {
 	now := time.Now()
-	return r.db.WithContext(ctx).Model(&User{}).Where("id = ?", id).Updates(map[string]interface{}{
+	return database.DBFromContextOr(ctx, r.db).Model(&User{}).Where("id = ?", id).Updates(map[string]interface{}{
 		"deleted_by": deletedBy,
 		"is_active":  false,
 		"deleted_at": &now,
@@ -156,12 +174,12 @@ func (r *repository) DeleteUser(ctx context.Context, id string, deletedBy string
 }
 
 func (r *repository) SaveRefreshToken(ctx context.Context, token *RefreshToken) error {
-	return r.db.WithContext(ctx).Create(token).Error
+	return database.DBFromContextOr(ctx, r.db).Create(token).Error
 }
 
 func (r *repository) FindRefreshToken(ctx context.Context, token string) (*RefreshToken, error) {
 	var rt RefreshToken
-	if err := r.db.WithContext(ctx).Preload("User.Role.Permissions").Where("token = ?", token).First(&rt).Error; err != nil {
+	if err := database.DBFromContextOr(ctx, r.db).Preload("User.Role.Permissions").Where("token = ?", token).First(&rt).Error; err != nil {
 		return nil, err
 	}
 	return &rt, nil
@@ -169,14 +187,14 @@ func (r *repository) FindRefreshToken(ctx context.Context, token string) (*Refre
 
 func (r *repository) RevokeRefreshToken(ctx context.Context, token string) error {
 	now := time.Now()
-	return r.db.WithContext(ctx).Model(&RefreshToken{}).
+	return database.DBFromContextOr(ctx, r.db).Model(&RefreshToken{}).
 		Where("token = ? AND revoked_at IS NULL", token).
 		Update("revoked_at", &now).Error
 }
 
 func (r *repository) RevokeAllUserTokens(ctx context.Context, userID string) error {
 	now := time.Now()
-	return r.db.WithContext(ctx).Model(&RefreshToken{}).
+	return database.DBFromContextOr(ctx, r.db).Model(&RefreshToken{}).
 		Where("user_id = ? AND revoked_at IS NULL", userID).
 		Update("revoked_at", &now).Error
 }

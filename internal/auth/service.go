@@ -7,8 +7,11 @@ import (
 	"strings"
 	"time"
 
+	"hosim-go/internal/audit"
 	"hosim-go/internal/config"
+	"hosim-go/internal/database"
 	"hosim-go/internal/practitioner"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/jwt"
 
 	"golang.org/x/crypto/bcrypt"
@@ -32,7 +35,54 @@ var (
 	ErrPractitionerAlreadyLinked  = errors.New("tenaga medis sudah terhubung ke akun pengguna lain")
 	ErrSelfAdminRegister          = errors.New("pendaftaran mandiri tidak diizinkan untuk peran ADMIN")
 	ErrSelfRegisterPrivilegedRole = errors.New("pendaftaran mandiri hanya diizinkan untuk peran STAFF, peran lain harus dibuat oleh administrator")
+	ErrSiteRequired               = errors.New("rumah sakit / site wajib ditentukan untuk akun non-ADMIN")
+	ErrSiteNotFound               = errors.New("rumah sakit / site tidak ditemukan")
+	ErrSiteInactive               = errors.New("rumah sakit / site sedang tidak aktif")
+	ErrSameSiteTransfer           = errors.New("site tujuan harus berbeda dari site pengguna saat ini")
+	ErrDirectSiteChangeNotAllowed = errors.New("perpindahan site pengguna harus dilakukan melalui aksi Transfer Site")
+	ErrTransferReasonRequired     = errors.New("alasan perpindahan site wajib diisi minimal 3 karakter")
+	ErrAdminRoleEscalation        = errors.New("hanya ADMIN yang diizinkan menetapkan, mengubah, atau menghapus akun/peran ADMIN")
+	ErrCannotDeleteMainAdmin      = errors.New("pengguna admin utama tidak dapat dihapus")
 )
+
+// SiteBasic memuat informasi ringkas site yang dibutuhkan modul auth.
+type SiteBasic struct {
+	ID       string
+	Code     string
+	Name     string
+	IsActive bool
+}
+
+// SiteReader adalah port sempit untuk membaca metadata site dari modul organization/site.
+type SiteReader interface {
+	GetSiteBasicByID(ctx context.Context, id string) (*SiteBasic, error)
+	GetDefaultSiteBasic(ctx context.Context) (*SiteBasic, error)
+	ListSiteBasicsByIDs(ctx context.Context, ids []string) (map[string]SiteBasic, error)
+}
+
+// CacheInvalidator membersihkan cache middleware site context saat state user berubah.
+type CacheInvalidator interface {
+	InvalidateUser(userID string)
+}
+
+// ServiceOption mengonfigurasi dependency opsional Service auth.
+type ServiceOption func(*service)
+
+func WithTransactionManager(tm database.TransactionManager) ServiceOption {
+	return func(s *service) { s.txManager = tm }
+}
+
+func WithAuditWriter(w audit.AuditWriter) ServiceOption {
+	return func(s *service) { s.auditWriter = w }
+}
+
+func WithSiteReader(r SiteReader) ServiceOption {
+	return func(s *service) { s.siteReader = r }
+}
+
+func WithCacheInvalidator(c CacheInvalidator) ServiceOption {
+	return func(s *service) { s.cacheInvalidator = c }
+}
 
 func isPractitionerUniqueViolation(err error) bool {
 	if err == nil {
@@ -56,11 +106,12 @@ type Service interface {
 	GetMe(ctx context.Context, userID string) (*UserResponse, error)
 
 	// User Management
-	ListUsers(ctx context.Context, search string, roleID string, isActive *bool, page, limit int) ([]UserResponse, int64, error)
+	ListUsers(ctx context.Context, search string, roleID string, siteID string, isActive *bool, page, limit int) ([]UserResponse, int64, error)
 	CreateUser(ctx context.Context, req CreateUserRequest, operator string) (*UserResponse, error)
 	GetUserByID(ctx context.Context, id string) (*UserResponse, error)
 	UpdateUser(ctx context.Context, id string, req UpdateUserRequest, operator string) (*UserResponse, error)
 	DeleteUser(ctx context.Context, id string, operator string) error
+	TransferUserSite(ctx context.Context, userID string, req TransferUserSiteRequest, operator string) (*UserResponse, error)
 	LinkPractitioner(ctx context.Context, userID string, practitionerID string, operator string) (*UserResponse, error)
 	UnlinkPractitioner(ctx context.Context, userID string, operator string) (*UserResponse, error)
 
@@ -82,6 +133,10 @@ type service struct {
 	repo               Repository
 	cfg                *config.Config
 	practitionerReader PractitionerReader
+	txManager          database.TransactionManager
+	auditWriter        audit.AuditWriter
+	siteReader         SiteReader
+	cacheInvalidator   CacheInvalidator
 }
 
 func NewService(repo Repository, cfg *config.Config, practitionerReader ...PractitionerReader) Service {
@@ -94,6 +149,115 @@ func NewService(repo Repository, cfg *config.Config, practitionerReader ...Pract
 		cfg:                cfg,
 		practitionerReader: pr,
 	}
+}
+
+// NewServiceWithOptions membuat Service auth dengan dependency opsional multi-site & audit.
+func NewServiceWithOptions(repo Repository, cfg *config.Config, practitionerReader PractitionerReader, opts ...ServiceOption) Service {
+	s := &service{
+		repo:               repo,
+		cfg:                cfg,
+		practitionerReader: practitionerReader,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
+}
+
+func (s *service) enrichUserResponse(ctx context.Context, user *User) UserResponse {
+	res := ToUserResponse(user)
+	if s.siteReader != nil && user != nil && user.SiteID != nil && strings.TrimSpace(*user.SiteID) != "" {
+		if info, err := s.siteReader.GetSiteBasicByID(ctx, strings.TrimSpace(*user.SiteID)); err == nil && info != nil {
+			res.SiteCode = info.Code
+			res.SiteName = info.Name
+		}
+	}
+	return res
+}
+
+func (s *service) enrichUserResponses(ctx context.Context, users []User) []UserResponse {
+	responses := make([]UserResponse, len(users))
+	idSet := make(map[string]struct{})
+	ids := make([]string, 0)
+	for i := range users {
+		if users[i].SiteID != nil {
+			if sid := strings.TrimSpace(*users[i].SiteID); sid != "" {
+				if _, seen := idSet[sid]; !seen {
+					idSet[sid] = struct{}{}
+					ids = append(ids, sid)
+				}
+			}
+		}
+	}
+	var siteMap map[string]SiteBasic
+	if s.siteReader != nil && len(ids) > 0 {
+		siteMap, _ = s.siteReader.ListSiteBasicsByIDs(ctx, ids)
+	}
+	for i := range users {
+		uCopy := users[i]
+		r := ToUserResponse(&uCopy)
+		if uCopy.SiteID != nil && siteMap != nil {
+			if info, ok := siteMap[strings.TrimSpace(*uCopy.SiteID)]; ok {
+				r.SiteCode = info.Code
+				r.SiteName = info.Name
+			}
+		}
+		responses[i] = r
+	}
+	return responses
+}
+
+func (s *service) writeAudit(ctx context.Context, siteID *string, operator, action, resourceID string, before, after any) error {
+	if s.auditWriter == nil {
+		return nil
+	}
+	actor := audit.ResolveActor(ctx, operator)
+	return s.auditWriter.Write(ctx, audit.AuditEntry{
+		SiteID:        siteID,
+		ActorID:       actor.ActorID,
+		ActorUsername: actor.ActorUsername,
+		ActorRole:     actor.ActorRole,
+		Action:        action,
+		ResourceType:  "USER",
+		ResourceID:    resourceID,
+		Before:        before,
+		After:         after,
+		CorrelationID: actor.CorrelationID,
+		Timestamp:     time.Now().UTC(),
+	})
+}
+
+func (s *service) scopePractitionerCtx(ctx context.Context, siteID *string) context.Context {
+	if siteID != nil && strings.TrimSpace(*siteID) != "" {
+		return sitecontext.WithScope(ctx, sitecontext.Scope{
+			SiteID:  strings.TrimSpace(*siteID),
+			IsAdmin: true,
+		})
+	}
+	return ctx
+}
+
+func isNonAdminCaller(ctx context.Context) bool {
+	scope, ok := sitecontext.FromContext(ctx)
+	return ok && !scope.IsAdmin
+}
+
+func (s *service) runInTx(ctx context.Context, fn func(txCtx context.Context) error) error {
+	if s.txManager != nil {
+		return s.txManager.WithTx(ctx, fn)
+	}
+	return fn(ctx)
+}
+
+func checkUserSiteAccess(ctx context.Context, target *User) error {
+	if scope, ok := sitecontext.FromContext(ctx); ok && !scope.IsAdmin && scope.SiteID != "" {
+		if target == nil || target.SiteID == nil || strings.TrimSpace(*target.SiteID) != scope.SiteID {
+			return sitecontext.ErrCrossSiteForbidden
+		}
+	}
+	return nil
 }
 
 func (s *service) Register(ctx context.Context, req RegisterRequest) (*UserResponse, error) {
@@ -129,14 +293,28 @@ func (s *service) Register(ctx context.Context, req RegisterRequest) (*UserRespo
 		return nil, fmt.Errorf("role '%s' tidak valid atau belum terdaftar dalam sistem", roleName)
 	}
 
+	var defaultSiteID *string
+	if s.siteReader != nil {
+		defSite, err := s.siteReader.GetDefaultSiteBasic(ctx)
+		if err != nil || defSite == nil || !defSite.IsActive {
+			return nil, ErrSiteInactive
+		}
+		sid := defSite.ID
+		defaultSiteID = &sid
+	} else if fromCtx := sitecontext.SiteIDFromContext(ctx); fromCtx != "" {
+		defaultSiteID = &fromCtx
+	}
+
 	newUser := &User{
-		Username: req.Username,
-		Email:    req.Email,
-		Password: string(hashedPassword),
-		Name:     strings.TrimSpace(req.Name),
-		RoleID:   &roleModel.ID,
-		Role:     roleModel,
-		IsActive: true,
+		Username:     req.Username,
+		Email:        req.Email,
+		Password:     string(hashedPassword),
+		Name:         strings.TrimSpace(req.Name),
+		RoleID:       &roleModel.ID,
+		Role:         roleModel,
+		SiteID:       defaultSiteID,
+		ScopeVersion: 1,
+		IsActive:     true,
 	}
 
 	created, err := s.repo.CreateUser(ctx, newUser)
@@ -144,7 +322,7 @@ func (s *service) Register(ctx context.Context, req RegisterRequest) (*UserRespo
 		return nil, fmt.Errorf("gagal membuat akun pengguna: %w", err)
 	}
 
-	res := ToUserResponse(created)
+	res := s.enrichUserResponse(ctx, created)
 	return &res, nil
 }
 
@@ -170,9 +348,30 @@ func (s *service) Login(ctx context.Context, req LoginRequest) (*TokenResponse, 
 	if roleCode == "" {
 		roleCode = "STAFF"
 	}
+	if !strings.EqualFold(roleCode, "ADMIN") && s.siteReader != nil {
+		if user.SiteID == nil || strings.TrimSpace(*user.SiteID) == "" {
+			return nil, ErrSiteInactive
+		}
+		siteInfo, err := s.siteReader.GetSiteBasicByID(ctx, strings.TrimSpace(*user.SiteID))
+		if err != nil || siteInfo == nil || !siteInfo.IsActive {
+			return nil, ErrSiteInactive
+		}
+	}
 	permissions := user.GetPermissionCodes()
+	scopeVersion := user.ScopeVersion
+	if scopeVersion <= 0 {
+		scopeVersion = 1
+	}
 
-	accessToken, err := jwt.GenerateAccessToken(user.ID, user.Username, roleCode, permissions, user.PractitionerID, s.cfg.JWTSecret, s.cfg.JWTAccessDuration)
+	accessToken, err := jwt.GenerateAccessTokenWithScope(jwt.TokenInput{
+		UserID:         user.ID,
+		Username:       user.Username,
+		Role:           roleCode,
+		Permissions:    permissions,
+		PractitionerID: user.PractitionerID,
+		SiteID:         user.SiteID,
+		ScopeVersion:   scopeVersion,
+	}, s.cfg.JWTSecret, s.cfg.JWTAccessDuration)
 	if err != nil {
 		return nil, fmt.Errorf("gagal membuat access token: %w", err)
 	}
@@ -197,7 +396,7 @@ func (s *service) Login(ctx context.Context, req LoginRequest) (*TokenResponse, 
 		RefreshToken: refreshTokenStr,
 		TokenType:    "Bearer",
 		ExpiresIn:    int64(s.cfg.JWTAccessDuration.Seconds()),
-		User:         ToUserResponse(user),
+		User:         s.enrichUserResponse(ctx, user),
 	}, nil
 }
 
@@ -232,9 +431,30 @@ func (s *service) RefreshToken(ctx context.Context, req RefreshTokenRequest) (*T
 	if roleCode == "" {
 		roleCode = "STAFF"
 	}
+	if !strings.EqualFold(roleCode, "ADMIN") && s.siteReader != nil {
+		if user.SiteID == nil || strings.TrimSpace(*user.SiteID) == "" {
+			return nil, ErrSiteInactive
+		}
+		siteInfo, err := s.siteReader.GetSiteBasicByID(ctx, strings.TrimSpace(*user.SiteID))
+		if err != nil || siteInfo == nil || !siteInfo.IsActive {
+			return nil, ErrSiteInactive
+		}
+	}
 	permissions := user.GetPermissionCodes()
+	scopeVersion := user.ScopeVersion
+	if scopeVersion <= 0 {
+		scopeVersion = 1
+	}
 
-	accessToken, err := jwt.GenerateAccessToken(user.ID, user.Username, roleCode, permissions, user.PractitionerID, s.cfg.JWTSecret, s.cfg.JWTAccessDuration)
+	accessToken, err := jwt.GenerateAccessTokenWithScope(jwt.TokenInput{
+		UserID:         user.ID,
+		Username:       user.Username,
+		Role:           roleCode,
+		Permissions:    permissions,
+		PractitionerID: user.PractitionerID,
+		SiteID:         user.SiteID,
+		ScopeVersion:   scopeVersion,
+	}, s.cfg.JWTSecret, s.cfg.JWTAccessDuration)
 	if err != nil {
 		return nil, fmt.Errorf("gagal memperbarui access token: %w", err)
 	}
@@ -259,7 +479,7 @@ func (s *service) RefreshToken(ctx context.Context, req RefreshTokenRequest) (*T
 		RefreshToken: newRefreshTokenStr,
 		TokenType:    "Bearer",
 		ExpiresIn:    int64(s.cfg.JWTAccessDuration.Seconds()),
-		User:         ToUserResponse(user),
+		User:         s.enrichUserResponse(ctx, user),
 	}, nil
 }
 
@@ -279,7 +499,7 @@ func (s *service) GetMe(ctx context.Context, userID string) (*UserResponse, erro
 		return nil, err
 	}
 
-	res := ToUserResponse(user)
+	res := s.enrichUserResponse(ctx, user)
 	return &res, nil
 }
 
@@ -287,18 +507,18 @@ func (s *service) GetMe(ctx context.Context, userID string) (*UserResponse, erro
 // User Management Implementations
 // ========================================================
 
-func (s *service) ListUsers(ctx context.Context, search string, roleID string, isActive *bool, page, limit int) ([]UserResponse, int64, error) {
-	users, total, err := s.repo.ListUsers(ctx, search, roleID, isActive, page, limit)
+func (s *service) ListUsers(ctx context.Context, search string, roleID string, siteID string, isActive *bool, page, limit int) ([]UserResponse, int64, error) {
+	// Non-ADMIN selalu dipaksa terisolasi ke site aktifnya sendiri.
+	if scope, ok := sitecontext.FromContext(ctx); ok && !scope.IsAdmin && scope.SiteID != "" {
+		siteID = scope.SiteID
+	}
+
+	users, total, err := s.repo.ListUsers(ctx, search, roleID, siteID, isActive, page, limit)
 	if err != nil {
 		return nil, 0, err
 	}
 
-	responses := make([]UserResponse, len(users))
-	for i, u := range users {
-		userCopy := u
-		responses[i] = ToUserResponse(&userCopy)
-	}
-	return responses, total, nil
+	return s.enrichUserResponses(ctx, users), total, nil
 }
 
 func (s *service) CreateUser(ctx context.Context, req CreateUserRequest, operator string) (*UserResponse, error) {
@@ -310,6 +530,56 @@ func (s *service) CreateUser(ctx context.Context, req CreateUserRequest, operato
 	}
 	if existing, err := s.repo.FindByEmail(ctx, email); err == nil && existing != nil {
 		return nil, ErrEmailTaken
+	}
+
+	targetRoleCode := ""
+	if req.RoleID != nil && strings.TrimSpace(*req.RoleID) != "" {
+		roleID := strings.TrimSpace(*req.RoleID)
+		role, err := s.repo.FindRoleByID(ctx, roleID)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, ErrRoleNotFound
+			}
+			return nil, err
+		}
+		if role != nil {
+			targetRoleCode = role.Code
+		}
+	}
+	isTargetAdmin := strings.EqualFold(targetRoleCode, "ADMIN")
+	if isTargetAdmin && isNonAdminCaller(ctx) {
+		return nil, ErrAdminRoleEscalation
+	}
+
+	var siteID *string
+	if req.SiteID != nil && strings.TrimSpace(*req.SiteID) != "" {
+		sid := strings.TrimSpace(*req.SiteID)
+		siteID = &sid
+	} else if fromCtx := sitecontext.SiteIDFromContext(ctx); fromCtx != "" {
+		siteID = &fromCtx
+	}
+
+	if scope, ok := sitecontext.FromContext(ctx); ok && !scope.IsAdmin && scope.SiteID != "" {
+		if siteID != nil && *siteID != scope.SiteID {
+			return nil, sitecontext.ErrCrossSiteForbidden
+		}
+		callerSiteID := scope.SiteID
+		siteID = &callerSiteID
+	}
+
+	if s.siteReader != nil {
+		if !isTargetAdmin && siteID == nil {
+			return nil, ErrSiteRequired
+		}
+		if siteID != nil {
+			siteInfo, err := s.siteReader.GetSiteBasicByID(ctx, *siteID)
+			if err != nil || siteInfo == nil {
+				return nil, ErrSiteNotFound
+			}
+			if !siteInfo.IsActive {
+				return nil, ErrSiteInactive
+			}
+		}
 	}
 
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
@@ -326,7 +596,8 @@ func (s *service) CreateUser(ctx context.Context, req CreateUserRequest, operato
 	if req.PractitionerID != nil && strings.TrimSpace(*req.PractitionerID) != "" {
 		trimmedPrac := strings.TrimSpace(*req.PractitionerID)
 		if s.practitionerReader != nil {
-			prac, err := s.practitionerReader.GetPractitionerByID(ctx, trimmedPrac)
+			pracCtx := s.scopePractitionerCtx(ctx, siteID)
+			prac, err := s.practitionerReader.GetPractitionerByID(pracCtx, trimmedPrac)
 			if err != nil {
 				return nil, ErrPractitionerNotFound
 			}
@@ -347,27 +618,40 @@ func (s *service) CreateUser(ctx context.Context, req CreateUserRequest, operato
 		Password:       string(hashedPassword),
 		Name:           strings.TrimSpace(req.Name),
 		RoleID:         req.RoleID,
+		SiteID:         siteID,
+		ScopeVersion:   1,
 		PractitionerID: practitionerID,
 		IsActive:       isActive,
 		CreatedBy:      operator,
 		UpdatedBy:      operator,
 	}
 
-	created, err := s.repo.CreateUser(ctx, newUser)
-	if err != nil {
-		if isPractitionerUniqueViolation(err) {
-			return nil, ErrPractitionerAlreadyLinked
+	var created *User
+	if err := s.runInTx(ctx, func(txCtx context.Context) error {
+		var createErr error
+		created, createErr = s.repo.CreateUser(txCtx, newUser)
+		if createErr != nil {
+			if isPractitionerUniqueViolation(createErr) {
+				return ErrPractitionerAlreadyLinked
+			}
+			return createErr
 		}
+		return s.writeAudit(txCtx, siteID, operator, "USER_CREATED", created.ID, nil, map[string]any{
+			"username": created.Username,
+			"role_id":  created.RoleID,
+			"site_id":  created.SiteID,
+		})
+	}); err != nil {
 		return nil, err
 	}
 
 	fullUser, err := s.repo.FindUserByID(ctx, created.ID)
 	if err != nil {
-		res := ToUserResponse(created)
+		res := s.enrichUserResponse(ctx, created)
 		return &res, nil
 	}
 
-	res := ToUserResponse(fullUser)
+	res := s.enrichUserResponse(ctx, fullUser)
 	return &res, nil
 }
 
@@ -379,7 +663,10 @@ func (s *service) GetUserByID(ctx context.Context, id string) (*UserResponse, er
 		}
 		return nil, err
 	}
-	res := ToUserResponse(user)
+	if err := checkUserSiteAccess(ctx, user); err != nil {
+		return nil, err
+	}
+	res := s.enrichUserResponse(ctx, user)
 	return &res, nil
 }
 
@@ -391,11 +678,54 @@ func (s *service) UpdateUser(ctx context.Context, id string, req UpdateUserReque
 		}
 		return nil, err
 	}
+	if err := checkUserSiteAccess(ctx, user); err != nil {
+		return nil, err
+	}
+	if isNonAdminCaller(ctx) && strings.EqualFold(user.GetRoleCode(), "ADMIN") {
+		return nil, ErrAdminRoleEscalation
+	}
+
+	if req.RoleID != nil && strings.TrimSpace(*req.RoleID) != "" {
+		targetRole, err := s.repo.FindRoleByID(ctx, strings.TrimSpace(*req.RoleID))
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, ErrRoleNotFound
+			}
+			return nil, err
+		}
+		if isNonAdminCaller(ctx) && targetRole != nil && strings.EqualFold(targetRole.Code, "ADMIN") {
+			return nil, ErrAdminRoleEscalation
+		}
+	}
 
 	email := strings.TrimSpace(strings.ToLower(req.Email))
 	if !strings.EqualFold(user.Email, email) {
 		if existing, err := s.repo.FindByEmail(ctx, email); err == nil && existing != nil && existing.ID != id {
 			return nil, ErrEmailTaken
+		}
+	}
+
+	// Perpindahan site pengguna non-ADMIN wajib melalui TransferUserSite.
+	if req.SiteID != nil && strings.TrimSpace(*req.SiteID) != "" {
+		requestedSiteID := strings.TrimSpace(*req.SiteID)
+		currentSiteID := ""
+		if user.SiteID != nil {
+			currentSiteID = strings.TrimSpace(*user.SiteID)
+		}
+		if requestedSiteID != currentSiteID {
+			if !strings.EqualFold(user.GetRoleCode(), "ADMIN") {
+				return nil, ErrDirectSiteChangeNotAllowed
+			}
+			if s.siteReader != nil {
+				siteInfo, err := s.siteReader.GetSiteBasicByID(ctx, requestedSiteID)
+				if err != nil || siteInfo == nil {
+					return nil, ErrSiteNotFound
+				}
+				if !siteInfo.IsActive {
+					return nil, ErrSiteInactive
+				}
+			}
+			user.SiteID = &requestedSiteID
 		}
 	}
 
@@ -410,7 +740,8 @@ func (s *service) UpdateUser(ctx context.Context, id string, req UpdateUserReque
 			user.PractitionerID = nil
 		} else {
 			if s.practitionerReader != nil {
-				prac, err := s.practitionerReader.GetPractitionerByID(ctx, trimmedPrac)
+				pracCtx := s.scopePractitionerCtx(ctx, user.SiteID)
+				prac, err := s.practitionerReader.GetPractitionerByID(pracCtx, trimmedPrac)
 				if err != nil {
 					return nil, ErrPractitionerNotFound
 				}
@@ -454,24 +785,47 @@ func (s *service) UpdateUser(ctx context.Context, id string, req UpdateUserReque
 		shouldRevokeTokens = true
 	}
 
-	if err := s.repo.UpdateUser(ctx, user); err != nil {
-		if isPractitionerUniqueViolation(err) {
-			return nil, ErrPractitionerAlreadyLinked
+	if shouldRevokeTokens {
+		if user.ScopeVersion <= 0 {
+			user.ScopeVersion = 1
 		}
+		user.ScopeVersion++
+	}
+
+	if err := s.runInTx(ctx, func(txCtx context.Context) error {
+		if err := s.repo.UpdateUser(txCtx, user); err != nil {
+			if isPractitionerUniqueViolation(err) {
+				return ErrPractitionerAlreadyLinked
+			}
+			return err
+		}
+		if shouldRevokeTokens {
+			if err := s.repo.RevokeAllUserTokens(txCtx, user.ID); err != nil {
+				return fmt.Errorf("gagal mencabut token sesi pengguna: %w", err)
+			}
+		}
+		return s.writeAudit(txCtx, user.SiteID, operator, "USER_UPDATED", user.ID, nil, map[string]any{
+			"username":      user.Username,
+			"role_id":       user.RoleID,
+			"site_id":       user.SiteID,
+			"is_active":     user.IsActive,
+			"scope_version": user.ScopeVersion,
+		})
+	}); err != nil {
 		return nil, err
 	}
 
-	if shouldRevokeTokens {
-		_ = s.repo.RevokeAllUserTokens(ctx, user.ID)
+	if shouldRevokeTokens && s.cacheInvalidator != nil {
+		s.cacheInvalidator.InvalidateUser(user.ID)
 	}
 
 	fullUser, err := s.repo.FindUserByID(ctx, user.ID)
 	if err != nil {
-		res := ToUserResponse(user)
+		res := s.enrichUserResponse(ctx, user)
 		return &res, nil
 	}
 
-	res := ToUserResponse(fullUser)
+	res := s.enrichUserResponse(ctx, fullUser)
 	return &res, nil
 }
 
@@ -483,16 +837,138 @@ func (s *service) DeleteUser(ctx context.Context, id string, operator string) er
 		}
 		return err
 	}
-
-	if strings.EqualFold(user.Username, "admin") {
-		return errors.New("pengguna admin utama tidak dapat dihapus")
-	}
-
-	if err := s.repo.DeleteUser(ctx, id, operator); err != nil {
+	if err := checkUserSiteAccess(ctx, user); err != nil {
 		return err
 	}
-	_ = s.repo.RevokeAllUserTokens(ctx, id)
+	if isNonAdminCaller(ctx) && strings.EqualFold(user.GetRoleCode(), "ADMIN") {
+		return ErrAdminRoleEscalation
+	}
+
+	if strings.EqualFold(user.Username, "admin") {
+		return ErrCannotDeleteMainAdmin
+	}
+
+	if err := s.runInTx(ctx, func(txCtx context.Context) error {
+		if err := s.repo.DeleteUser(txCtx, id, operator); err != nil {
+			return err
+		}
+		if err := s.repo.RevokeAllUserTokens(txCtx, id); err != nil {
+			return fmt.Errorf("gagal mencabut token sesi pengguna: %w", err)
+		}
+		return s.writeAudit(txCtx, user.SiteID, operator, "USER_DELETED", id, map[string]any{
+			"username": user.Username,
+			"site_id":  user.SiteID,
+		}, nil)
+	}); err != nil {
+		return err
+	}
+	if s.cacheInvalidator != nil {
+		s.cacheInvalidator.InvalidateUser(id)
+	}
 	return nil
+}
+
+// TransferUserSite memindahkan akun pengguna antar-RS secara atomik (PRD §7.3):
+// 1. Validasi target_site_id aktif & berbeda dari site saat ini
+// 2. Revoke seluruh refresh_tokens
+// 3. Putus tautan practitioner_id (data praktisi/SIP terisolasi per RS)
+// 4. Update site_id & naikkan scope_version
+// 5. Catat audit USER_SITE_TRANSFERRED
+func (s *service) TransferUserSite(ctx context.Context, userID string, req TransferUserSiteRequest, operator string) (*UserResponse, error) {
+	userID = strings.TrimSpace(userID)
+	targetSiteID := strings.TrimSpace(req.TargetSiteID)
+	reason := strings.TrimSpace(req.Reason)
+	if len(reason) < 3 {
+		return nil, ErrTransferReasonRequired
+	}
+	if targetSiteID == "" {
+		return nil, ErrSiteRequired
+	}
+
+	if s.siteReader != nil {
+		targetSite, err := s.siteReader.GetSiteBasicByID(ctx, targetSiteID)
+		if err != nil || targetSite == nil {
+			return nil, ErrSiteNotFound
+		}
+		if !targetSite.IsActive {
+			return nil, ErrSiteInactive
+		}
+	}
+
+	var transferred *User
+
+	run := func(txCtx context.Context) error {
+		user, err := s.repo.FindUserByIDForUpdate(txCtx, userID)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrUserNotFound
+			}
+			return err
+		}
+
+		if user.SiteID != nil && strings.TrimSpace(*user.SiteID) == targetSiteID {
+			return ErrSameSiteTransfer
+		}
+
+		var prevSiteID *string
+		if user.SiteID != nil {
+			cp := *user.SiteID
+			prevSiteID = &cp
+		}
+		before := map[string]any{
+			"site_id":         prevSiteID,
+			"practitioner_id": user.PractitionerID,
+			"scope_version":   user.ScopeVersion,
+		}
+
+		if err := s.repo.RevokeAllUserTokens(txCtx, user.ID); err != nil {
+			return fmt.Errorf("gagal mencabut token sesi pengguna: %w", err)
+		}
+
+		if user.ScopeVersion <= 0 {
+			user.ScopeVersion = 1
+		}
+		user.PractitionerID = nil
+		user.SiteID = &targetSiteID
+		user.ScopeVersion++
+		user.UpdatedBy = operator
+		user.UpdatedAt = time.Now().UTC()
+
+		if err := s.repo.UpdateUser(txCtx, user); err != nil {
+			return fmt.Errorf("gagal memperbarui site pengguna: %w", err)
+		}
+
+		after := map[string]any{
+			"from_site_id":    prevSiteID,
+			"to_site_id":      targetSiteID,
+			"practitioner_id": nil,
+			"scope_version":   user.ScopeVersion,
+			"reason":          reason,
+		}
+		if err := s.writeAudit(txCtx, &targetSiteID, operator, "USER_SITE_TRANSFERRED", user.ID, before, after); err != nil {
+			return fmt.Errorf("gagal mencatat audit transfer site pengguna: %w", err)
+		}
+
+		transferred = user
+		return nil
+	}
+
+	if s.txManager != nil {
+		if err := s.txManager.WithTx(ctx, run); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := run(ctx); err != nil {
+			return nil, err
+		}
+	}
+
+	if s.cacheInvalidator != nil && transferred != nil {
+		s.cacheInvalidator.InvalidateUser(transferred.ID)
+	}
+
+	res := s.enrichUserResponse(ctx, transferred)
+	return &res, nil
 }
 
 func (s *service) LinkPractitioner(ctx context.Context, userID string, practitionerID string, operator string) (*UserResponse, error) {
@@ -508,10 +984,17 @@ func (s *service) LinkPractitioner(ctx context.Context, userID string, practitio
 		}
 		return nil, err
 	}
+	if err := checkUserSiteAccess(ctx, user); err != nil {
+		return nil, err
+	}
+	if isNonAdminCaller(ctx) && strings.EqualFold(user.GetRoleCode(), "ADMIN") {
+		return nil, ErrAdminRoleEscalation
+	}
 
-	// 1. Validasi keberadaan dan status tenaga medis jika reader diinjeksikan
+	// 1. Validasi keberadaan dan status tenaga medis dalam site pengguna
 	if s.practitionerReader != nil {
-		prac, err := s.practitionerReader.GetPractitionerByID(ctx, practitionerID)
+		pracCtx := s.scopePractitionerCtx(ctx, user.SiteID)
+		prac, err := s.practitionerReader.GetPractitionerByID(pracCtx, practitionerID)
 		if err != nil {
 			return nil, ErrPractitionerNotFound
 		}
@@ -526,8 +1009,12 @@ func (s *service) LinkPractitioner(ctx context.Context, userID string, practitio
 		return nil, ErrPractitionerAlreadyLinked
 	}
 
-	// 3. Simpan perubahan
+	// 3. Simpan perubahan & naikkan scope_version
+	if user.ScopeVersion <= 0 {
+		user.ScopeVersion = 1
+	}
 	user.PractitionerID = &practitionerID
+	user.ScopeVersion++
 	user.UpdatedBy = operator
 
 	if err := s.repo.UpdateUser(ctx, user); err != nil {
@@ -539,8 +1026,11 @@ func (s *service) LinkPractitioner(ctx context.Context, userID string, practitio
 
 	// 4. Revoke token sesi lama agar klaim JWT diperbarui
 	_ = s.repo.RevokeAllUserTokens(ctx, user.ID)
+	if s.cacheInvalidator != nil {
+		s.cacheInvalidator.InvalidateUser(user.ID)
+	}
 
-	res := ToUserResponse(user)
+	res := s.enrichUserResponse(ctx, user)
 	return &res, nil
 }
 
@@ -552,8 +1042,18 @@ func (s *service) UnlinkPractitioner(ctx context.Context, userID string, operato
 		}
 		return nil, err
 	}
+	if err := checkUserSiteAccess(ctx, user); err != nil {
+		return nil, err
+	}
+	if isNonAdminCaller(ctx) && strings.EqualFold(user.GetRoleCode(), "ADMIN") {
+		return nil, ErrAdminRoleEscalation
+	}
 
+	if user.ScopeVersion <= 0 {
+		user.ScopeVersion = 1
+	}
 	user.PractitionerID = nil
+	user.ScopeVersion++
 	user.UpdatedBy = operator
 
 	if err := s.repo.UpdateUser(ctx, user); err != nil {
@@ -562,8 +1062,11 @@ func (s *service) UnlinkPractitioner(ctx context.Context, userID string, operato
 
 	// Revoke token sesi lama
 	_ = s.repo.RevokeAllUserTokens(ctx, user.ID)
+	if s.cacheInvalidator != nil {
+		s.cacheInvalidator.InvalidateUser(user.ID)
+	}
 
-	res := ToUserResponse(user)
+	res := s.enrichUserResponse(ctx, user)
 	return &res, nil
 }
 
@@ -587,6 +1090,9 @@ func (s *service) GetRoleByID(ctx context.Context, id string) (*Role, error) {
 }
 
 func (s *service) CreateRole(ctx context.Context, req CreateRoleRequest) (*Role, error) {
+	if isNonAdminCaller(ctx) {
+		return nil, ErrAdminRoleEscalation
+	}
 	code := strings.ToUpper(strings.TrimSpace(req.Code))
 	if existing, err := s.repo.FindRoleByCode(ctx, code); err == nil && existing != nil {
 		return nil, ErrRoleCodeTaken
@@ -602,6 +1108,9 @@ func (s *service) CreateRole(ctx context.Context, req CreateRoleRequest) (*Role,
 }
 
 func (s *service) UpdateRole(ctx context.Context, id string, req UpdateRoleRequest) (*Role, error) {
+	if isNonAdminCaller(ctx) {
+		return nil, ErrAdminRoleEscalation
+	}
 	role, err := s.repo.FindRoleByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -617,6 +1126,9 @@ func (s *service) UpdateRole(ctx context.Context, id string, req UpdateRoleReque
 }
 
 func (s *service) DeleteRole(ctx context.Context, id string) error {
+	if isNonAdminCaller(ctx) {
+		return ErrAdminRoleEscalation
+	}
 	role, err := s.repo.FindRoleByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {

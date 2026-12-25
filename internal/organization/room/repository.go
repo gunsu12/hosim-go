@@ -4,6 +4,9 @@ import (
 	"context"
 	"strings"
 
+	"hosim-go/internal/database"
+	"hosim-go/internal/sitecontext"
+
 	"gorm.io/gorm"
 )
 
@@ -33,53 +36,88 @@ func NewRepository(db *gorm.DB) Repository {
 }
 
 func (r *repository) Create(ctx context.Context, room *Room) (*Room, error) {
-	result := r.db.WithContext(ctx).Create(room)
-	if result.Error != nil {
-		return nil, result.Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	room.SiteID = siteID
+	if err := database.DBFromContextOr(ctx, r.db).Create(room).Error; err != nil {
+		return nil, err
 	}
 	return r.FindByID(ctx, room.ID)
 }
 
 func (r *repository) Update(ctx context.Context, room *Room) (*Room, error) {
-	result := r.db.WithContext(ctx).Save(room)
-	if result.Error != nil {
-		return nil, result.Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	res := database.DBFromContextOr(ctx, r.db).Model(&Room{}).
+		Where("id = ? AND site_id = ?", room.ID, siteID).
+		Updates(map[string]any{
+			"code":            room.Code,
+			"name":            room.Name,
+			"capacity":        room.Capacity,
+			"location":        room.Location,
+			"room_type":       room.RoomType,
+			"service_unit_id": room.ServiceUnitID,
+			"updated_by":      room.UpdatedBy,
+		})
+	if res.Error != nil {
+		return nil, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return nil, gorm.ErrRecordNotFound
 	}
 	return r.FindByID(ctx, room.ID)
 }
 
 func (r *repository) Delete(ctx context.Context, id string, deletedBy string) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&Room{}).Where("id = ?", id).Update("deleted_by", deletedBy).Error; err != nil {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	return database.DBFromContextOr(ctx, r.db).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&Room{}).Where("id = ? AND site_id = ?", id, siteID).Update("deleted_by", deletedBy).Error; err != nil {
 			return err
 		}
-		return tx.Delete(&Room{}, "id = ?", id).Error
+		return tx.Where("id = ? AND site_id = ?", id, siteID).Delete(&Room{}).Error
 	})
 }
 
 func (r *repository) FindByID(ctx context.Context, id string) (*Room, error) {
-	var rm Room
-	err := r.db.WithContext(ctx).Preload("ServiceUnit").First(&rm, "id = ?", id).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
 	if err != nil {
+		return nil, err
+	}
+	var rm Room
+	if err := database.DBFromContextOr(ctx, r.db).Preload("ServiceUnit").First(&rm, "id = ? AND site_id = ?", id, siteID).Error; err != nil {
 		return nil, err
 	}
 	return &rm, nil
 }
 
 func (r *repository) FindByCode(ctx context.Context, code string) (*Room, error) {
-	var rm Room
-	err := r.db.WithContext(ctx).Preload("ServiceUnit").First(&rm, "code = ?", code).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
 	if err != nil {
+		return nil, err
+	}
+	var rm Room
+	if err := database.DBFromContextOr(ctx, r.db).Preload("ServiceUnit").First(&rm, "code = ? AND site_id = ?", code, siteID).Error; err != nil {
 		return nil, err
 	}
 	return &rm, nil
 }
 
 func (r *repository) FindAll(ctx context.Context, params ListParams) ([]Room, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	var rooms []Room
 	var count int64
 
-	query := r.db.WithContext(ctx).Model(&Room{})
+	query := database.DBFromContextOr(ctx, r.db).Model(&Room{}).Where("site_id = ?", siteID)
 
 	if params.ServiceUnitID != "" {
 		query = query.Where("service_unit_id = ?", params.ServiceUnitID)
@@ -92,7 +130,7 @@ func (r *repository) FindAll(ctx context.Context, params ListParams) ([]Room, in
 	if params.Search != "" {
 		searchTerm := "%" + strings.ToLower(strings.TrimSpace(params.Search)) + "%"
 		query = query.Where(
-			"LOWER(code) LIKE ? OR LOWER(name) LIKE ? OR LOWER(location) LIKE ?",
+			"(LOWER(code) LIKE ? OR LOWER(name) LIKE ? OR LOWER(location) LIKE ?)",
 			searchTerm, searchTerm, searchTerm,
 		)
 	}
@@ -109,8 +147,7 @@ func (r *repository) FindAll(ctx context.Context, params ListParams) ([]Room, in
 	}
 	offset := (params.Page - 1) * params.Limit
 
-	err := query.Preload("ServiceUnit").Order("created_at DESC").Limit(params.Limit).Offset(offset).Find(&rooms).Error
-	if err != nil {
+	if err := query.Preload("ServiceUnit").Order("created_at DESC").Limit(params.Limit).Offset(offset).Find(&rooms).Error; err != nil {
 		return nil, 0, err
 	}
 

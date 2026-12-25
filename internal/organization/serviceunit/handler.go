@@ -1,15 +1,29 @@
 package serviceunit
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
+	"hosim-go/internal/audit"
 	"hosim-go/internal/middleware"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/response"
 
 	"github.com/gin-gonic/gin"
 )
+
+func enrichAuditContext(c *gin.Context) context.Context {
+	principal := middleware.GetPrincipal(c)
+	return audit.ContextWithActor(c.Request.Context(), audit.ActorInfo{
+		ActorID:       principal.UserID,
+		ActorUsername: principal.Username,
+		ActorRole:     principal.Role,
+		CorrelationID: strings.TrimSpace(c.GetHeader("X-Correlation-ID")),
+	})
+}
 
 type Handler struct {
 	service Service
@@ -49,13 +63,18 @@ func (h *Handler) Create(ctx *gin.Context) {
 
 	operatorID := getOperator(ctx)
 
-	result, err := h.service.CreateServiceUnit(ctx.Request.Context(), req, operatorID)
+	result, err := h.service.CreateServiceUnit(enrichAuditContext(ctx), req, operatorID)
 	if err != nil {
+		if errors.Is(err, sitecontext.ErrSiteContextMissing) {
+			response.Error(ctx, http.StatusForbidden, err.Error(), nil)
+			return
+		}
 		if errors.Is(err, ErrServiceUnitCodeAlreadyExists) {
 			response.Error(ctx, http.StatusConflict, err.Error(), nil)
 			return
 		}
-		if errors.Is(err, ErrInvalidEmail) || errors.Is(err, ErrCodeRequired) || errors.Is(err, ErrNameRequired) {
+		if errors.Is(err, ErrInvalidEmail) || errors.Is(err, ErrCodeRequired) || errors.Is(err, ErrNameRequired) ||
+			errors.Is(err, ErrDepartmentNotFound) || errors.Is(err, ErrStorageNotFound) {
 			response.Error(ctx, http.StatusBadRequest, err.Error(), nil)
 			return
 		}
@@ -143,8 +162,12 @@ func (h *Handler) Update(ctx *gin.Context) {
 
 	operatorID := getOperator(ctx)
 
-	result, err := h.service.UpdateServiceUnit(ctx.Request.Context(), id, req, operatorID)
+	result, err := h.service.UpdateServiceUnit(enrichAuditContext(ctx), id, req, operatorID)
 	if err != nil {
+		if errors.Is(err, sitecontext.ErrSiteContextMissing) {
+			response.Error(ctx, http.StatusForbidden, err.Error(), nil)
+			return
+		}
 		if errors.Is(err, ErrServiceUnitNotFound) {
 			response.Error(ctx, http.StatusNotFound, err.Error(), nil)
 			return
@@ -153,7 +176,8 @@ func (h *Handler) Update(ctx *gin.Context) {
 			response.Error(ctx, http.StatusConflict, err.Error(), nil)
 			return
 		}
-		if errors.Is(err, ErrInvalidEmail) || errors.Is(err, ErrCodeRequired) || errors.Is(err, ErrNameRequired) {
+		if errors.Is(err, ErrInvalidEmail) || errors.Is(err, ErrCodeRequired) || errors.Is(err, ErrNameRequired) ||
+			errors.Is(err, ErrDepartmentNotFound) || errors.Is(err, ErrStorageNotFound) {
 			response.Error(ctx, http.StatusBadRequest, err.Error(), nil)
 			return
 		}
@@ -168,8 +192,12 @@ func (h *Handler) Delete(ctx *gin.Context) {
 	id := ctx.Param("id")
 	operatorID := getOperator(ctx)
 
-	err := h.service.DeleteServiceUnit(ctx.Request.Context(), id, operatorID)
+	err := h.service.DeleteServiceUnit(enrichAuditContext(ctx), id, operatorID)
 	if err != nil {
+		if errors.Is(err, sitecontext.ErrSiteContextMissing) {
+			response.Error(ctx, http.StatusForbidden, err.Error(), nil)
+			return
+		}
 		if errors.Is(err, ErrServiceUnitNotFound) {
 			response.Error(ctx, http.StatusNotFound, err.Error(), nil)
 			return

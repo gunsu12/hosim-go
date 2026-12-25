@@ -7,7 +7,9 @@ import (
 
 	"hosim-go/internal/config"
 	"hosim-go/internal/database"
+	"hosim-go/internal/organization/site"
 	"hosim-go/internal/patient"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/migrations"
 
 	"github.com/pressly/goose/v3"
@@ -41,10 +43,17 @@ func setupTestDB(t *testing.T) *gorm.DB {
 	return tx
 }
 
+func defaultSiteCtx() context.Context {
+	return sitecontext.WithScope(context.Background(), sitecontext.Scope{
+		SiteID:   site.DefaultSiteID,
+		SiteCode: site.DefaultSiteCode,
+	})
+}
+
 func TestRepository_UpdateAssociations(t *testing.T) {
 	db := setupTestDB(t)
 	repo := patient.NewRepository(db)
-	ctx := context.Background()
+	ctx := defaultSiteCtx()
 
 	p := &patient.Patient{
 		MedicalRecordNo: "00000001",
@@ -117,7 +126,7 @@ func TestRepository_UpdateAssociations(t *testing.T) {
 func TestRepository_CascadeDelete(t *testing.T) {
 	db := setupTestDB(t)
 	repo := patient.NewRepository(db)
-	ctx := context.Background()
+	ctx := defaultSiteCtx()
 
 	p := &patient.Patient{
 		MedicalRecordNo: "00000002",
@@ -168,7 +177,7 @@ func TestRepository_CascadeDelete(t *testing.T) {
 func TestRepository_FindAll_CaseInsensitive(t *testing.T) {
 	db := setupTestDB(t)
 	repo := patient.NewRepository(db)
-	ctx := context.Background()
+	ctx := defaultSiteCtx()
 
 	p := &patient.Patient{
 		MedicalRecordNo: "00000003",
@@ -197,7 +206,7 @@ func TestRepository_FindAll_CaseInsensitive(t *testing.T) {
 func TestRepository_MultiplePatientsWithoutNIK(t *testing.T) {
 	db := setupTestDB(t)
 	repo := patient.NewRepository(db)
-	ctx := context.Background()
+	ctx := defaultSiteCtx()
 
 	bbl1 := &patient.Patient{
 		MedicalRecordNo: "00000010",
@@ -229,7 +238,7 @@ func TestRepository_MultiplePatientsWithoutNIK(t *testing.T) {
 func TestRepository_SoftDeleteAndReRegisterNIK(t *testing.T) {
 	db := setupTestDB(t)
 	repo := patient.NewRepository(db)
-	ctx := context.Background()
+	ctx := defaultSiteCtx()
 
 	p1 := &patient.Patient{
 		MedicalRecordNo: "00000020",
@@ -268,7 +277,7 @@ func TestRepository_SoftDeleteAndReRegisterNIK(t *testing.T) {
 func TestRepository_DuplicateActiveNIK_Blocked(t *testing.T) {
 	db := setupTestDB(t)
 	repo := patient.NewRepository(db)
-	ctx := context.Background()
+	ctx := defaultSiteCtx()
 
 	p1 := &patient.Patient{
 		MedicalRecordNo: "00000030",
@@ -297,43 +306,19 @@ func TestRepository_DuplicateActiveNIK_Blocked(t *testing.T) {
 	}
 }
 
-func TestRepository_GetLastMedicalRecordNo_IgnoresNonNumeric(t *testing.T) {
+func TestRepository_NextMedicalRecordNo_AtomicSequence(t *testing.T) {
 	db := setupTestDB(t)
 	repo := patient.NewRepository(db)
-	ctx := context.Background()
+	ctx := defaultSiteCtx()
 
-	// 1. Simpan pasien dengan RM standar 8 digit
-	p1 := &patient.Patient{
-		MedicalRecordNo: "00000045",
-		NIK:             "3201777777770001",
-		ShortName:       "P1",
-		FullName:        "Pasien 45",
-		BirthDate:       time.Now(),
-		Phone:           "081",
+	if err := repo.SyncMedicalRecordSequence(ctx, 45); err != nil {
+		t.Fatalf("failed syncing MRN sequence: %v", err)
 	}
-	if _, err := repo.Create(ctx, p1); err != nil {
-		t.Fatalf("failed to create p1: %v", err)
-	}
-
-	// 2. Simpan pasien migrasi dengan RM berawalan huruf atau non-standar (misal "RM-00001", "ZZZZZZZZ")
-	p2 := &patient.Patient{
-		MedicalRecordNo: "RM-00001",
-		NIK:             "3201777777770002",
-		ShortName:       "P2",
-		FullName:        "Pasien Migrasi",
-		BirthDate:       time.Now(),
-		Phone:           "082",
-	}
-	if _, err := repo.Create(ctx, p2); err != nil {
-		t.Fatalf("failed to create p2: %v", err)
-	}
-
-	// 3. GetLastMedicalRecordNo harus mengembalikan "00000045", bukan "RM-00001"
-	lastRM, err := repo.GetLastMedicalRecordNo(ctx)
+	nextRM, err := repo.NextMedicalRecordNo(ctx)
 	if err != nil {
-		t.Fatalf("unexpected error getting last RM: %v", err)
+		t.Fatalf("unexpected error getting next RM: %v", err)
 	}
-	if lastRM != "00000045" {
-		t.Errorf("expected last RM to be '00000045', got '%s'", lastRM)
+	if nextRM != "00000046" {
+		t.Errorf("expected next RM to be '00000046', got '%s'", nextRM)
 	}
 }

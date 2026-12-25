@@ -1,7 +1,10 @@
 package customer
 
 import (
+	"errors"
+	"fmt"
 	"log"
+	"strings"
 	"time"
 	"uuid"
 
@@ -29,45 +32,96 @@ var DefaultCustomerTypes = []CustomerType{
 	},
 }
 
-// SeedCustomerTypes mengisi master kategori/tipe penjamin secara idempoten
+func resolveDefaultSiteID(db *gorm.DB) (string, error) {
+	var row struct {
+		ID string `gorm:"column:id"`
+	}
+	if err := db.Table("sites").Select("id").Where("is_default = ? AND deleted_at IS NULL", true).Order("created_at ASC").Limit(1).Scan(&row).Error; err != nil {
+		return "", fmt.Errorf("gagal mencari site default: %w", err)
+	}
+	if row.ID == "" {
+		return "", errors.New("site default belum tersedia; jalankan migrasi/seeder site terlebih dahulu")
+	}
+	return row.ID, nil
+}
+
+// SeedCustomerTypes mengisi master kategori/tipe penjamin pada site default secara idempoten.
 func SeedCustomerTypes(db *gorm.DB) error {
-	log.Println("[SEEDER] Memeriksa & melakukan seeding master Kategori Penjamin (Customer Types)...")
-	now := time.Now()
+	siteID, err := resolveDefaultSiteID(db)
+	if err != nil {
+		return err
+	}
+	return SeedCustomerTypesForSite(db, siteID, "system-seeder")
+}
+
+// SeedCustomerTypesForSite mengisi master kategori/tipe penjamin untuk satu site secara idempoten.
+func SeedCustomerTypesForSite(db *gorm.DB, siteID string, operator string) error {
+	siteID = strings.TrimSpace(siteID)
+	if siteID == "" {
+		return errors.New("site_id wajib diisi")
+	}
+	op := strings.TrimSpace(operator)
+	if op == "" {
+		op = "system-seeder"
+	}
+
+	log.Printf("[SEEDER] Memeriksa & melakukan seeding master Kategori Penjamin (site=%s)...", siteID)
+	now := time.Now().UTC()
 
 	for _, ct := range DefaultCustomerTypes {
 		var count int64
-		db.Model(&CustomerType{}).Where("code = ?", ct.Code).Count(&count)
+		if err := db.Model(&CustomerType{}).Where("site_id = ? AND code = ?", siteID, ct.Code).Count(&count).Error; err != nil {
+			return err
+		}
 		if count == 0 {
 			ct.ID = uuid.NewV7().String()
-			ct.CreatedBy = "system-seeder"
-			ct.UpdatedBy = "system-seeder"
+			ct.SiteID = siteID
+			ct.CreatedBy = op
+			ct.UpdatedBy = op
 			ct.CreatedAt = now
 			ct.UpdatedAt = now
-			if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&ct).Error; err != nil {
+			if err := db.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "site_id"}, {Name: "code"}},
+				DoNothing: true,
+			}).Create(&ct).Error; err != nil {
 				return err
 			}
 		}
 	}
 
-	log.Println("[SEEDER] Seeding master Kategori Penjamin berhasil.")
+	log.Printf("[SEEDER] Seeding master Kategori Penjamin berhasil (site=%s).", siteID)
 	return nil
 }
 
-// SeedDefaultImmutableCustomers menginisialisasi tipe penjamin dan customer immutable sistem untuk tipe penjamin PERSONAL:
-// 1. PERSONAL (Pasien Personal / Umum - Pribadi / Mandiri)
-// 2. KITAS (Pasien WNA Pemegang KITAS / KITAP)
-// 3. PASSPORT (Pasien WNA Paspor / Asing - Turis / Non-KITAS)
+// SeedDefaultImmutableCustomers menginisialisasi tipe penjamin dan customer immutable pada site default.
 func SeedDefaultImmutableCustomers(db *gorm.DB) error {
-	// 1. Pastikan Customer Types sudah ada
-	if err := SeedCustomerTypes(db); err != nil {
+	siteID, err := resolveDefaultSiteID(db)
+	if err != nil {
+		return err
+	}
+	return SeedDefaultImmutableCustomersForSite(db, siteID, "system-seeder")
+}
+
+// SeedDefaultImmutableCustomersForSite menginisialisasi tipe penjamin dan customer immutable untuk siteID.
+// Aman dipanggil di dalam transaksi pembuatan site baru.
+func SeedDefaultImmutableCustomersForSite(db *gorm.DB, siteID string, operator string) error {
+	siteID = strings.TrimSpace(siteID)
+	if siteID == "" {
+		return errors.New("site_id wajib diisi")
+	}
+	op := strings.TrimSpace(operator)
+	if op == "" {
+		op = "system-seeder"
+	}
+
+	if err := SeedCustomerTypesForSite(db, siteID, op); err != nil {
 		return err
 	}
 
-	log.Println("[SEEDER] Memeriksa & melakukan seeding penjamin sistem / immutable (Personal, KITAS, Pasport/Asing)...")
+	log.Printf("[SEEDER] Memeriksa & melakukan seeding penjamin immutable (site=%s)...", siteID)
 
-	// 2. Cari tipe customer PERSONAL
 	var personalType CustomerType
-	if err := db.Where("code = ?", "PERSONAL").First(&personalType).Error; err != nil {
+	if err := db.Where("site_id = ? AND code = ?", siteID, "PERSONAL").First(&personalType).Error; err != nil {
 		return err
 	}
 
@@ -79,6 +133,7 @@ func SeedDefaultImmutableCustomers(db *gorm.DB) error {
 
 	immutableCustomers := []Customer{
 		{
+			SiteID:         siteID,
 			Code:           "PERSONAL",
 			Name:           "Pasien Personal / Umum (Pribadi)",
 			CustomerTypeID: &personalType.ID,
@@ -88,6 +143,7 @@ func SeedDefaultImmutableCustomers(db *gorm.DB) error {
 			IsImmutable:    true,
 		},
 		{
+			SiteID:         siteID,
 			Code:           "KITAS",
 			Name:           "Pasien WNA Pemegang KITAS / KITAP",
 			CustomerTypeID: &personalType.ID,
@@ -97,6 +153,7 @@ func SeedDefaultImmutableCustomers(db *gorm.DB) error {
 			IsImmutable:    true,
 		},
 		{
+			SiteID:         siteID,
 			Code:           "PASSPORT",
 			Name:           "Pasien WNA Paspor / Asing (Turis)",
 			CustomerTypeID: &personalType.ID,
@@ -107,35 +164,34 @@ func SeedDefaultImmutableCustomers(db *gorm.DB) error {
 		},
 	}
 
-	now := time.Now()
+	now := time.Now().UTC()
 	for _, cust := range immutableCustomers {
 		var existing Customer
-		err := db.Where("code = ?", cust.Code).First(&existing).Error
-		if err == gorm.ErrRecordNotFound {
+		err := db.Where("site_id = ? AND code = ?", siteID, cust.Code).First(&existing).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			cust.ID = uuid.NewV7().String()
-			cust.CreatedBy = "system-seeder"
-			cust.UpdatedBy = "system-seeder"
+			cust.SiteID = siteID
+			cust.CreatedBy = op
+			cust.UpdatedBy = op
 			cust.CreatedAt = now
 			cust.UpdatedAt = now
 			if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&cust).Error; err != nil {
 				return err
 			}
-			log.Printf("[SEEDER] Penjamin immutable '%s' (%s) berhasil dibuat.\n", cust.Code, cust.Name)
+			log.Printf("[SEEDER] Penjamin immutable '%s' (%s) berhasil dibuat untuk site %s.\n", cust.Code, cust.Name, siteID)
 		} else if err == nil {
-			// Jika data sudah ada, pastikan is_immutable bernilai true dan customer_type_id terhubung
-			updates := map[string]interface{}{
+			updates := map[string]any{
 				"is_immutable":     true,
 				"customer_type_id": personalType.ID,
 			}
 			if err := db.Model(&existing).Updates(updates).Error; err != nil {
 				return err
 			}
-			log.Printf("[SEEDER] Penjamin '%s' diperbarui menjadi immutable.\n", cust.Code)
 		} else {
 			return err
 		}
 	}
 
-	log.Println("[SEEDER] Seeding penjamin immutable berhasil.")
+	log.Printf("[SEEDER] Seeding penjamin immutable berhasil (site=%s).", siteID)
 	return nil
 }

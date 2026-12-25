@@ -12,7 +12,8 @@ import (
 // ItemCategory merepresentasikan pengelompokan item untuk pemetaan COA pendapatan
 type ItemCategory struct {
 	ID              string         `gorm:"primaryKey;size:36" json:"id"`
-	Code            string         `gorm:"uniqueIndex:idx_item_categories_code,where:deleted_at IS NULL;size:50;not null" json:"code"`
+	SiteID          string         `gorm:"size:36;not null;index;uniqueIndex:idx_item_categories_site_code,where:deleted_at IS NULL" json:"site_id,omitempty"`
+	Code            string         `gorm:"uniqueIndex:idx_item_categories_site_code,where:deleted_at IS NULL;size:50;not null" json:"code"`
 	Name            string         `gorm:"size:150;not null" json:"name"`
 	ItemType        enums.ItemType `gorm:"size:20;not null" json:"item_type"` // Filter subtipe item
 	IncomeCOACode   *string        `gorm:"size:50" json:"income_coa_code,omitempty"`
@@ -42,7 +43,8 @@ func (c *ItemCategory) BeforeCreate(tx *gorm.DB) error {
 // ItemProductLine merepresentasikan lini produk persediaan dan pemetaan COA persediaan/HPP/aset
 type ItemProductLine struct {
 	ID                              string  `gorm:"primaryKey;size:36" json:"id"`
-	Code                            string  `gorm:"uniqueIndex:idx_item_product_lines_code,where:deleted_at IS NULL;size:50;not null" json:"code"`
+	SiteID                          string  `gorm:"size:36;not null;index;uniqueIndex:idx_item_product_lines_site_code,where:deleted_at IS NULL" json:"site_id,omitempty"`
+	Code                            string  `gorm:"uniqueIndex:idx_item_product_lines_site_code,where:deleted_at IS NULL;size:50;not null" json:"code"`
 	Name                            string  `gorm:"size:150;not null" json:"name"`
 	InventoryCOACode                *string `gorm:"size:50" json:"inventory_coa_code,omitempty"`
 	CogsCOACode                     *string `gorm:"size:50" json:"cogs_coa_code,omitempty"`
@@ -75,7 +77,8 @@ func (pl *ItemProductLine) BeforeCreate(tx *gorm.DB) error {
 // Item adalah entitas universal / aggregate root untuk katalog produk fisik dan layanan tarif rumah sakit
 type Item struct {
 	ID            string         `gorm:"primaryKey;size:36" json:"id"`
-	Code          string         `gorm:"uniqueIndex:idx_items_code,where:deleted_at IS NULL;size:50;not null" json:"code"`
+	SiteID        string         `gorm:"size:36;not null;index;uniqueIndex:idx_items_site_code,where:deleted_at IS NULL" json:"site_id,omitempty"`
+	Code          string         `gorm:"uniqueIndex:idx_items_site_code,where:deleted_at IS NULL;size:50;not null" json:"code"`
 	Name          string         `gorm:"size:200;not null;index:idx_items_name" json:"name"`
 	GenericName   *string        `gorm:"size:200" json:"generic_name,omitempty"`
 	ItemType      enums.ItemType `gorm:"size:20;not null;index:idx_items_type" json:"item_type"`

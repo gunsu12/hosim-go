@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"hosim-go/internal/database"
+	"hosim-go/internal/sitecontext"
 
 	"gorm.io/gorm"
 )
@@ -43,6 +44,7 @@ var (
 
 // AuditEntry adalah payload audit yang diteruskan oleh application layer.
 type AuditEntry struct {
+	SiteID        *string
 	ActorID       string
 	ActorUsername string
 	ActorRole     string
@@ -122,6 +124,7 @@ func (w *writer) Write(ctx context.Context, entry AuditEntry) error {
 	}
 
 	record := AuditLog{
+		SiteID:        resolveSiteIDPtr(ctx, entry.SiteID),
 		ActorID:       entry.ActorID,
 		ActorUsername: usernamePtr,
 		ActorRole:     entry.ActorRole,
@@ -137,4 +140,16 @@ func (w *writer) Write(ctx context.Context, entry AuditEntry) error {
 	// Gunakan koneksi transaksi aktif jika tersedia di context
 	db := database.DBFromContextOr(ctx, w.db)
 	return db.Create(&record).Error
+}
+
+func resolveSiteIDPtr(ctx context.Context, explicit *string) *string {
+	if explicit != nil {
+		if trimmed := strings.TrimSpace(*explicit); trimmed != "" {
+			return &trimmed
+		}
+	}
+	if fromCtx := sitecontext.SiteIDFromContext(ctx); fromCtx != "" {
+		return &fromCtx
+	}
+	return nil
 }

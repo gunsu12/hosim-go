@@ -11,6 +11,7 @@ import (
 
 	"hosim-go/internal/audit"
 	"hosim-go/internal/middleware"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/response"
 
 	"github.com/gin-gonic/gin"
@@ -208,6 +209,9 @@ func (h *Handler) writeError(c *gin.Context, err error, logMsg string) {
 		c.AbortWithStatus(499)
 	case errors.Is(err, context.DeadlineExceeded):
 		response.Error(c, http.StatusGatewayTimeout, "Permintaan ke layanan gudang/depo melebihi batas waktu", nil)
+	case errors.Is(err, sitecontext.ErrSiteContextMissing),
+		errors.Is(err, sitecontext.ErrCrossSiteForbidden):
+		response.Error(c, http.StatusForbidden, err.Error(), nil)
 	case errors.Is(err, ErrStorageNotFound):
 		response.Error(c, http.StatusNotFound, err.Error(), nil)
 	case errors.Is(err, ErrNameRequired),

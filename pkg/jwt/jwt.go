@@ -22,20 +22,40 @@ type CustomClaims struct {
 	Role           string   `json:"role"`
 	Permissions    []string `json:"permissions"`
 	PractitionerID *string  `json:"practitioner_id,omitempty"`
+	SiteID         *string  `json:"site_id,omitempty"`
+	ScopeVersion   int      `json:"scope_version"`
 	jwt.RegisteredClaims
 }
 
-// GenerateAccessToken membuat JWT Access Token berumur pendek
-func GenerateAccessToken(userID, username, role string, permissions []string, practitionerID *string, secret string, duration time.Duration) (string, error) {
+// TokenInput memuat parameter pembuatan JWT Access Token dengan isolasi site dan scope version.
+type TokenInput struct {
+	UserID         string
+	Username       string
+	Role           string
+	Permissions    []string
+	PractitionerID *string
+	SiteID         *string
+	ScopeVersion   int
+}
+
+// GenerateAccessTokenWithScope membuat JWT Access Token dengan klaim site_id dan scope_version.
+func GenerateAccessTokenWithScope(input TokenInput, secret string, duration time.Duration) (string, error) {
 	now := time.Now()
+	scopeVersion := input.ScopeVersion
+	if scopeVersion <= 0 {
+		scopeVersion = 1
+	}
+
 	claims := CustomClaims{
-		UserID:         userID,
-		Username:       username,
-		Role:           role,
-		Permissions:    permissions,
-		PractitionerID: practitionerID,
+		UserID:         input.UserID,
+		Username:       input.Username,
+		Role:           input.Role,
+		Permissions:    input.Permissions,
+		PractitionerID: input.PractitionerID,
+		SiteID:         input.SiteID,
+		ScopeVersion:   scopeVersion,
 		RegisteredClaims: jwt.RegisteredClaims{
-			Subject:   userID,
+			Subject:   input.UserID,
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(now.Add(duration)),
 			NotBefore: jwt.NewNumericDate(now),
@@ -50,6 +70,18 @@ func GenerateAccessToken(userID, username, role string, permissions []string, pr
 	}
 
 	return signedToken, nil
+}
+
+// GenerateAccessToken membuat JWT Access Token berumur pendek (wrapper kompatibilitas default ScopeVersion=1).
+func GenerateAccessToken(userID, username, role string, permissions []string, practitionerID *string, secret string, duration time.Duration) (string, error) {
+	return GenerateAccessTokenWithScope(TokenInput{
+		UserID:         userID,
+		Username:       username,
+		Role:           role,
+		Permissions:    permissions,
+		PractitionerID: practitionerID,
+		ScopeVersion:   1,
+	}, secret, duration)
 }
 
 // ValidateToken memverifikasi signature dan masa berlaku JWT Access Token

@@ -18,10 +18,11 @@ Penggunaan:
 
 Opsi Flag:
   -type string   Kategori seeder yang ingin dijalankan (default: "all")
-                 Pilihan: all, rbac, customer, satusehat, practitioner, catalog, catalog-items, item-medications, item-generals, item-tariffs, accounting, coa-head, family, family-coa, storage
+                 Pilihan: all, site, rbac, customer, satusehat, practitioner, catalog, catalog-items, item-medications, item-generals, item-tariffs, accounting, coa-head, family, family-coa, storage
 
 Contoh:
   go run cmd/seed/main.go
+  go run cmd/seed/main.go -type=site
   go run cmd/seed/main.go -type=family
   go run cmd/seed/main.go -type=accounting
   go run cmd/seed/main.go -type=customer
@@ -58,6 +59,8 @@ func main() {
 	switch *seedType {
 	case "all":
 		seedErr = seeder.RunAll(db)
+	case "site", "sites":
+		seedErr = seeder.RunSite(db)
 	case "rbac":
 		seedErr = seeder.RunRBAC(db)
 	case "customer", "finance-customer":

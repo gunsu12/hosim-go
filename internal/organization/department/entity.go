@@ -10,7 +10,8 @@ import (
 
 type Department struct {
 	ID                string                `gorm:"primaryKey;size:36" json:"id"`
-	Code              string                `gorm:"uniqueIndex;size:255" json:"code"`
+	SiteID            string                `gorm:"column:site_id;size:36;not null;index" json:"site_id"`
+	Code              string                `gorm:"size:255" json:"code"`
 	Name              string                `gorm:"size:255" json:"name"`
 	Address           *string               `gorm:"size:255" json:"address,omitempty"`
 	Phone             *string               `gorm:"size:255" json:"phone,omitempty"`

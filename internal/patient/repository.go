@@ -2,7 +2,11 @@ package patient
 
 import (
 	"context"
+	"fmt"
 	"strings"
+
+	"hosim-go/internal/database"
+	"hosim-go/internal/sitecontext"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -22,7 +26,8 @@ type Repository interface {
 	FindByNIK(ctx context.Context, nik string) (*Patient, error)
 	FindByMedicalRecordNo(ctx context.Context, medicalRecordNo string) (*Patient, error)
 	FindAll(ctx context.Context, params ListParams) ([]Patient, int, error)
-	GetLastMedicalRecordNo(ctx context.Context) (string, error)
+	NextMedicalRecordNo(ctx context.Context) (string, error)
+	SyncMedicalRecordSequence(ctx context.Context, manualSeq int64) error
 }
 
 type repository struct {
@@ -33,20 +38,41 @@ func NewRepository(db *gorm.DB) Repository {
 	return &repository{db: db}
 }
 
-// create data patient
+// Create menyimpan pasien baru dalam scope site_id aktif.
 func (r *repository) Create(ctx context.Context, patient *Patient) (*Patient, error) {
-	result := r.db.WithContext(ctx).Create(patient)
-	if result.Error != nil {
-		return nil, result.Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	patient.SiteID = siteID
+	if err := database.DBFromContextOr(ctx, r.db).Create(patient).Error; err != nil {
+		return nil, err
 	}
 	return patient, nil
 }
 
-// update data patient
+// Update memperbarui data pasien beserta relasi anak secara atomik dalam scope site_id aktif.
 func (r *repository) Update(ctx context.Context, patient *Patient) (*Patient, error) {
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Simpan data pokok pasien tanpa menimpa relasi otomatis
-		if err := tx.Omit(clause.Associations).Save(patient).Error; err != nil {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	patient.SiteID = siteID
+
+	err = database.DBFromContextOr(ctx, r.db).Transaction(func(tx *gorm.DB) error {
+		// Verifikasi kepemilikan site terlebih dahulu agar update lintas site mustahil terjadi
+		var exists int64
+		if err := tx.Model(&Patient{}).Where("id = ? AND site_id = ?", patient.ID, siteID).Count(&exists).Error; err != nil {
+			return err
+		}
+		if exists == 0 {
+			return gorm.ErrRecordNotFound
+		}
+
+		// Simpan data pokok pasien tanpa menimpa relasi otomatis maupun site_id
+		if err := tx.Omit(clause.Associations, "site_id", "created_at", "created_by").
+			Where("id = ? AND site_id = ?", patient.ID, siteID).
+			Save(patient).Error; err != nil {
 			return err
 		}
 
@@ -107,14 +133,22 @@ func (r *repository) Update(ctx context.Context, patient *Patient) (*Patient, er
 	return patient, nil
 }
 
-// delete data patient
+// Delete melakukan soft delete pasien beserta sub-tabel anak dalam scope site_id aktif.
 func (r *repository) Delete(ctx context.Context, id string, deletedBy string) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	return database.DBFromContextOr(ctx, r.db).Transaction(func(tx *gorm.DB) error {
 		// Update deleted_by dan soft delete pada pasien utama
-		if err := tx.Model(&Patient{}).Where("id = ?", id).Update("deleted_by", deletedBy).Error; err != nil {
-			return err
+		res := tx.Model(&Patient{}).Where("id = ? AND site_id = ?", id, siteID).Update("deleted_by", deletedBy)
+		if res.Error != nil {
+			return res.Error
 		}
-		if err := tx.Delete(&Patient{}, "id = ?", id).Error; err != nil {
+		if res.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		if err := tx.Where("id = ? AND site_id = ?", id, siteID).Delete(&Patient{}).Error; err != nil {
 			return err
 		}
 
@@ -165,10 +199,13 @@ func (r *repository) Delete(ctx context.Context, id string, deletedBy string) er
 	})
 }
 
-// find by id
 func (r *repository) FindByID(ctx context.Context, id string) (*Patient, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var patient Patient
-	err := r.db.WithContext(ctx).
+	err = database.DBFromContextOr(ctx, r.db).
 		Preload("Customer").
 		Preload("EmergencyContacts", "is_active = ?", true).
 		Preload("Relations", "is_active = ?", true).
@@ -176,7 +213,7 @@ func (r *repository) FindByID(ctx context.Context, id string) (*Patient, error) 
 		Preload("Addresses", "is_active = ?", true).
 		Preload("DrugHistories", "is_active = ?", true).
 		Preload("ChronicalDiseases", "is_active = ?", true).
-		First(&patient, "id = ?", id).Error
+		First(&patient, "id = ? AND site_id = ?", id, siteID).Error
 
 	if err != nil {
 		return nil, err
@@ -184,10 +221,13 @@ func (r *repository) FindByID(ctx context.Context, id string) (*Patient, error) 
 	return &patient, nil
 }
 
-// find by nik
 func (r *repository) FindByNIK(ctx context.Context, nik string) (*Patient, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var patient Patient
-	err := r.db.WithContext(ctx).
+	err = database.DBFromContextOr(ctx, r.db).
 		Preload("Customer").
 		Preload("EmergencyContacts", "is_active = ?", true).
 		Preload("Relations", "is_active = ?", true).
@@ -195,17 +235,20 @@ func (r *repository) FindByNIK(ctx context.Context, nik string) (*Patient, error
 		Preload("Addresses", "is_active = ?", true).
 		Preload("DrugHistories", "is_active = ?", true).
 		Preload("ChronicalDiseases", "is_active = ?", true).
-		First(&patient, "nik = ?", nik).Error
+		First(&patient, "nik = ? AND site_id = ?", nik, siteID).Error
 	if err != nil {
 		return nil, err
 	}
 	return &patient, nil
 }
 
-// find by medical record no
 func (r *repository) FindByMedicalRecordNo(ctx context.Context, medicalRecordNo string) (*Patient, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var patient Patient
-	err := r.db.WithContext(ctx).
+	err = database.DBFromContextOr(ctx, r.db).
 		Preload("Customer").
 		Preload("EmergencyContacts", "is_active = ?", true).
 		Preload("Relations", "is_active = ?", true).
@@ -213,38 +256,37 @@ func (r *repository) FindByMedicalRecordNo(ctx context.Context, medicalRecordNo 
 		Preload("Addresses", "is_active = ?", true).
 		Preload("DrugHistories", "is_active = ?", true).
 		Preload("ChronicalDiseases", "is_active = ?", true).
-		First(&patient, "medical_record_no = ?", medicalRecordNo).Error
+		First(&patient, "medical_record_no = ? AND site_id = ?", medicalRecordNo, siteID).Error
 	if err != nil {
 		return nil, err
 	}
 	return &patient, nil
 }
 
-// find all yang bersih dan berkinerja tinggi
 func (r *repository) FindAll(ctx context.Context, params ListParams) ([]Patient, int, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	var patients []Patient
 	var count int64
 
-	// 1. Buat base query
-	query := r.db.WithContext(ctx).Model(&Patient{})
+	query := database.DBFromContextOr(ctx, r.db).Model(&Patient{}).Where("site_id = ?", siteID)
 
-	// 2. Pasang filter HANYA JIKA user mengetik pencarian (PostgreSQL ILIKE)
 	if params.Search != "" {
 		searchTerm := "%" + strings.TrimSpace(params.Search) + "%"
 		query = query.Where(
-			"medical_record_no ILIKE ? OR full_name ILIKE ? OR nik ILIKE ? OR family_card_no ILIKE ? OR phone ILIKE ?",
+			"(medical_record_no ILIKE ? OR full_name ILIKE ? OR nik ILIKE ? OR family_card_no ILIKE ? OR phone ILIKE ?)",
 			searchTerm, searchTerm, searchTerm, searchTerm, searchTerm,
 		)
 	}
 
-	// 3. Hitung total data yang cocok (untuk keperluan info pagination)
 	if err := query.Count(&count).Error; err != nil {
 		return nil, 0, err
 	}
 
-	// 4. Ambil datanya sesuai limit dan offset halaman
 	offset := (params.Page - 1) * params.Limit
-	err := query.
+	err = query.
 		Preload("Customer").
 		Order("created_at DESC").
 		Limit(params.Limit).
@@ -258,26 +300,45 @@ func (r *repository) FindAll(ctx context.Context, params ListParams) ([]Patient,
 	return patients, int(count), nil
 }
 
-// get last medical record no (hanya mengambil nomor rekam medis 8 digit numerik)
-func (r *repository) GetLastMedicalRecordNo(ctx context.Context) (string, error) {
-	var candidates []string
-	err := r.db.WithContext(ctx).
-		Model(&Patient{}).
-		Unscoped().
-		Where("length(medical_record_no) = ?", 8).
-		Order("medical_record_no DESC").
-		Limit(50).
-		Pluck("medical_record_no", &candidates).Error
-
+// NextMedicalRecordNo menaikkan sequence atomik per site_id dan mengembalikan No. RM 8 digit.
+func (r *repository) NextMedicalRecordNo(ctx context.Context) (string, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
 	if err != nil {
 		return "", err
 	}
 
-	for _, rm := range candidates {
-		if len(rm) == 8 && isDigits(rm) {
-			return rm, nil
-		}
+	var seq int64
+	err = database.DBFromContextOr(ctx, r.db).Raw(`
+		INSERT INTO patient_mrn_sequences (site_id, last_seq, updated_at)
+		VALUES (?, 1, CURRENT_TIMESTAMP)
+		ON CONFLICT (site_id) DO UPDATE
+		SET last_seq = patient_mrn_sequences.last_seq + 1,
+		    updated_at = CURRENT_TIMESTAMP
+		RETURNING last_seq
+	`, siteID).Scan(&seq).Error
+	if err != nil {
+		return "", err
 	}
+	if seq > 99999999 {
+		return "", ErrMaxMedicalRecordExceeded
+	}
+	return fmt.Sprintf("%08d", seq), nil
+}
 
-	return "", nil
+// SyncMedicalRecordSequence memastikan counter sequence tidak tertinggal dari MRN manual yang diimpor.
+func (r *repository) SyncMedicalRecordSequence(ctx context.Context, manualSeq int64) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	if manualSeq <= 0 {
+		return nil
+	}
+	return database.DBFromContextOr(ctx, r.db).Exec(`
+		INSERT INTO patient_mrn_sequences (site_id, last_seq, updated_at)
+		VALUES (?, ?, CURRENT_TIMESTAMP)
+		ON CONFLICT (site_id) DO UPDATE
+		SET last_seq = GREATEST(patient_mrn_sequences.last_seq, EXCLUDED.last_seq),
+		    updated_at = CURRENT_TIMESTAMP
+	`, siteID, manualSeq).Error
 }

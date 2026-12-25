@@ -1,15 +1,29 @@
 package practitioner
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
+	"hosim-go/internal/audit"
 	"hosim-go/internal/middleware"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/response"
 
 	"github.com/gin-gonic/gin"
 )
+
+func enrichAuditContext(c *gin.Context) context.Context {
+	principal := middleware.GetPrincipal(c)
+	return audit.ContextWithActor(c.Request.Context(), audit.ActorInfo{
+		ActorID:       principal.UserID,
+		ActorUsername: principal.Username,
+		ActorRole:     principal.Role,
+		CorrelationID: strings.TrimSpace(c.GetHeader("X-Correlation-ID")),
+	})
+}
 
 type Handler struct {
 	service Service
@@ -66,8 +80,12 @@ func (h *Handler) Create(ctx *gin.Context) {
 
 	operatorID := getOperator(ctx)
 
-	result, err := h.service.CreatePractitioner(ctx.Request.Context(), req, operatorID)
+	result, err := h.service.CreatePractitioner(enrichAuditContext(ctx), req, operatorID)
 	if err != nil {
+		if errors.Is(err, sitecontext.ErrSiteContextMissing) {
+			response.Error(ctx, http.StatusForbidden, err.Error(), nil)
+			return
+		}
 		if errors.Is(err, ErrNIKAlreadyExists) || errors.Is(err, ErrNIPAlreadyExists) || errors.Is(err, ErrIhsAlreadyExists) {
 			response.Error(ctx, http.StatusConflict, err.Error(), nil)
 			return
@@ -174,8 +192,12 @@ func (h *Handler) Update(ctx *gin.Context) {
 
 	operatorID := getOperator(ctx)
 
-	result, err := h.service.UpdatePractitioner(ctx.Request.Context(), id, req, operatorID)
+	result, err := h.service.UpdatePractitioner(enrichAuditContext(ctx), id, req, operatorID)
 	if err != nil {
+		if errors.Is(err, sitecontext.ErrSiteContextMissing) {
+			response.Error(ctx, http.StatusForbidden, err.Error(), nil)
+			return
+		}
 		if errors.Is(err, ErrPractitionerNotFound) {
 			response.Error(ctx, http.StatusNotFound, err.Error(), nil)
 			return
@@ -200,8 +222,12 @@ func (h *Handler) Delete(ctx *gin.Context) {
 	id := ctx.Param("id")
 	operatorID := getOperator(ctx)
 
-	err := h.service.DeletePractitioner(ctx.Request.Context(), id, operatorID)
+	err := h.service.DeletePractitioner(enrichAuditContext(ctx), id, operatorID)
 	if err != nil {
+		if errors.Is(err, sitecontext.ErrSiteContextMissing) {
+			response.Error(ctx, http.StatusForbidden, err.Error(), nil)
+			return
+		}
 		if errors.Is(err, ErrPractitionerNotFound) {
 			response.Error(ctx, http.StatusNotFound, err.Error(), nil)
 			return

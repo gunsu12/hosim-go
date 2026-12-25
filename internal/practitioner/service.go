@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"hosim-go/internal/audit"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/enums"
 
 	"gorm.io/gorm"
@@ -99,12 +101,58 @@ type Service interface {
 	ListSpecialties(ctx context.Context) ([]Specialty, error)
 }
 
-type service struct {
-	repo Repository
+type Option func(*service)
+
+func WithAuditWriter(w audit.AuditWriter) Option {
+	return func(s *service) { s.auditWriter = w }
 }
 
-func NewService(repo Repository) Service {
-	return &service{repo: repo}
+type service struct {
+	repo        Repository
+	auditWriter audit.AuditWriter
+}
+
+func NewService(repo Repository, opts ...Option) Service {
+	s := &service{repo: repo}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
+}
+
+func (s *service) writeAudit(ctx context.Context, operator, action, resourceID string, before, after any) {
+	if s.auditWriter == nil {
+		return
+	}
+	actor := audit.ResolveActor(ctx, operator)
+	_ = s.auditWriter.Write(ctx, audit.AuditEntry{
+		ActorID:       actor.ActorID,
+		ActorUsername: actor.ActorUsername,
+		ActorRole:     actor.ActorRole,
+		Action:        action,
+		ResourceType:  "PRACTITIONER",
+		ResourceID:    resourceID,
+		Before:        before,
+		After:         after,
+		CorrelationID: actor.CorrelationID,
+		Timestamp:     time.Now().UTC(),
+	})
+}
+
+func redactedPractitionerAudit(p *Practitioner) map[string]any {
+	if p == nil {
+		return nil
+	}
+	return map[string]any{
+		"id":        p.ID,
+		"site_id":   p.SiteID,
+		"name":      p.Name,
+		"nip":       p.NIP,
+		"sip":       p.SIP,
+		"is_active": p.IsActive,
+	}
 }
 
 func (s *service) CreatePractitioner(ctx context.Context, req CreatePractitionerRequest, operatorID string) (*Practitioner, error) {
@@ -176,6 +224,7 @@ func (s *service) CreatePractitioner(ctx context.Context, req CreatePractitioner
 	}
 
 	practitioner := &Practitioner{
+		SiteID:              sitecontext.SiteIDFromContext(ctx),
 		NIK:                 req.NIK,
 		NIP:                 req.NIP,
 		Name:                req.Name,
@@ -198,6 +247,7 @@ func (s *service) CreatePractitioner(ctx context.Context, req CreatePractitioner
 	if err != nil {
 		return nil, fmt.Errorf("gagal menyimpan tenaga medis: %w", err)
 	}
+	s.writeAudit(ctx, operatorID, "PRACTITIONER_CREATED", created.ID, nil, redactedPractitionerAudit(created))
 
 	// Ambil kembali data lengkap beserta relasi Preload
 	return s.repo.FindByID(ctx, created.ID)
@@ -302,6 +352,7 @@ func (s *service) UpdatePractitioner(ctx context.Context, id string, req UpdateP
 	if err != nil {
 		return nil, fmt.Errorf("gagal mengupdate tenaga medis: %w", err)
 	}
+	s.writeAudit(ctx, operatorID, "PRACTITIONER_UPDATED", updated.ID, nil, redactedPractitionerAudit(updated))
 
 	return s.repo.FindByID(ctx, updated.ID)
 }
@@ -315,7 +366,11 @@ func (s *service) DeletePractitioner(ctx context.Context, id string, operatorID 
 		return err
 	}
 
-	return s.repo.Delete(ctx, existing.ID, operatorID)
+	if err := s.repo.Delete(ctx, existing.ID, operatorID); err != nil {
+		return err
+	}
+	s.writeAudit(ctx, operatorID, "PRACTITIONER_DELETED", existing.ID, redactedPractitionerAudit(existing), nil)
+	return nil
 }
 
 func (s *service) GetPractitionerByID(ctx context.Context, id string) (*Practitioner, error) {

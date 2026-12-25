@@ -219,20 +219,55 @@ var DefaultItemProductLines = []ItemProductLine{
 	},
 }
 
-// SeedItemCategories mengisi data master kategori item secara idempoten
+func resolveDefaultSiteID(db *gorm.DB) (string, error) {
+	if db == nil {
+		return "", errors.New("koneksi database tidak boleh nil")
+	}
+	var row struct {
+		ID string `gorm:"column:id"`
+	}
+	if err := db.Table("sites").
+		Select("id").
+		Where("is_default = ? AND deleted_at IS NULL", true).
+		Order("created_at ASC").
+		Limit(1).
+		Scan(&row).Error; err != nil {
+		return "", fmt.Errorf("gagal mencari site default: %w", err)
+	}
+	if row.ID == "" {
+		return "", errors.New("site default belum tersedia; jalankan migrasi/seeder site terlebih dahulu")
+	}
+	return row.ID, nil
+}
+
+// SeedItemCategories mengisi data master kategori item pada site default secara idempoten
 func SeedItemCategories(db *gorm.DB) error {
+	siteID, err := resolveDefaultSiteID(db)
+	if err != nil {
+		return err
+	}
+	return SeedItemCategoriesForSite(db, siteID)
+}
+
+// SeedItemCategoriesForSite mengisi data master kategori item untuk satu site secara idempoten
+func SeedItemCategoriesForSite(db *gorm.DB, siteID string) error {
 	if db == nil {
 		return errors.New("koneksi database tidak boleh nil")
 	}
+	siteID = strings.TrimSpace(siteID)
+	if siteID == "" {
+		return errors.New("site_id wajib diisi")
+	}
 
-	log.Println("[SEEDER] Memeriksa & melakukan seeding master Kategori Item (Item Categories)...")
+	log.Printf("[SEEDER] Memeriksa & melakukan seeding master Kategori Item (site=%s)...", siteID)
 	now := time.Now().UTC()
 
 	for _, cat := range DefaultItemCategories {
 		var existing ItemCategory
-		err := db.Where("code = ?", cat.Code).First(&existing).Error
+		err := db.Where("site_id = ? AND code = ?", siteID, cat.Code).First(&existing).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			cat.ID = uuid.NewV7().String()
+			cat.SiteID = siteID
 			cat.CreatedBy = catalogSeederActor
 			cat.UpdatedBy = catalogSeederActor
 			cat.CreatedAt = now
@@ -260,7 +295,7 @@ func SeedItemCategories(db *gorm.DB) error {
 		if len(updates) > 0 {
 			updates["updated_at"] = now
 			updates["updated_by"] = catalogSeederActor
-			if err := db.Model(&ItemCategory{}).Where("id = ?", existing.ID).Updates(updates).Error; err != nil {
+			if err := db.Model(&ItemCategory{}).Where("site_id = ? AND id = ?", siteID, existing.ID).Updates(updates).Error; err != nil {
 				return fmt.Errorf("gagal memperbarui COA legacy kategori item %s: %w", cat.Code, err)
 			}
 		}
@@ -270,20 +305,34 @@ func SeedItemCategories(db *gorm.DB) error {
 	return nil
 }
 
-// SeedItemProductLines mengisi data master lini produk persediaan secara idempoten
+// SeedItemProductLines mengisi data master lini produk persediaan pada site default secara idempoten
 func SeedItemProductLines(db *gorm.DB) error {
+	siteID, err := resolveDefaultSiteID(db)
+	if err != nil {
+		return err
+	}
+	return SeedItemProductLinesForSite(db, siteID)
+}
+
+// SeedItemProductLinesForSite mengisi data master lini produk persediaan untuk satu site secara idempoten
+func SeedItemProductLinesForSite(db *gorm.DB, siteID string) error {
 	if db == nil {
 		return errors.New("koneksi database tidak boleh nil")
 	}
+	siteID = strings.TrimSpace(siteID)
+	if siteID == "" {
+		return errors.New("site_id wajib diisi")
+	}
 
-	log.Println("[SEEDER] Memeriksa & melakukan seeding master Lini Produk Item (Item Product Lines)...")
+	log.Printf("[SEEDER] Memeriksa & melakukan seeding master Lini Produk Item (site=%s)...", siteID)
 	now := time.Now().UTC()
 
 	for _, pl := range DefaultItemProductLines {
 		var existing ItemProductLine
-		err := db.Where("code = ?", pl.Code).First(&existing).Error
+		err := db.Where("site_id = ? AND code = ?", siteID, pl.Code).First(&existing).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			pl.ID = uuid.NewV7().String()
+			pl.SiteID = siteID
 			pl.CreatedBy = catalogSeederActor
 			pl.UpdatedBy = catalogSeederActor
 			pl.CreatedAt = now
@@ -323,7 +372,7 @@ func SeedItemProductLines(db *gorm.DB) error {
 		if len(updates) > 0 {
 			updates["updated_at"] = now
 			updates["updated_by"] = catalogSeederActor
-			if err := db.Model(&ItemProductLine{}).Where("id = ?", existing.ID).Updates(updates).Error; err != nil {
+			if err := db.Model(&ItemProductLine{}).Where("site_id = ? AND id = ?", siteID, existing.ID).Updates(updates).Error; err != nil {
 				return fmt.Errorf("gagal memperbarui COA legacy lini produk item %s: %w", pl.Code, err)
 			}
 		}
@@ -333,16 +382,25 @@ func SeedItemProductLines(db *gorm.DB) error {
 	return nil
 }
 
-// SeedCatalogMasterData menjalankan seluruh seeder untuk master kategori, lini produk, dan item katalog (obat, barang umum, tarif)
+// SeedCatalogMasterData menjalankan seluruh seeder untuk master kategori, lini produk, dan item katalog pada site default
 func SeedCatalogMasterData(db *gorm.DB) error {
+	siteID, err := resolveDefaultSiteID(db)
+	if err != nil {
+		return err
+	}
+	return SeedCatalogMasterDataForSite(db, siteID)
+}
+
+// SeedCatalogMasterDataForSite menjalankan seluruh seeder untuk master kategori, lini produk, dan item katalog untuk satu site
+func SeedCatalogMasterDataForSite(db *gorm.DB, siteID string) error {
 	if db == nil {
 		return errors.New("koneksi database tidak boleh nil")
 	}
-	if err := SeedItemCategories(db); err != nil {
+	if err := SeedItemCategoriesForSite(db, siteID); err != nil {
 		return err
 	}
-	if err := SeedItemProductLines(db); err != nil {
+	if err := SeedItemProductLinesForSite(db, siteID); err != nil {
 		return err
 	}
-	return seedAllItems(db)
+	return seedAllItemsForSite(db, siteID)
 }

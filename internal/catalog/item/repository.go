@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 
+	"hosim-go/internal/database"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/enums"
 
 	"gorm.io/gorm"
@@ -118,10 +120,28 @@ func NewRepository(db *gorm.DB) Repository {
 	return &gormRepository{db: db}
 }
 
+func (r *gormRepository) conn(ctx context.Context) *gorm.DB {
+	return database.DBFromContextOr(ctx, r.db)
+}
+
 func (r *gormRepository) WithTransaction(ctx context.Context, fn func(txRepo Repository) error) error {
+	if tx := database.GetTxFromContext(ctx); tx != nil {
+		return fn(&gormRepository{db: tx.WithContext(ctx)})
+	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		return fn(&gormRepository{db: tx})
 	})
+}
+
+func (r *gormRepository) ensureItemOwnedBySite(ctx context.Context, siteID, itemID string) error {
+	var count int64
+	if err := r.conn(ctx).Model(&Item{}).Where("id = ? AND site_id = ? AND deleted_at IS NULL", itemID, siteID).Count(&count).Error; err != nil {
+		return err
+	}
+	if count == 0 {
+		return ErrItemNotFound
+	}
+	return nil
 }
 
 // ==========================================
@@ -129,24 +149,50 @@ func (r *gormRepository) WithTransaction(ctx context.Context, fn func(txRepo Rep
 // ==========================================
 
 func (r *gormRepository) CreateItem(ctx context.Context, item *Item) error {
-	return r.db.WithContext(ctx).Omit(clause.Associations).Create(item).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	item.SiteID = siteID
+	return r.conn(ctx).Omit(clause.Associations).Create(item).Error
 }
 
 func (r *gormRepository) UpdateItem(ctx context.Context, item *Item) error {
-	return r.db.WithContext(ctx).Omit(clause.Associations).Save(item).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	item.SiteID = siteID
+	res := r.conn(ctx).
+		Model(&Item{}).
+		Where("id = ? AND site_id = ? AND deleted_at IS NULL", item.ID, siteID).
+		Omit(clause.Associations).
+		Select("code", "name", "generic_name", "item_type", "category_id", "product_line_id", "is_active", "updated_at", "updated_by").
+		Updates(item)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrItemNotFound
+	}
+	return nil
 }
 
 func (r *gormRepository) FindItemByID(ctx context.Context, id string) (*Item, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var item Item
-	err := r.db.WithContext(ctx).
-		Preload("Category").
-		Preload("ProductLine").
+	err = r.conn(ctx).
+		Preload("Category", "site_id = ?", siteID).
+		Preload("ProductLine", "site_id = ?", siteID).
 		Preload("Medication").
 		Preload("General").
 		Preload("Asset").
 		Preload("Tariff").
 		Preload("Units").
-		Where("id = ?", id).
+		Where("id = ? AND site_id = ?", id, siteID).
 		First(&item).Error
 
 	if err != nil {
@@ -159,8 +205,12 @@ func (r *gormRepository) FindItemByID(ctx context.Context, id string) (*Item, er
 }
 
 func (r *gormRepository) FindItemByCode(ctx context.Context, code string) (*Item, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var item Item
-	err := r.db.WithContext(ctx).Where("code = ?", strings.TrimSpace(code)).First(&item).Error
+	err = r.conn(ctx).Where("code = ? AND site_id = ?", strings.TrimSpace(code), siteID).First(&item).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrItemNotFound
@@ -171,17 +221,22 @@ func (r *gormRepository) FindItemByCode(ctx context.Context, code string) (*Item
 }
 
 func (r *gormRepository) FindAllItems(ctx context.Context, params ListParams) ([]Item, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	var items []Item
 	var total int64
 
-	query := r.db.WithContext(ctx).Model(&Item{}).
-		Preload("Category").
-		Preload("ProductLine").
-		Preload("Units")
+	query := r.conn(ctx).Model(&Item{}).
+		Preload("Category", "site_id = ?", siteID).
+		Preload("ProductLine", "site_id = ?", siteID).
+		Preload("Units").
+		Where("site_id = ?", siteID)
 
 	if params.Search != "" {
 		s := "%" + strings.ToLower(strings.TrimSpace(params.Search)) + "%"
-		query = query.Where("LOWER(name) LIKE ? OR LOWER(code) LIKE ? OR LOWER(generic_name) LIKE ?", s, s, s)
+		query = query.Where("(LOWER(name) LIKE ? OR LOWER(code) LIKE ? OR LOWER(generic_name) LIKE ?)", s, s, s)
 	}
 
 	if params.ItemType != nil {
@@ -220,8 +275,12 @@ func (r *gormRepository) FindAllItems(ctx context.Context, params ListParams) ([
 }
 
 func (r *gormRepository) DeleteItem(ctx context.Context, id string, deletedBy string) error {
-	return r.db.WithContext(ctx).Model(&Item{}).
-		Where("id = ?", id).
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	return r.conn(ctx).Model(&Item{}).
+		Where("id = ? AND site_id = ?", id, siteID).
 		Updates(map[string]interface{}{
 			"deleted_by": deletedBy,
 			"deleted_at": gorm.Expr("CURRENT_TIMESTAMP"),
@@ -233,16 +292,37 @@ func (r *gormRepository) DeleteItem(ctx context.Context, id string, deletedBy st
 // ==========================================
 
 func (r *gormRepository) CreateMedication(ctx context.Context, med *ItemMedication) error {
-	return r.db.WithContext(ctx).Create(med).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	if err := r.ensureItemOwnedBySite(ctx, siteID, med.ItemID); err != nil {
+		return err
+	}
+	return r.conn(ctx).Create(med).Error
 }
 
 func (r *gormRepository) UpdateMedication(ctx context.Context, med *ItemMedication) error {
-	return r.db.WithContext(ctx).Save(med).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	if err := r.ensureItemOwnedBySite(ctx, siteID, med.ItemID); err != nil {
+		return err
+	}
+	return r.conn(ctx).Save(med).Error
 }
 
 func (r *gormRepository) FindMedicationByItemID(ctx context.Context, itemID string) (*ItemMedication, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var med ItemMedication
-	err := r.db.WithContext(ctx).Where("item_id = ?", itemID).First(&med).Error
+	err = r.conn(ctx).
+		Joins("JOIN items ON items.id = item_medications.item_id AND items.site_id = ? AND items.deleted_at IS NULL", siteID).
+		Where("item_medications.item_id = ?", itemID).
+		First(&med).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrItemNotFound
@@ -253,16 +333,37 @@ func (r *gormRepository) FindMedicationByItemID(ctx context.Context, itemID stri
 }
 
 func (r *gormRepository) CreateGeneral(ctx context.Context, gen *ItemGeneral) error {
-	return r.db.WithContext(ctx).Create(gen).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	if err := r.ensureItemOwnedBySite(ctx, siteID, gen.ItemID); err != nil {
+		return err
+	}
+	return r.conn(ctx).Create(gen).Error
 }
 
 func (r *gormRepository) UpdateGeneral(ctx context.Context, gen *ItemGeneral) error {
-	return r.db.WithContext(ctx).Save(gen).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	if err := r.ensureItemOwnedBySite(ctx, siteID, gen.ItemID); err != nil {
+		return err
+	}
+	return r.conn(ctx).Save(gen).Error
 }
 
 func (r *gormRepository) FindGeneralByItemID(ctx context.Context, itemID string) (*ItemGeneral, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var gen ItemGeneral
-	err := r.db.WithContext(ctx).Where("item_id = ?", itemID).First(&gen).Error
+	err = r.conn(ctx).
+		Joins("JOIN items ON items.id = item_generals.item_id AND items.site_id = ? AND items.deleted_at IS NULL", siteID).
+		Where("item_generals.item_id = ?", itemID).
+		First(&gen).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrItemNotFound
@@ -273,16 +374,37 @@ func (r *gormRepository) FindGeneralByItemID(ctx context.Context, itemID string)
 }
 
 func (r *gormRepository) CreateAsset(ctx context.Context, asset *ItemAsset) error {
-	return r.db.WithContext(ctx).Create(asset).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	if err := r.ensureItemOwnedBySite(ctx, siteID, asset.ItemID); err != nil {
+		return err
+	}
+	return r.conn(ctx).Create(asset).Error
 }
 
 func (r *gormRepository) UpdateAsset(ctx context.Context, asset *ItemAsset) error {
-	return r.db.WithContext(ctx).Save(asset).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	if err := r.ensureItemOwnedBySite(ctx, siteID, asset.ItemID); err != nil {
+		return err
+	}
+	return r.conn(ctx).Save(asset).Error
 }
 
 func (r *gormRepository) FindAssetByItemID(ctx context.Context, itemID string) (*ItemAsset, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var asset ItemAsset
-	err := r.db.WithContext(ctx).Where("item_id = ?", itemID).First(&asset).Error
+	err = r.conn(ctx).
+		Joins("JOIN items ON items.id = item_assets.item_id AND items.site_id = ? AND items.deleted_at IS NULL", siteID).
+		Where("item_assets.item_id = ?", itemID).
+		First(&asset).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrItemNotFound
@@ -293,16 +415,37 @@ func (r *gormRepository) FindAssetByItemID(ctx context.Context, itemID string) (
 }
 
 func (r *gormRepository) CreateTariff(ctx context.Context, tariff *ItemTariff) error {
-	return r.db.WithContext(ctx).Create(tariff).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	if err := r.ensureItemOwnedBySite(ctx, siteID, tariff.ItemID); err != nil {
+		return err
+	}
+	return r.conn(ctx).Create(tariff).Error
 }
 
 func (r *gormRepository) UpdateTariff(ctx context.Context, tariff *ItemTariff) error {
-	return r.db.WithContext(ctx).Save(tariff).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	if err := r.ensureItemOwnedBySite(ctx, siteID, tariff.ItemID); err != nil {
+		return err
+	}
+	return r.conn(ctx).Save(tariff).Error
 }
 
 func (r *gormRepository) FindTariffByItemID(ctx context.Context, itemID string) (*ItemTariff, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var tariff ItemTariff
-	err := r.db.WithContext(ctx).Where("item_id = ?", itemID).First(&tariff).Error
+	err = r.conn(ctx).
+		Joins("JOIN items ON items.id = item_tariffs.item_id AND items.site_id = ? AND items.deleted_at IS NULL", siteID).
+		Where("item_tariffs.item_id = ?", itemID).
+		First(&tariff).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrItemNotFound
@@ -317,20 +460,54 @@ func (r *gormRepository) FindTariffByItemID(ctx context.Context, itemID string) 
 // ==========================================
 
 func (r *gormRepository) CreateUnit(ctx context.Context, unit *ItemUnit) error {
-	return r.db.WithContext(ctx).Create(unit).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	if err := r.ensureItemOwnedBySite(ctx, siteID, unit.ItemID); err != nil {
+		return err
+	}
+	return r.conn(ctx).Create(unit).Error
 }
 
 func (r *gormRepository) UpdateUnit(ctx context.Context, unit *ItemUnit) error {
-	return r.db.WithContext(ctx).Save(unit).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	if err := r.ensureItemOwnedBySite(ctx, siteID, unit.ItemID); err != nil {
+		return err
+	}
+	return r.conn(ctx).Save(unit).Error
 }
 
 func (r *gormRepository) DeleteUnit(ctx context.Context, id string) error {
-	return r.db.WithContext(ctx).Where("id = ?", id).Delete(&ItemUnit{}).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	res := r.conn(ctx).
+		Where("id = ? AND item_id IN (SELECT id FROM items WHERE site_id = ? AND deleted_at IS NULL)", id, siteID).
+		Delete(&ItemUnit{})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrUnitNotFound
+	}
+	return nil
 }
 
 func (r *gormRepository) FindUnitByID(ctx context.Context, id string) (*ItemUnit, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var unit ItemUnit
-	err := r.db.WithContext(ctx).Where("id = ?", id).First(&unit).Error
+	err = r.conn(ctx).
+		Joins("JOIN items ON items.id = item_units.item_id AND items.site_id = ? AND items.deleted_at IS NULL", siteID).
+		Where("item_units.id = ?", id).
+		First(&unit).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrUnitNotFound
@@ -341,14 +518,29 @@ func (r *gormRepository) FindUnitByID(ctx context.Context, id string) (*ItemUnit
 }
 
 func (r *gormRepository) FindUnitsByItemID(ctx context.Context, itemID string) ([]ItemUnit, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var units []ItemUnit
-	err := r.db.WithContext(ctx).Where("item_id = ?", itemID).Order("conversion_factor ASC").Find(&units).Error
+	err = r.conn(ctx).
+		Joins("JOIN items ON items.id = item_units.item_id AND items.site_id = ? AND items.deleted_at IS NULL", siteID).
+		Where("item_units.item_id = ?", itemID).
+		Order("item_units.conversion_factor ASC").
+		Find(&units).Error
 	return units, err
 }
 
 func (r *gormRepository) FindBaseUnitByItemID(ctx context.Context, itemID string) (*ItemUnit, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var unit ItemUnit
-	err := r.db.WithContext(ctx).Where("item_id = ? AND is_base_unit = true", itemID).First(&unit).Error
+	err = r.conn(ctx).
+		Joins("JOIN items ON items.id = item_units.item_id AND items.site_id = ? AND items.deleted_at IS NULL", siteID).
+		Where("item_units.item_id = ? AND item_units.is_base_unit = true", itemID).
+		First(&unit).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
@@ -363,16 +555,41 @@ func (r *gormRepository) FindBaseUnitByItemID(ctx context.Context, itemID string
 // ==========================================
 
 func (r *gormRepository) CreateCategory(ctx context.Context, cat *ItemCategory) error {
-	return r.db.WithContext(ctx).Create(cat).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	cat.SiteID = siteID
+	return r.conn(ctx).Create(cat).Error
 }
 
 func (r *gormRepository) UpdateCategory(ctx context.Context, cat *ItemCategory) error {
-	return r.db.WithContext(ctx).Save(cat).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	cat.SiteID = siteID
+	res := r.conn(ctx).
+		Model(&ItemCategory{}).
+		Where("id = ? AND site_id = ? AND deleted_at IS NULL", cat.ID, siteID).
+		Select("code", "name", "item_type", "income_coa_code", "discount_coa_code", "sales_tax_coa_code", "is_active", "updated_at", "updated_by").
+		Updates(cat)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrCategoryNotFound
+	}
+	return nil
 }
 
 func (r *gormRepository) DeleteCategory(ctx context.Context, id string, deletedBy string) error {
-	return r.db.WithContext(ctx).Model(&ItemCategory{}).
-		Where("id = ?", id).
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	return r.conn(ctx).Model(&ItemCategory{}).
+		Where("id = ? AND site_id = ?", id, siteID).
 		Updates(map[string]interface{}{
 			"deleted_by": deletedBy,
 			"deleted_at": gorm.Expr("CURRENT_TIMESTAMP"),
@@ -380,8 +597,12 @@ func (r *gormRepository) DeleteCategory(ctx context.Context, id string, deletedB
 }
 
 func (r *gormRepository) FindCategoryByID(ctx context.Context, id string) (*ItemCategory, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var cat ItemCategory
-	err := r.db.WithContext(ctx).Where("id = ?", id).First(&cat).Error
+	err = r.conn(ctx).Where("id = ? AND site_id = ?", id, siteID).First(&cat).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrCategoryNotFound
@@ -392,8 +613,12 @@ func (r *gormRepository) FindCategoryByID(ctx context.Context, id string) (*Item
 }
 
 func (r *gormRepository) FindCategoryByCode(ctx context.Context, code string) (*ItemCategory, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var cat ItemCategory
-	err := r.db.WithContext(ctx).Where("code = ?", strings.TrimSpace(code)).First(&cat).Error
+	err = r.conn(ctx).Where("code = ? AND site_id = ?", strings.TrimSpace(code), siteID).First(&cat).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrCategoryNotFound
@@ -404,14 +629,18 @@ func (r *gormRepository) FindCategoryByCode(ctx context.Context, code string) (*
 }
 
 func (r *gormRepository) FindAllCategories(ctx context.Context, params CategoryListParams) ([]ItemCategory, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	var categories []ItemCategory
 	var total int64
 
-	query := r.db.WithContext(ctx).Model(&ItemCategory{})
+	query := r.conn(ctx).Model(&ItemCategory{}).Where("site_id = ?", siteID)
 
 	if params.Search != "" {
 		s := "%" + strings.ToLower(strings.TrimSpace(params.Search)) + "%"
-		query = query.Where("LOWER(name) LIKE ? OR LOWER(code) LIKE ?", s, s)
+		query = query.Where("(LOWER(name) LIKE ? OR LOWER(code) LIKE ?)", s, s)
 	}
 
 	if params.ItemType != nil {
@@ -442,8 +671,12 @@ func (r *gormRepository) FindAllCategories(ctx context.Context, params CategoryL
 }
 
 func (r *gormRepository) CategoryExists(ctx context.Context, categoryID string) (bool, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return false, err
+	}
 	var count int64
-	err := r.db.WithContext(ctx).Model(&ItemCategory{}).Where("id = ? AND is_active = true", categoryID).Count(&count).Error
+	err = r.conn(ctx).Model(&ItemCategory{}).Where("id = ? AND site_id = ? AND is_active = true", categoryID, siteID).Count(&count).Error
 	return count > 0, err
 }
 
@@ -452,16 +685,46 @@ func (r *gormRepository) CategoryExists(ctx context.Context, categoryID string) 
 // ==========================================
 
 func (r *gormRepository) CreateProductLine(ctx context.Context, pl *ItemProductLine) error {
-	return r.db.WithContext(ctx).Create(pl).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	pl.SiteID = siteID
+	return r.conn(ctx).Create(pl).Error
 }
 
 func (r *gormRepository) UpdateProductLine(ctx context.Context, pl *ItemProductLine) error {
-	return r.db.WithContext(ctx).Save(pl).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	pl.SiteID = siteID
+	res := r.conn(ctx).
+		Model(&ItemProductLine{}).
+		Where("id = ? AND site_id = ? AND deleted_at IS NULL", pl.ID, siteID).
+		Select(
+			"code", "name", "inventory_coa_code", "cogs_coa_code",
+			"purchase_discount_coa_code", "purchase_tax_coa_code",
+			"asset_coa_code", "asset_accumulation_coa_code", "asset_depreciation_expense_coa_code",
+			"is_active", "updated_at", "updated_by",
+		).
+		Updates(pl)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrProductLineNotFound
+	}
+	return nil
 }
 
 func (r *gormRepository) DeleteProductLine(ctx context.Context, id string, deletedBy string) error {
-	return r.db.WithContext(ctx).Model(&ItemProductLine{}).
-		Where("id = ?", id).
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	return r.conn(ctx).Model(&ItemProductLine{}).
+		Where("id = ? AND site_id = ?", id, siteID).
 		Updates(map[string]interface{}{
 			"deleted_by": deletedBy,
 			"deleted_at": gorm.Expr("CURRENT_TIMESTAMP"),
@@ -469,8 +732,12 @@ func (r *gormRepository) DeleteProductLine(ctx context.Context, id string, delet
 }
 
 func (r *gormRepository) FindProductLineByID(ctx context.Context, id string) (*ItemProductLine, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var pl ItemProductLine
-	err := r.db.WithContext(ctx).Where("id = ?", id).First(&pl).Error
+	err = r.conn(ctx).Where("id = ? AND site_id = ?", id, siteID).First(&pl).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrProductLineNotFound
@@ -481,8 +748,12 @@ func (r *gormRepository) FindProductLineByID(ctx context.Context, id string) (*I
 }
 
 func (r *gormRepository) FindProductLineByCode(ctx context.Context, code string) (*ItemProductLine, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var pl ItemProductLine
-	err := r.db.WithContext(ctx).Where("code = ?", strings.TrimSpace(code)).First(&pl).Error
+	err = r.conn(ctx).Where("code = ? AND site_id = ?", strings.TrimSpace(code), siteID).First(&pl).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrProductLineNotFound
@@ -493,14 +764,18 @@ func (r *gormRepository) FindProductLineByCode(ctx context.Context, code string)
 }
 
 func (r *gormRepository) FindAllProductLines(ctx context.Context, params ProductLineListParams) ([]ItemProductLine, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	var productLines []ItemProductLine
 	var total int64
 
-	query := r.db.WithContext(ctx).Model(&ItemProductLine{})
+	query := r.conn(ctx).Model(&ItemProductLine{}).Where("site_id = ?", siteID)
 
 	if params.Search != "" {
 		s := "%" + strings.ToLower(strings.TrimSpace(params.Search)) + "%"
-		query = query.Where("LOWER(name) LIKE ? OR LOWER(code) LIKE ?", s, s)
+		query = query.Where("(LOWER(name) LIKE ? OR LOWER(code) LIKE ?)", s, s)
 	}
 
 	if params.IsActive != nil {
@@ -527,7 +802,11 @@ func (r *gormRepository) FindAllProductLines(ctx context.Context, params Product
 }
 
 func (r *gormRepository) ProductLineExists(ctx context.Context, productLineID string) (bool, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return false, err
+	}
 	var count int64
-	err := r.db.WithContext(ctx).Model(&ItemProductLine{}).Where("id = ? AND is_active = true", productLineID).Count(&count).Error
+	err = r.conn(ctx).Model(&ItemProductLine{}).Where("id = ? AND site_id = ? AND is_active = true", productLineID, siteID).Count(&count).Error
 	return count > 0, err
 }

@@ -110,7 +110,7 @@ func TestGORMColumnNamesMatchMigrations(t *testing.T) {
 			model:     &supplier.Supplier{},
 			wantTable: "suppliers",
 			wantColumns: []string{
-				"id", "code", "name", "supplier_type", "npwp", "pbf_license_number",
+				"id", "site_id", "code", "name", "supplier_type", "npwp", "pbf_license_number",
 				"pbf_license_expiry", "is_pkp", "payment_term_days", "payable_coa_code",
 				"phone", "email", "address", "bank_name", "bank_account_number",
 				"bank_account_holder", "is_active", "created_at", "created_by",
@@ -122,7 +122,7 @@ func TestGORMColumnNamesMatchMigrations(t *testing.T) {
 			model:     &supplier.SupplierItem{},
 			wantTable: "supplier_items",
 			wantColumns: []string{
-				"id", "supplier_id", "item_id", "unit_id", "supplier_item_code",
+				"id", "site_id", "supplier_id", "item_id", "unit_id", "supplier_item_code",
 				"supplier_item_name", "unit_price", "discount_1_percent", "discount_2_percent",
 				"lead_time_days", "min_order_qty", "is_preferred", "is_active",
 				"last_quoted_date", "notes", "created_at", "created_by", "updated_at",

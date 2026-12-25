@@ -60,6 +60,7 @@ var (
 // ChartOfAccount merepresentasikan entitas bagan akun rumah sakit
 type ChartOfAccount struct {
 	ID                string                      `gorm:"size:36;primaryKey" json:"id"`
+	SiteID            string                      `gorm:"size:36;not null;index" json:"site_id,omitempty"`
 	ParentID          *string                     `gorm:"size:36;index" json:"parent_id,omitempty"`
 	ParentCode        *string                     `gorm:"size:50" json:"parent_code,omitempty"`
 	Code              string                      `gorm:"size:50;not null" json:"code"`

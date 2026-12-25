@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"hosim-go/internal/sitecontext"
 )
 
 func TestAuditWriterValidation(t *testing.T) {
@@ -67,5 +69,26 @@ func TestSanitizeCorrelationID(t *testing.T) {
 	}
 	if !strings.HasPrefix(got, "corr-") {
 		t.Fatalf("expected prefix corr-, got %q", got)
+	}
+}
+
+func TestResolveSiteIDPtr(t *testing.T) {
+	if got := resolveSiteIDPtr(context.Background(), nil); got != nil {
+		t.Fatalf("expected nil for global event without context, got %q", *got)
+	}
+
+	ctxWithSite := sitecontext.WithScope(context.Background(), sitecontext.Scope{SiteID: "site-ctx"})
+	if got := resolveSiteIDPtr(ctxWithSite, nil); got == nil || *got != "site-ctx" {
+		t.Fatalf("expected 'site-ctx' from context, got %v", got)
+	}
+
+	explicit := "  site-explicit  "
+	if got := resolveSiteIDPtr(ctxWithSite, &explicit); got == nil || *got != "site-explicit" {
+		t.Fatalf("expected explicit site override 'site-explicit', got %v", got)
+	}
+
+	blank := "   "
+	if got := resolveSiteIDPtr(ctxWithSite, &blank); got == nil || *got != "site-ctx" {
+		t.Fatalf("expected fallback to 'site-ctx' when explicit is blank, got %v", got)
 	}
 }

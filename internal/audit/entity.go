@@ -10,6 +10,7 @@ import (
 // AuditLog merepresentasikan catatan audit append-only di tabel audit_logs.
 type AuditLog struct {
 	ID            string    `gorm:"primaryKey;size:36" json:"id"`
+	SiteID        *string   `gorm:"size:36;index:idx_audit_logs_site_created" json:"site_id,omitempty"`
 	ActorID       string    `gorm:"size:50;not null;index" json:"actor_id"`
 	ActorUsername *string   `gorm:"size:100" json:"actor_username,omitempty"`
 	ActorRole     string    `gorm:"size:50;not null" json:"actor_role"`

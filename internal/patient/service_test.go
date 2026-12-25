@@ -14,7 +14,8 @@ type mockPatientRepo struct {
 	patient.Repository
 	findByNIKFn            func(ctx context.Context, nik string) (*patient.Patient, error)
 	findByIDFn             func(ctx context.Context, id string) (*patient.Patient, error)
-	getLastMedicalRecordFn func(ctx context.Context) (string, error)
+	nextMedicalRecordNoFn  func(ctx context.Context) (string, error)
+	syncMedicalRecordSeqFn func(ctx context.Context, manualSeq int64) error
 	createFn               func(ctx context.Context, p *patient.Patient) (*patient.Patient, error)
 	updateFn               func(ctx context.Context, p *patient.Patient) (*patient.Patient, error)
 }
@@ -33,11 +34,18 @@ func (m *mockPatientRepo) FindByID(ctx context.Context, id string) (*patient.Pat
 	return nil, nil
 }
 
-func (m *mockPatientRepo) GetLastMedicalRecordNo(ctx context.Context) (string, error) {
-	if m.getLastMedicalRecordFn != nil {
-		return m.getLastMedicalRecordFn(ctx)
+func (m *mockPatientRepo) NextMedicalRecordNo(ctx context.Context) (string, error) {
+	if m.nextMedicalRecordNoFn != nil {
+		return m.nextMedicalRecordNoFn(ctx)
 	}
-	return "", nil
+	return "00000001", nil
+}
+
+func (m *mockPatientRepo) SyncMedicalRecordSequence(ctx context.Context, manualSeq int64) error {
+	if m.syncMedicalRecordSeqFn != nil {
+		return m.syncMedicalRecordSeqFn(ctx, manualSeq)
+	}
+	return nil
 }
 
 func (m *mockPatientRepo) Create(ctx context.Context, p *patient.Patient) (*patient.Patient, error) {
@@ -87,13 +95,13 @@ func TestRegisterPatient_NIKDuplikat(t *testing.T) {
 }
 
 func TestRegisterPatient_GenerateNoRMSukses(t *testing.T) {
-	// Setup mock: no RM terakhir di DB adalah 00000005
+	// Setup mock: sequence atomik mengembalikan 00000006
 	mockRepo := &mockPatientRepo{
 		findByNIKFn: func(ctx context.Context, nik string) (*patient.Patient, error) {
 			return nil, nil // NIK belum terdaftar
 		},
-		getLastMedicalRecordFn: func(ctx context.Context) (string, error) {
-			return "00000005", nil
+		nextMedicalRecordNoFn: func(ctx context.Context) (string, error) {
+			return "00000006", nil
 		},
 		createFn: func(ctx context.Context, p *patient.Patient) (*patient.Patient, error) {
 			return p, nil
@@ -116,7 +124,7 @@ func TestRegisterPatient_GenerateNoRMSukses(t *testing.T) {
 		t.Fatalf("seharusnya tidak error: %v", err)
 	}
 
-	// Verifikasi: no RM otomatis harus naik jadi 00000006
+	// Verifikasi: no RM otomatis harus 00000006
 	expectedRM := "00000006"
 	if res.MedicalRecordNo != expectedRM {
 		t.Errorf("diharapkan no RM %s, tapi didapat %s", expectedRM, res.MedicalRecordNo)
@@ -128,8 +136,8 @@ func TestRegisterPatient_NewFieldsMapping(t *testing.T) {
 		findByNIKFn: func(ctx context.Context, nik string) (*patient.Patient, error) {
 			return nil, nil
 		},
-		getLastMedicalRecordFn: func(ctx context.Context) (string, error) {
-			return "00000001", nil
+		nextMedicalRecordNoFn: func(ctx context.Context) (string, error) {
+			return "00000002", nil
 		},
 		createFn: func(ctx context.Context, p *patient.Patient) (*patient.Patient, error) {
 			return p, nil
@@ -246,7 +254,7 @@ func TestRegisterPatient_Sanitization(t *testing.T) {
 			capturedNIK = nik
 			return nil, nil
 		},
-		getLastMedicalRecordFn: func(ctx context.Context) (string, error) {
+		nextMedicalRecordNoFn: func(ctx context.Context) (string, error) {
 			return "00000001", nil
 		},
 		createFn: func(ctx context.Context, p *patient.Patient) (*patient.Patient, error) {
@@ -282,7 +290,7 @@ func TestRegisterPatient_WithRelations(t *testing.T) {
 		findByNIKFn: func(ctx context.Context, nik string) (*patient.Patient, error) {
 			return nil, nil
 		},
-		getLastMedicalRecordFn: func(ctx context.Context) (string, error) {
+		nextMedicalRecordNoFn: func(ctx context.Context) (string, error) {
 			return "00000001", nil
 		},
 		createFn: func(ctx context.Context, p *patient.Patient) (*patient.Patient, error) {

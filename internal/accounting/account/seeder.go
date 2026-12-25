@@ -1,7 +1,10 @@
 package account
 
 import (
+	"errors"
+	"fmt"
 	"log"
+	"strings"
 	"time"
 	"uuid"
 
@@ -730,14 +733,39 @@ var DefaultHospitalCOA = append(append([]SeedCOAItem{}, DefaultHeadAccounts...),
 // 3. FUNGSI SEEDER
 // =========================================================================
 
-// seedAccountsList menginisialisasi daftar akun secara bertahap dan idempotent
-func seedAccountsList(db *gorm.DB, items []SeedCOAItem) error {
+func resolveDefaultSiteID(db *gorm.DB) (string, error) {
+	if db == nil {
+		return "", errors.New("koneksi database tidak boleh nil")
+	}
+	var row struct {
+		ID string `gorm:"column:id"`
+	}
+	if err := db.Table("sites").
+		Select("id").
+		Where("is_default = ? AND deleted_at IS NULL", true).
+		Order("created_at ASC").
+		Limit(1).
+		Scan(&row).Error; err != nil {
+		return "", fmt.Errorf("gagal mencari site default: %w", err)
+	}
+	if row.ID == "" {
+		return "", errors.New("site default belum tersedia; jalankan migrasi/seeder site terlebih dahulu")
+	}
+	return row.ID, nil
+}
+
+// seedAccountsList menginisialisasi daftar akun secara bertahap dan idempotent untuk satu site
+func seedAccountsList(db *gorm.DB, siteID string, items []SeedCOAItem) error {
+	siteID = strings.TrimSpace(siteID)
+	if siteID == "" {
+		return errors.New("site_id wajib diisi")
+	}
 	now := time.Now()
 
 	accountMap := make(map[string]ChartOfAccount)
 
 	var existingAccounts []ChartOfAccount
-	if err := db.Find(&existingAccounts).Error; err != nil {
+	if err := db.Where("site_id = ?", siteID).Find(&existingAccounts).Error; err != nil {
 		return err
 	}
 	for _, acc := range existingAccounts {
@@ -751,7 +779,7 @@ func seedAccountsList(db *gorm.DB, items []SeedCOAItem) error {
 				updates["is_postable"] = false
 			} else if !existing.IsPostable && item.IsPostable {
 				var childCount int64
-				if err := db.Model(&ChartOfAccount{}).Where("parent_id = ?", existing.ID).Count(&childCount).Error; err == nil && childCount == 0 {
+				if err := db.Model(&ChartOfAccount{}).Where("site_id = ? AND parent_id = ?", siteID, existing.ID).Count(&childCount).Error; err == nil && childCount == 0 {
 					updates["is_postable"] = true
 				}
 			}
@@ -760,7 +788,7 @@ func seedAccountsList(db *gorm.DB, items []SeedCOAItem) error {
 			}
 			if len(updates) > 0 {
 				updates["updated_at"] = now
-				_ = db.Model(&ChartOfAccount{}).Where("id = ?", existing.ID).Updates(updates)
+				_ = db.Model(&ChartOfAccount{}).Where("site_id = ? AND id = ?", siteID, existing.ID).Updates(updates)
 			}
 			continue
 		}
@@ -779,7 +807,7 @@ func seedAccountsList(db *gorm.DB, items []SeedCOAItem) error {
 				level = parent.AccountLevel + 1
 
 				if parent.IsPostable {
-					if err := db.Model(&ChartOfAccount{}).Where("id = ?", parent.ID).Update("is_postable", false).Error; err != nil {
+					if err := db.Model(&ChartOfAccount{}).Where("site_id = ? AND id = ?", siteID, parent.ID).Update("is_postable", false).Error; err != nil {
 						return err
 					}
 					parent.IsPostable = false
@@ -799,6 +827,7 @@ func seedAccountsList(db *gorm.DB, items []SeedCOAItem) error {
 
 		newAccount := ChartOfAccount{
 			ID:                uuid.NewV7().String(),
+			SiteID:            siteID,
 			ParentID:          parentID,
 			ParentCode:        parentCode,
 			Code:              item.Code,
@@ -832,30 +861,57 @@ func seedAccountsList(db *gorm.DB, items []SeedCOAItem) error {
 	return nil
 }
 
-// SeedRootHeadAccounts menginisialisasi 5 akun kepala root level 1 (Aset, Liabilitas, Ekuitas, Pendapatan, Beban)
+// SeedRootHeadAccounts menginisialisasi 5 akun kepala root level 1 pada site default
 func SeedRootHeadAccounts(db *gorm.DB) error {
-	log.Println("[SEEDER] Memeriksa & melakukan seeding Akun Induk Root (Level 1)...")
-	if err := seedAccountsList(db, DefaultRootHeadAccounts); err != nil {
+	siteID, err := resolveDefaultSiteID(db)
+	if err != nil {
+		return err
+	}
+	return SeedRootHeadAccountsForSite(db, siteID)
+}
+
+// SeedRootHeadAccountsForSite menginisialisasi 5 akun kepala root level 1 untuk satu site
+func SeedRootHeadAccountsForSite(db *gorm.DB, siteID string) error {
+	log.Printf("[SEEDER] Memeriksa & melakukan seeding Akun Induk Root (Level 1) (site=%s)...", siteID)
+	if err := seedAccountsList(db, siteID, DefaultRootHeadAccounts); err != nil {
 		return err
 	}
 	log.Println("[SEEDER] Seeding Akun Induk Root berhasil.")
 	return nil
 }
 
-// SeedHeadAccounts menginisialisasi seluruh akun kepala / header (Level 1 s/d Level 3 Header)
+// SeedHeadAccounts menginisialisasi seluruh akun kepala / header pada site default
 func SeedHeadAccounts(db *gorm.DB) error {
-	log.Println("[SEEDER] Memeriksa & melakukan seeding seluruh Akun Kepala / Header (Chart of Accounts)...")
-	if err := seedAccountsList(db, DefaultHeadAccounts); err != nil {
+	siteID, err := resolveDefaultSiteID(db)
+	if err != nil {
+		return err
+	}
+	return SeedHeadAccountsForSite(db, siteID)
+}
+
+// SeedHeadAccountsForSite menginisialisasi seluruh akun kepala / header untuk satu site
+func SeedHeadAccountsForSite(db *gorm.DB, siteID string) error {
+	log.Printf("[SEEDER] Memeriksa & melakukan seeding seluruh Akun Kepala / Header (Chart of Accounts) (site=%s)...", siteID)
+	if err := seedAccountsList(db, siteID, DefaultHeadAccounts); err != nil {
 		return err
 	}
 	log.Println("[SEEDER] Seeding Akun Kepala / Header berhasil.")
 	return nil
 }
 
-// SeedChartOfAccounts menginisialisasi seluruh bagan akun rumah sakit lengkap (Head + Detail)
+// SeedChartOfAccounts menginisialisasi seluruh bagan akun rumah sakit lengkap pada site default
 func SeedChartOfAccounts(db *gorm.DB) error {
-	log.Println("[SEEDER] Memeriksa & melakukan seeding Bagan Akun Lengkap (Chart of Accounts)...")
-	if err := seedAccountsList(db, DefaultHospitalCOA); err != nil {
+	siteID, err := resolveDefaultSiteID(db)
+	if err != nil {
+		return err
+	}
+	return SeedChartOfAccountsForSite(db, siteID)
+}
+
+// SeedChartOfAccountsForSite menginisialisasi seluruh bagan akun rumah sakit lengkap untuk satu site
+func SeedChartOfAccountsForSite(db *gorm.DB, siteID string) error {
+	log.Printf("[SEEDER] Memeriksa & melakukan seeding Bagan Akun Lengkap (Chart of Accounts) (site=%s)...", siteID)
+	if err := seedAccountsList(db, siteID, DefaultHospitalCOA); err != nil {
 		return err
 	}
 	log.Println("[SEEDER] Seeding Bagan Akun Lengkap berhasil.")

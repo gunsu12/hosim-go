@@ -10,6 +10,7 @@ import (
 	"hosim-go/internal/auth"
 	"hosim-go/internal/config"
 	"hosim-go/internal/practitioner"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/jwt"
 
 	"golang.org/x/crypto/bcrypt"
@@ -30,6 +31,7 @@ type mockAuthRepo struct {
 	revokeRefreshTokenFn    func(ctx context.Context, token string) error
 	revokeAllUserTokensFn   func(ctx context.Context, userID string) error
 	findRoleByCodeFn        func(ctx context.Context, code string) (*auth.Role, error)
+	findRoleByIDFn          func(ctx context.Context, id string) (*auth.Role, error)
 	findAllRolesFn          func(ctx context.Context) ([]auth.Role, error)
 	findAllPermissionsFn    func(ctx context.Context) ([]auth.Permission, error)
 }
@@ -67,6 +69,10 @@ func (m *mockAuthRepo) FindUserByID(ctx context.Context, id string) (*auth.User,
 		return m.findUserByIDFn(ctx, id)
 	}
 	return nil, gorm.ErrRecordNotFound
+}
+
+func (m *mockAuthRepo) FindUserByIDForUpdate(ctx context.Context, id string) (*auth.User, error) {
+	return m.FindUserByID(ctx, id)
 }
 
 func (m *mockAuthRepo) FindByPractitionerID(ctx context.Context, practitionerID string) (*auth.User, error) {
@@ -143,7 +149,7 @@ func (m *mockAuthRepo) FindAllRoles(ctx context.Context) ([]auth.Role, error) {
 	return []auth.Role{}, nil
 }
 
-func (m *mockAuthRepo) ListUsers(ctx context.Context, search string, roleID string, isActive *bool, page, limit int) ([]auth.User, int64, error) {
+func (m *mockAuthRepo) ListUsers(ctx context.Context, search string, roleID string, siteID string, isActive *bool, page, limit int) ([]auth.User, int64, error) {
 	return []auth.User{}, 0, nil
 }
 
@@ -152,6 +158,9 @@ func (m *mockAuthRepo) DeleteUser(ctx context.Context, id string, deletedBy stri
 }
 
 func (m *mockAuthRepo) FindRoleByID(ctx context.Context, id string) (*auth.Role, error) {
+	if m.findRoleByIDFn != nil {
+		return m.findRoleByIDFn(ctx, id)
+	}
 	return nil, gorm.ErrRecordNotFound
 }
 
@@ -805,5 +814,173 @@ func TestUpdateUser_RevokesTokensOnSecurityChanges(t *testing.T) {
 	}
 	if revokedUser != "usr-target" {
 		t.Errorf("Deaktivasi akun harus memicu RevokeAllUserTokens")
+	}
+}
+
+type mockSiteReader struct {
+	sites map[string]auth.SiteBasic
+}
+
+func (m *mockSiteReader) GetSiteBasicByID(_ context.Context, id string) (*auth.SiteBasic, error) {
+	if s, ok := m.sites[id]; ok {
+		cp := s
+		return &cp, nil
+	}
+	return nil, gorm.ErrRecordNotFound
+}
+
+func (m *mockSiteReader) GetDefaultSiteBasic(_ context.Context) (*auth.SiteBasic, error) {
+	for _, s := range m.sites {
+		cp := s
+		return &cp, nil
+	}
+	return nil, gorm.ErrRecordNotFound
+}
+
+func (m *mockSiteReader) ListSiteBasicsByIDs(_ context.Context, ids []string) (map[string]auth.SiteBasic, error) {
+	out := make(map[string]auth.SiteBasic)
+	for _, id := range ids {
+		if s, ok := m.sites[id]; ok {
+			out[id] = s
+		}
+	}
+	return out, nil
+}
+
+func TestSecurity_NonAdminCannotEscalateOrModifyAdmin(t *testing.T) {
+	siteID := "site-rs01"
+	adminRoleID := "role-admin"
+	staffRoleID := "role-staff"
+
+	adminRole := &auth.Role{ID: adminRoleID, Code: "ADMIN", Name: "Admin"}
+	staffRole := &auth.Role{ID: staffRoleID, Code: "STAFF", Name: "Staff"}
+
+	existingAdmin := &auth.User{
+		ID:       "usr-admin",
+		Username: "holding_admin",
+		Email:    "holding@hospital.com",
+		RoleID:   &adminRoleID,
+		Role:     adminRole,
+		SiteID:   &siteID,
+		IsActive: true,
+	}
+	existingStaff := &auth.User{
+		ID:       "usr-staff",
+		Username: "staff_rs01",
+		Email:    "staff1@hospital.com",
+		RoleID:   &staffRoleID,
+		Role:     staffRole,
+		SiteID:   &siteID,
+		IsActive: true,
+	}
+
+	repo := &mockAuthRepo{
+		findRoleByIDFn: func(_ context.Context, id string) (*auth.Role, error) {
+			switch id {
+			case adminRoleID:
+				return adminRole, nil
+			case staffRoleID:
+				return staffRole, nil
+			default:
+				return nil, gorm.ErrRecordNotFound
+			}
+		},
+		findUserByIDFn: func(_ context.Context, id string) (*auth.User, error) {
+			switch id {
+			case existingAdmin.ID:
+				cp := *existingAdmin
+				return &cp, nil
+			case existingStaff.ID:
+				cp := *existingStaff
+				return &cp, nil
+			default:
+				return nil, gorm.ErrRecordNotFound
+			}
+		},
+	}
+
+	siteReader := &mockSiteReader{
+		sites: map[string]auth.SiteBasic{
+			siteID: {ID: siteID, Code: "RS01", Name: "RSU Utama", IsActive: true},
+		},
+	}
+	svc := auth.NewServiceWithOptions(repo, testConfig(), nil, auth.WithSiteReader(siteReader))
+
+	nonAdminCtx := sitecontext.WithScope(context.Background(), sitecontext.Scope{
+		SiteID:   siteID,
+		SiteCode: "RS01",
+		IsAdmin:  false,
+	})
+	adminCtx := sitecontext.WithScope(context.Background(), sitecontext.Scope{
+		SiteID:   siteID,
+		SiteCode: "RS01",
+		IsAdmin:  true,
+	})
+
+	// 1. Non-ADMIN cannot CreateUser with ADMIN role
+	if _, err := svc.CreateUser(nonAdminCtx, auth.CreateUserRequest{
+		Username: "evil_admin",
+		Email:    "evil@hospital.com",
+		Password: "Password123!",
+		Name:     "Evil",
+		RoleID:   &adminRoleID,
+		SiteID:   &siteID,
+	}, "site_admin"); !errors.Is(err, auth.ErrAdminRoleEscalation) {
+		t.Fatalf("expected ErrAdminRoleEscalation on CreateUser(ADMIN), got %v", err)
+	}
+
+	// 2. Non-ADMIN cannot promote STAFF to ADMIN via UpdateUser
+	if _, err := svc.UpdateUser(nonAdminCtx, existingStaff.ID, auth.UpdateUserRequest{
+		Name:   "Staff",
+		Email:  existingStaff.Email,
+		RoleID: &adminRoleID,
+	}, "site_admin"); !errors.Is(err, auth.ErrAdminRoleEscalation) {
+		t.Fatalf("expected ErrAdminRoleEscalation on UpdateUser promote to ADMIN, got %v", err)
+	}
+
+	// 3. Non-ADMIN cannot modify existing ADMIN even on same site
+	if _, err := svc.UpdateUser(nonAdminCtx, existingAdmin.ID, auth.UpdateUserRequest{
+		Name:   "Hacked",
+		Email:  existingAdmin.Email,
+		RoleID: &staffRoleID,
+	}, "site_admin"); !errors.Is(err, auth.ErrAdminRoleEscalation) {
+		t.Fatalf("expected ErrAdminRoleEscalation on UpdateUser(existing ADMIN), got %v", err)
+	}
+
+	// 4. Non-ADMIN cannot delete existing ADMIN even on same site
+	if err := svc.DeleteUser(nonAdminCtx, existingAdmin.ID, "site_admin"); !errors.Is(err, auth.ErrAdminRoleEscalation) {
+		t.Fatalf("expected ErrAdminRoleEscalation on DeleteUser(existing ADMIN), got %v", err)
+	}
+
+	// 5. Non-ADMIN cannot CreateRole / UpdateRole / DeleteRole
+	if _, err := svc.CreateRole(nonAdminCtx, auth.CreateRoleRequest{Code: "NEW_ROLE", Name: "New"}); !errors.Is(err, auth.ErrAdminRoleEscalation) {
+		t.Fatalf("expected ErrAdminRoleEscalation on CreateRole, got %v", err)
+	}
+	if _, err := svc.UpdateRole(nonAdminCtx, staffRoleID, auth.UpdateRoleRequest{Name: "Hack"}); !errors.Is(err, auth.ErrAdminRoleEscalation) {
+		t.Fatalf("expected ErrAdminRoleEscalation on UpdateRole, got %v", err)
+	}
+	if err := svc.DeleteRole(nonAdminCtx, staffRoleID); !errors.Is(err, auth.ErrAdminRoleEscalation) {
+		t.Fatalf("expected ErrAdminRoleEscalation on DeleteRole, got %v", err)
+	}
+
+	// 6. Invalid site_id for ADMIN user returns ErrSiteNotFound instead of raw FK error
+	badSite := "non-existent-site-id"
+	if _, err := svc.CreateUser(adminCtx, auth.CreateUserRequest{
+		Username: "admin2",
+		Email:    "admin2@hospital.com",
+		Password: "Password123!",
+		Name:     "Admin 2",
+		RoleID:   &adminRoleID,
+		SiteID:   &badSite,
+	}, "admin"); !errors.Is(err, auth.ErrSiteNotFound) {
+		t.Fatalf("expected ErrSiteNotFound on CreateUser(ADMIN, bad site), got %v", err)
+	}
+	if _, err := svc.UpdateUser(adminCtx, existingAdmin.ID, auth.UpdateUserRequest{
+		Name:   "Holding Admin",
+		Email:  existingAdmin.Email,
+		RoleID: &adminRoleID,
+		SiteID: &badSite,
+	}, "admin"); !errors.Is(err, auth.ErrSiteNotFound) {
+		t.Fatalf("expected ErrSiteNotFound on UpdateUser(ADMIN, bad site), got %v", err)
 	}
 }

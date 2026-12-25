@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"hosim-go/internal/database"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/enums"
 
 	"gorm.io/gorm"
@@ -39,8 +41,16 @@ func NewRepository(db *gorm.DB) ReportRepository {
 	return &repository{db: db}
 }
 
+func (r *repository) conn(ctx context.Context) *gorm.DB {
+	return database.DBFromContextOr(ctx, r.db)
+}
+
 func (r *repository) GetAccountsByTypes(ctx context.Context, types []enums.AccountType) ([]AccountMetaRow, error) {
-	query := r.db.WithContext(ctx).
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	query := r.conn(ctx).
 		Table("chart_of_accounts").
 		Select(`
 			id,
@@ -57,7 +67,7 @@ func (r *repository) GetAccountsByTypes(ctx context.Context, types []enums.Accou
 			is_treasury_account,
 			currency
 		`).
-		Where("deleted_at IS NULL")
+		Where("site_id = ? AND deleted_at IS NULL", siteID)
 
 	if len(types) > 0 {
 		query = query.Where("type IN ?", types)
@@ -71,10 +81,14 @@ func (r *repository) GetAccountsByTypes(ctx context.Context, types []enums.Accou
 }
 
 func (r *repository) GetAccountBalancesByTypes(ctx context.Context, types []string, asOfDate *time.Time, fiscalPeriod *string, departmentID *string) ([]AccountBalanceRow, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	// Invariant Storno Reversal: jurnal yang dibatalkan berstatus 'REVERSED' tetap memiliki
 	// voucher pembalik berstatus 'POSTED'. Keduanya wajib diikutsertakan agar saling menolkan
 	// dan tidak menimbulkan saldo hantu negatif.
-	query := r.db.WithContext(ctx).
+	query := r.conn(ctx).
 		Table("journal_entry_lines l").
 		Select(`
 			c.id AS account_id,
@@ -89,7 +103,7 @@ func (r *repository) GetAccountBalancesByTypes(ctx context.Context, types []stri
 		`).
 		Joins("JOIN journal_entries j ON j.id = l.journal_entry_id").
 		Joins("JOIN chart_of_accounts c ON c.id = l.account_id").
-		Where("j.status IN ('POSTED', 'REVERSED') AND j.deleted_at IS NULL AND c.deleted_at IS NULL")
+		Where("j.site_id = ? AND c.site_id = ? AND j.status IN ('POSTED', 'REVERSED') AND j.deleted_at IS NULL AND c.deleted_at IS NULL", siteID, siteID)
 
 	if len(types) > 0 {
 		query = query.Where("c.type IN ?", types)
@@ -114,8 +128,12 @@ func (r *repository) GetAccountBalancesByTypes(ctx context.Context, types []stri
 }
 
 func (r *repository) GetPeriodBalancesByTypes(ctx context.Context, types []string, startDate, endDate *time.Time, fiscalPeriod *string, excludeClosing bool, departmentID *string) ([]AccountBalanceRow, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	// Invariant Storno Reversal: sertakan 'POSTED' dan 'REVERSED' agar jurnal pembalik saling menihilkan.
-	query := r.db.WithContext(ctx).
+	query := r.conn(ctx).
 		Table("journal_entry_lines l").
 		Select(`
 			c.id AS account_id,
@@ -130,7 +148,7 @@ func (r *repository) GetPeriodBalancesByTypes(ctx context.Context, types []strin
 		`).
 		Joins("JOIN journal_entries j ON j.id = l.journal_entry_id").
 		Joins("JOIN chart_of_accounts c ON c.id = l.account_id").
-		Where("j.status IN ('POSTED', 'REVERSED') AND j.deleted_at IS NULL AND c.deleted_at IS NULL")
+		Where("j.site_id = ? AND c.site_id = ? AND j.status IN ('POSTED', 'REVERSED') AND j.deleted_at IS NULL AND c.deleted_at IS NULL", siteID, siteID)
 
 	if excludeClosing {
 		query = query.Where("j.entry_type <> ?", "CLOSING")
@@ -161,7 +179,11 @@ func (r *repository) GetPeriodBalancesByTypes(ctx context.Context, types []strin
 }
 
 func (r *repository) GetClosingEquityTransfers(ctx context.Context, startDate, endDate *time.Time, fiscalPeriod *string) ([]AccountBalanceRow, error) {
-	query := r.db.WithContext(ctx).
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	query := r.conn(ctx).
 		Table("journal_entry_lines l").
 		Select(`
 			c.id AS account_id,
@@ -176,7 +198,7 @@ func (r *repository) GetClosingEquityTransfers(ctx context.Context, startDate, e
 		`).
 		Joins("JOIN journal_entries j ON j.id = l.journal_entry_id").
 		Joins("JOIN chart_of_accounts c ON c.id = l.account_id").
-		Where("j.status IN ('POSTED', 'REVERSED') AND j.deleted_at IS NULL AND c.deleted_at IS NULL").
+		Where("j.site_id = ? AND c.site_id = ? AND j.status IN ('POSTED', 'REVERSED') AND j.deleted_at IS NULL AND c.deleted_at IS NULL", siteID, siteID).
 		Where("j.entry_type = ? AND c.type = ?", "CLOSING", string(enums.AccountTypeEquity))
 
 	if startDate != nil {
@@ -199,7 +221,11 @@ func (r *repository) GetClosingEquityTransfers(ctx context.Context, startDate, e
 }
 
 func (r *repository) GetCashVoucherLines(ctx context.Context, startDate, endDate *time.Time, fiscalPeriod *string, departmentID *string) ([]CashVoucherLineRow, error) {
-	query := r.db.WithContext(ctx).
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	query := r.conn(ctx).
 		Table("journal_entry_lines l").
 		Select(`
 			j.id AS journal_entry_id,
@@ -216,16 +242,17 @@ func (r *repository) GetCashVoucherLines(ctx context.Context, startDate, endDate
 		`).
 		Joins("JOIN journal_entries j ON j.id = l.journal_entry_id").
 		Joins("JOIN chart_of_accounts c ON c.id = l.account_id").
-		Where("j.status IN ('POSTED', 'REVERSED') AND j.deleted_at IS NULL AND c.deleted_at IS NULL").
+		Where("j.site_id = ? AND c.site_id = ? AND j.status IN ('POSTED', 'REVERSED') AND j.deleted_at IS NULL AND c.deleted_at IS NULL", siteID, siteID).
 		Where("j.entry_type <> ?", "CLOSING").
 		Where(`EXISTS (
 			SELECT 1
 			FROM journal_entry_lines tl
 			JOIN chart_of_accounts tc ON tc.id = tl.account_id
 			WHERE tl.journal_entry_id = j.id
+			  AND tc.site_id = ?
 			  AND tc.is_treasury_account = true
 			  AND tc.deleted_at IS NULL
-		)`)
+		)`, siteID)
 
 	if startDate != nil {
 		query = query.Where("j.entry_date >= ?", startDate.Format("2006-01-02"))
@@ -250,8 +277,12 @@ func (r *repository) GetCashVoucherLines(ctx context.Context, startDate, endDate
 }
 
 func (r *repository) GetTreasuryBalances(ctx context.Context, asOfDate *time.Time, exclusive bool) ([]AccountBalanceRow, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	// Invariant Storno Reversal: sertakan 'POSTED' dan 'REVERSED' agar jurnal pembalik saling menihilkan.
-	query := r.db.WithContext(ctx).
+	query := r.conn(ctx).
 		Table("journal_entry_lines l").
 		Select(`
 			c.id AS account_id,
@@ -266,7 +297,7 @@ func (r *repository) GetTreasuryBalances(ctx context.Context, asOfDate *time.Tim
 		`).
 		Joins("JOIN journal_entries j ON j.id = l.journal_entry_id").
 		Joins("JOIN chart_of_accounts c ON c.id = l.account_id").
-		Where("j.status IN ('POSTED', 'REVERSED') AND j.deleted_at IS NULL AND c.deleted_at IS NULL").
+		Where("j.site_id = ? AND c.site_id = ? AND j.status IN ('POSTED', 'REVERSED') AND j.deleted_at IS NULL AND c.deleted_at IS NULL", siteID, siteID).
 		Where("c.is_treasury_account = true")
 
 	if asOfDate != nil {

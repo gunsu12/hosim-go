@@ -4,6 +4,9 @@ import (
 	"context"
 	"strings"
 
+	"hosim-go/internal/database"
+	"hosim-go/internal/sitecontext"
+
 	"gorm.io/gorm"
 )
 
@@ -36,53 +39,93 @@ func NewRepository(db *gorm.DB) Repository {
 }
 
 func (r *repository) Create(ctx context.Context, customer *Customer) (*Customer, error) {
-	result := r.db.WithContext(ctx).Create(customer)
-	if result.Error != nil {
-		return nil, result.Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	customer.SiteID = siteID
+	if err := database.DBFromContextOr(ctx, r.db).Create(customer).Error; err != nil {
+		return nil, err
 	}
 	return r.FindByID(ctx, customer.ID)
 }
 
 func (r *repository) Update(ctx context.Context, customer *Customer) (*Customer, error) {
-	result := r.db.WithContext(ctx).Save(customer)
-	if result.Error != nil {
-		return nil, result.Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	res := database.DBFromContextOr(ctx, r.db).Model(&Customer{}).
+		Where("id = ? AND site_id = ?", customer.ID, siteID).
+		Updates(map[string]any{
+			"code":             customer.Code,
+			"name":             customer.Name,
+			"address":          customer.Address,
+			"phone":            customer.Phone,
+			"email":            customer.Email,
+			"website":          customer.Website,
+			"contact_person":   customer.ContactPerson,
+			"require_card":     customer.RequireCard,
+			"description":      customer.Description,
+			"customer_type_id": customer.CustomerTypeID,
+			"is_active":        customer.IsActive,
+			"updated_by":       customer.UpdatedBy,
+		})
+	if res.Error != nil {
+		return nil, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return nil, gorm.ErrRecordNotFound
 	}
 	return r.FindByID(ctx, customer.ID)
 }
 
 func (r *repository) Delete(ctx context.Context, id string, deletedBy string) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&Customer{}).Where("id = ?", id).Update("deleted_by", deletedBy).Error; err != nil {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	return database.DBFromContextOr(ctx, r.db).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&Customer{}).Where("id = ? AND site_id = ?", id, siteID).Update("deleted_by", deletedBy).Error; err != nil {
 			return err
 		}
-		return tx.Delete(&Customer{}, "id = ?", id).Error
+		return tx.Where("id = ? AND site_id = ?", id, siteID).Delete(&Customer{}).Error
 	})
 }
 
 func (r *repository) FindByID(ctx context.Context, id string) (*Customer, error) {
-	var c Customer
-	err := r.db.WithContext(ctx).Preload("CustomerType").First(&c, "id = ?", id).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
 	if err != nil {
+		return nil, err
+	}
+	var c Customer
+	if err := database.DBFromContextOr(ctx, r.db).Preload("CustomerType").First(&c, "id = ? AND site_id = ?", id, siteID).Error; err != nil {
 		return nil, err
 	}
 	return &c, nil
 }
 
 func (r *repository) FindByCode(ctx context.Context, code string) (*Customer, error) {
-	var c Customer
-	err := r.db.WithContext(ctx).Preload("CustomerType").First(&c, "code = ?", code).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
 	if err != nil {
+		return nil, err
+	}
+	var c Customer
+	if err := database.DBFromContextOr(ctx, r.db).Preload("CustomerType").First(&c, "code = ? AND site_id = ?", code, siteID).Error; err != nil {
 		return nil, err
 	}
 	return &c, nil
 }
 
 func (r *repository) FindAll(ctx context.Context, params ListParams) ([]Customer, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	var customers []Customer
 	var count int64
 
-	query := r.db.WithContext(ctx).Model(&Customer{})
+	query := database.DBFromContextOr(ctx, r.db).Model(&Customer{}).Where("site_id = ?", siteID)
 
 	if params.CustomerTypeID != "" {
 		query = query.Where("customer_type_id = ?", params.CustomerTypeID)
@@ -95,7 +138,7 @@ func (r *repository) FindAll(ctx context.Context, params ListParams) ([]Customer
 	if params.Search != "" {
 		searchTerm := "%" + strings.ToLower(strings.TrimSpace(params.Search)) + "%"
 		query = query.Where(
-			"LOWER(code) LIKE ? OR LOWER(name) LIKE ? OR LOWER(contact_person) LIKE ?",
+			"(LOWER(code) LIKE ? OR LOWER(name) LIKE ? OR LOWER(contact_person) LIKE ?)",
 			searchTerm, searchTerm, searchTerm,
 		)
 	}
@@ -112,8 +155,7 @@ func (r *repository) FindAll(ctx context.Context, params ListParams) ([]Customer
 	}
 	offset := (params.Page - 1) * params.Limit
 
-	err := query.Preload("CustomerType").Order("created_at DESC").Limit(params.Limit).Offset(offset).Find(&customers).Error
-	if err != nil {
+	if err := query.Preload("CustomerType").Order("created_at DESC").Limit(params.Limit).Offset(offset).Find(&customers).Error; err != nil {
 		return nil, 0, err
 	}
 
@@ -121,15 +163,22 @@ func (r *repository) FindAll(ctx context.Context, params ListParams) ([]Customer
 }
 
 func (r *repository) FindAllCustomerTypes(ctx context.Context) ([]CustomerType, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var types []CustomerType
-	err := r.db.WithContext(ctx).Order("name ASC").Find(&types).Error
+	err = database.DBFromContextOr(ctx, r.db).Where("site_id = ?", siteID).Order("name ASC").Find(&types).Error
 	return types, err
 }
 
 func (r *repository) FindCustomerTypeByID(ctx context.Context, id string) (*CustomerType, error) {
-	var ct CustomerType
-	err := r.db.WithContext(ctx).First(&ct, "id = ?", id).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
 	if err != nil {
+		return nil, err
+	}
+	var ct CustomerType
+	if err := database.DBFromContextOr(ctx, r.db).First(&ct, "id = ? AND site_id = ?", id, siteID).Error; err != nil {
 		return nil, err
 	}
 	return &ct, nil

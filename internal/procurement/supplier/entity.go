@@ -49,7 +49,8 @@ var (
 // Supplier adalah entitas master pemasok / PBF rumah sakit.
 type Supplier struct {
 	ID                string         `gorm:"primaryKey;size:36"`
-	Code              string         `gorm:"size:50;not null;uniqueIndex:idx_suppliers_code,where:deleted_at IS NULL"`
+	SiteID            string         `gorm:"size:36;not null;index;uniqueIndex:idx_suppliers_site_code,where:deleted_at IS NULL"`
+	Code              string         `gorm:"size:50;not null;uniqueIndex:idx_suppliers_site_code,where:deleted_at IS NULL"`
 	Name              string         `gorm:"size:200;not null"`
 	SupplierType      SupplierType   `gorm:"size:30;not null"`
 	NPWP              *string        `gorm:"column:npwp;size:30"`
@@ -101,8 +102,9 @@ type SupplierSummary struct {
 // SupplierItem adalah entitas katalog harga & lead time per supplier untuk item RS (Pricelist PBF).
 type SupplierItem struct {
 	ID               string          `gorm:"primaryKey;size:36"`
-	SupplierID       string          `gorm:"size:36;not null;uniqueIndex:uq_supplier_items_supplier_item,where:deleted_at IS NULL"`
-	ItemID           string          `gorm:"size:36;not null;uniqueIndex:uq_supplier_items_supplier_item,where:deleted_at IS NULL;index"`
+	SiteID           string          `gorm:"size:36;not null;index;uniqueIndex:uq_supplier_items_site_supplier_item,where:deleted_at IS NULL"`
+	SupplierID       string          `gorm:"size:36;not null;uniqueIndex:uq_supplier_items_site_supplier_item,where:deleted_at IS NULL"`
+	ItemID           string          `gorm:"size:36;not null;uniqueIndex:uq_supplier_items_site_supplier_item,where:deleted_at IS NULL;index"`
 	UnitID           *string         `gorm:"size:36"`
 	SupplierItemCode *string         `gorm:"size:100"`
 	SupplierItemName *string         `gorm:"size:200"`

@@ -11,6 +11,7 @@ import (
 	"hosim-go/internal/accounting/fiscalperiod"
 	"hosim-go/internal/audit"
 	"hosim-go/internal/database"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/enums"
 
 	"github.com/shopspring/decimal"
@@ -71,19 +72,28 @@ func NewPeriodClosingGuardAdapter(db *gorm.DB) fiscalperiod.PeriodClosingGuard {
 }
 
 func (g *PeriodClosingGuardAdapter) CountDraftEntriesInPeriod(ctx context.Context, periodID string) (int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return 0, err
+	}
 	var count int64
-	err := database.DBFromContextOr(ctx, g.db).
+	err = database.DBFromContextOr(ctx, g.db).
 		Table("journal_entries").
-		Where("fiscal_period_id = ? AND status = ? AND deleted_at IS NULL", periodID, JournalStatusDraft).
+		Where("site_id = ? AND fiscal_period_id = ? AND status = ? AND deleted_at IS NULL", siteID, periodID, JournalStatusDraft).
 		Count(&count).Error
 	return count, err
 }
 
 func (g *PeriodClosingGuardAdapter) CountDraftEntriesInYear(ctx context.Context, startDate, endDate time.Time) (int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return 0, err
+	}
 	var count int64
-	err := database.DBFromContextOr(ctx, g.db).
+	err = database.DBFromContextOr(ctx, g.db).
 		Table("journal_entries").
-		Where("entry_date >= ? AND entry_date <= ? AND status = ? AND deleted_at IS NULL",
+		Where("site_id = ? AND entry_date >= ? AND entry_date <= ? AND status = ? AND deleted_at IS NULL",
+			siteID,
 			startDate.Format("2006-01-02"),
 			endDate.Format("2006-01-02"),
 			JournalStatusDraft,
@@ -93,13 +103,17 @@ func (g *PeriodClosingGuardAdapter) CountDraftEntriesInYear(ctx context.Context,
 }
 
 func (g *PeriodClosingGuardAdapter) CheckPeriodTrialBalanceDiscrepancy(ctx context.Context, periodID string) (decimal.Decimal, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return decimal.Zero, err
+	}
 	var discrepancy decimal.Decimal
-	err := database.DBFromContextOr(ctx, g.db).Raw(`
+	err = database.DBFromContextOr(ctx, g.db).Raw(`
 		SELECT COALESCE(ROUND(SUM(CASE WHEN jel.entry_position = 'DEBIT' THEN jel.amount ELSE -jel.amount END), 4), 0)
 		FROM journal_entry_lines jel
 		JOIN journal_entries je ON je.id = jel.journal_entry_id
-		WHERE je.fiscal_period_id = ? AND je.status IN ('POSTED', 'REVERSED') AND je.deleted_at IS NULL
-	`, periodID).Scan(&discrepancy).Error
+		WHERE je.site_id = ? AND je.fiscal_period_id = ? AND je.status IN ('POSTED', 'REVERSED') AND je.deleted_at IS NULL
+	`, siteID, periodID).Scan(&discrepancy).Error
 	if err != nil {
 		return decimal.Zero, err
 	}
@@ -126,8 +140,12 @@ type gormNominalBalanceReader struct {
 }
 
 func (r *gormNominalBalanceReader) GetNominalBalancesForYear(ctx context.Context, startDate, endDate time.Time) ([]NominalAccountBalance, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var rows []NominalAccountBalance
-	err := database.DBFromContextOr(ctx, r.db).
+	err = database.DBFromContextOr(ctx, r.db).
 		Table("journal_entry_lines l").
 		Select(`
 			c.id AS account_id,
@@ -139,7 +157,7 @@ func (r *gormNominalBalanceReader) GetNominalBalancesForYear(ctx context.Context
 		`).
 		Joins("JOIN journal_entries j ON j.id = l.journal_entry_id").
 		Joins("JOIN chart_of_accounts c ON c.id = l.account_id").
-		Where("j.status IN ('POSTED', 'REVERSED') AND j.deleted_at IS NULL AND c.deleted_at IS NULL").
+		Where("j.site_id = ? AND c.site_id = ? AND j.status IN ('POSTED', 'REVERSED') AND j.deleted_at IS NULL AND c.deleted_at IS NULL", siteID, siteID).
 		Where("c.type IN ?", []string{string(enums.AccountTypeRevenue), string(enums.AccountTypeExpense)}).
 		Where("j.entry_date >= ? AND j.entry_date <= ?", startDate.Format("2006-01-02"), endDate.Format("2006-01-02")).
 		Group("c.id, c.code, c.name, c.type").

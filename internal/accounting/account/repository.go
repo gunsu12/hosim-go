@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"hosim-go/internal/database"
+	"hosim-go/internal/sitecontext"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -43,15 +44,25 @@ func (r *repository) conn(ctx context.Context) *gorm.DB {
 }
 
 func (r *repository) Create(ctx context.Context, acc *ChartOfAccount) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	acc.SiteID = siteID
 	return r.conn(ctx).Select("*").Create(acc).Error
 }
 
 func (r *repository) CreateWithParentUpdate(ctx context.Context, acc *ChartOfAccount, parentID string) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	acc.SiteID = siteID
 	run := func(tx *gorm.DB) error {
 		// 1. Lock akun induk agar aman dari konkurensi
 		var parent ChartOfAccount
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("id = ? AND deleted_at IS NULL", parentID).
+			Where("id = ? AND site_id = ? AND deleted_at IS NULL", parentID, siteID).
 			First(&parent).Error; err != nil {
 			return err
 		}
@@ -63,7 +74,7 @@ func (r *repository) CreateWithParentUpdate(ctx context.Context, acc *ChartOfAcc
 		var journalCount int64
 		if err := tx.Table("journal_entry_lines l").
 			Joins("JOIN journal_entries j ON j.id = l.journal_entry_id").
-			Where("l.account_id = ? AND j.deleted_at IS NULL", parentID).
+			Where("l.account_id = ? AND j.site_id = ? AND j.deleted_at IS NULL", parentID, siteID).
 			Count(&journalCount).Error; err != nil {
 			return err
 		}
@@ -78,7 +89,7 @@ func (r *repository) CreateWithParentUpdate(ctx context.Context, acc *ChartOfAcc
 
 		// 4. Ubah akun induk menjadi non-postable (is_postable = false)
 		if err := tx.Table("chart_of_accounts").
-			Where("id = ? AND deleted_at IS NULL", parentID).
+			Where("id = ? AND site_id = ? AND deleted_at IS NULL", parentID, siteID).
 			Updates(map[string]any{
 				"is_postable": false,
 				"updated_at":  time.Now().UTC(),
@@ -96,8 +107,13 @@ func (r *repository) CreateWithParentUpdate(ctx context.Context, acc *ChartOfAcc
 }
 
 func (r *repository) Update(ctx context.Context, acc *ChartOfAccount) error {
-	return r.conn(ctx).
-		Model(acc).
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	res := r.conn(ctx).
+		Model(&ChartOfAccount{}).
+		Where("id = ? AND site_id = ? AND deleted_at IS NULL", acc.ID, siteID).
 		Select(
 			"Name",
 			"Description",
@@ -113,13 +129,25 @@ func (r *repository) Update(ctx context.Context, acc *ChartOfAccount) error {
 			"UpdatedBy",
 			"UpdatedAt",
 		).
-		Updates(acc).Error
+		Updates(acc)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	acc.SiteID = siteID
+	return nil
 }
 
 func (r *repository) Delete(ctx context.Context, id, deletedBy string) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Table("chart_of_accounts").
-		Where("id = ? AND deleted_at IS NULL", id).
+		Where("id = ? AND site_id = ? AND deleted_at IS NULL", id, siteID).
 		Updates(map[string]any{
 			"deleted_at": time.Now().UTC(),
 			"deleted_by": deletedBy,
@@ -127,11 +155,15 @@ func (r *repository) Delete(ctx context.Context, id, deletedBy string) error {
 }
 
 func (r *repository) DeleteWithParentCheck(ctx context.Context, id string, parentID *string, deletedBy string) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	run := func(tx *gorm.DB) error {
 		// 0. Lock baris akun yang akan dihapus
 		var target ChartOfAccount
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("id = ? AND deleted_at IS NULL", id).
+			Where("id = ? AND site_id = ? AND deleted_at IS NULL", id, siteID).
 			First(&target).Error; err != nil {
 			return err
 		}
@@ -142,7 +174,7 @@ func (r *repository) DeleteWithParentCheck(ctx context.Context, id string, paren
 		// 1. Validasi atomik: pastikan tidak ada anak aktif
 		var activeChildren int64
 		if err := tx.Table("chart_of_accounts").
-			Where("parent_id = ? AND deleted_at IS NULL", id).
+			Where("parent_id = ? AND site_id = ? AND deleted_at IS NULL", id, siteID).
 			Count(&activeChildren).Error; err != nil {
 			return err
 		}
@@ -154,7 +186,7 @@ func (r *repository) DeleteWithParentCheck(ctx context.Context, id string, paren
 		var journalCount int64
 		if err := tx.Table("journal_entry_lines l").
 			Joins("JOIN journal_entries j ON j.id = l.journal_entry_id").
-			Where("l.account_id = ? AND j.deleted_at IS NULL", id).
+			Where("l.account_id = ? AND j.site_id = ? AND j.deleted_at IS NULL", id, siteID).
 			Count(&journalCount).Error; err != nil {
 			return err
 		}
@@ -164,7 +196,7 @@ func (r *repository) DeleteWithParentCheck(ctx context.Context, id string, paren
 
 		// 3. Soft delete akun terkait
 		if err := tx.Table("chart_of_accounts").
-			Where("id = ? AND deleted_at IS NULL", id).
+			Where("id = ? AND site_id = ? AND deleted_at IS NULL", id, siteID).
 			Updates(map[string]any{
 				"deleted_at": time.Now().UTC(),
 				"deleted_by": deletedBy,
@@ -176,7 +208,7 @@ func (r *repository) DeleteWithParentCheck(ctx context.Context, id string, paren
 		if parentID != nil && *parentID != "" {
 			var count int64
 			err := tx.Table("chart_of_accounts").
-				Where("parent_id = ? AND deleted_at IS NULL", *parentID).
+				Where("parent_id = ? AND site_id = ? AND deleted_at IS NULL", *parentID, siteID).
 				Count(&count).Error
 			if err != nil {
 				return err
@@ -185,7 +217,7 @@ func (r *repository) DeleteWithParentCheck(ctx context.Context, id string, paren
 			// Jika tidak ada lagi anak aktif, kembalikan induk menjadi postable HANYA jika bukan Level 1 (root header)
 			if count == 0 {
 				if err := tx.Table("chart_of_accounts").
-					Where("id = ? AND deleted_at IS NULL AND account_level > 1", *parentID).
+					Where("id = ? AND site_id = ? AND deleted_at IS NULL AND account_level > 1", *parentID, siteID).
 					Updates(map[string]any{
 						"is_postable": true,
 						"updated_at":  time.Now().UTC(),
@@ -205,9 +237,13 @@ func (r *repository) DeleteWithParentCheck(ctx context.Context, id string, paren
 }
 
 func (r *repository) FindByID(ctx context.Context, id string) (*ChartOfAccount, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var acc ChartOfAccount
-	err := r.conn(ctx).
-		Where("id = ? AND deleted_at IS NULL", id).
+	err = r.conn(ctx).
+		Where("id = ? AND site_id = ? AND deleted_at IS NULL", id, siteID).
 		First(&acc).Error
 	if err != nil {
 		return nil, err
@@ -216,9 +252,13 @@ func (r *repository) FindByID(ctx context.Context, id string) (*ChartOfAccount, 
 }
 
 func (r *repository) FindByCode(ctx context.Context, code string) (*ChartOfAccount, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var acc ChartOfAccount
-	err := r.conn(ctx).
-		Where("code = ? AND deleted_at IS NULL", code).
+	err = r.conn(ctx).
+		Where("code = ? AND site_id = ? AND deleted_at IS NULL", code, siteID).
 		First(&acc).Error
 	if err != nil {
 		return nil, err
@@ -230,9 +270,13 @@ func (r *repository) FindByCodes(ctx context.Context, codes []string) ([]ChartOf
 	if len(codes) == 0 {
 		return nil, nil
 	}
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var accounts []ChartOfAccount
-	err := r.conn(ctx).
-		Where("code IN ? AND deleted_at IS NULL", codes).
+	err = r.conn(ctx).
+		Where("code IN ? AND site_id = ? AND deleted_at IS NULL", codes, siteID).
 		Find(&accounts).Error
 	if err != nil {
 		return nil, err
@@ -241,12 +285,16 @@ func (r *repository) FindByCodes(ctx context.Context, codes []string) ([]ChartOf
 }
 
 func (r *repository) FindAll(ctx context.Context, params AccountListParams) ([]ChartOfAccount, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	var accounts []ChartOfAccount
 	var total int64
 
 	query := r.conn(ctx).
 		Table("chart_of_accounts").
-		Where("deleted_at IS NULL")
+		Where("site_id = ? AND deleted_at IS NULL", siteID)
 
 	if params.Search != "" {
 		s := "%" + strings.ToLower(params.Search) + "%"
@@ -290,7 +338,7 @@ func (r *repository) FindAll(ctx context.Context, params AccountListParams) ([]C
 	}
 	offset := (params.Page - 1) * params.Limit
 
-	err := query.Order("code ASC").
+	err = query.Order("code ASC").
 		Limit(params.Limit).
 		Offset(offset).
 		Find(&accounts).Error
@@ -299,34 +347,46 @@ func (r *repository) FindAll(ctx context.Context, params AccountListParams) ([]C
 }
 
 func (r *repository) FindAllRaw(ctx context.Context, activeOnly bool) ([]ChartOfAccount, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var accounts []ChartOfAccount
 	query := r.conn(ctx).
 		Table("chart_of_accounts").
-		Where("deleted_at IS NULL")
+		Where("site_id = ? AND deleted_at IS NULL", siteID)
 
 	if activeOnly {
 		query = query.Where("is_active = true")
 	}
 
-	err := query.Order("account_level ASC, code ASC").Find(&accounts).Error
+	err = query.Order("account_level ASC, code ASC").Find(&accounts).Error
 	return accounts, err
 }
 
 func (r *repository) FindChildrenCount(ctx context.Context, parentID string) (int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return 0, err
+	}
 	var count int64
-	err := r.conn(ctx).
+	err = r.conn(ctx).
 		Table("chart_of_accounts").
-		Where("parent_id = ? AND deleted_at IS NULL", parentID).
+		Where("parent_id = ? AND site_id = ? AND deleted_at IS NULL", parentID, siteID).
 		Count(&count).Error
 	return count, err
 }
 
 func (r *repository) IsCodeUsedInTariff(ctx context.Context, code string) (bool, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return false, err
+	}
 	// 1. Cek di master komponen tarif
 	var compCount int64
-	err := r.conn(ctx).
+	err = r.conn(ctx).
 		Table("tariff_components").
-		Where("default_coa_code = ? AND deleted_at IS NULL", code).
+		Where("site_id = ? AND default_coa_code = ? AND deleted_at IS NULL", siteID, code).
 		Count(&compCount).Error
 	if err != nil {
 		return false, err
@@ -338,8 +398,10 @@ func (r *repository) IsCodeUsedInTariff(ctx context.Context, code string) (bool,
 	// 2. Cek di rincian komponen buku tarif
 	var planCompCount int64
 	err = r.conn(ctx).
-		Table("tariff_price_plan_item_components").
-		Where("coa_code = ?", code).
+		Table("tariff_price_plan_item_components tppic").
+		Joins("JOIN tariff_price_plan_items tppi ON tppi.id = tppic.plan_item_id AND tppi.deleted_at IS NULL").
+		Joins("JOIN tariff_price_plans tpp ON tpp.id = tppi.price_plan_id AND tpp.deleted_at IS NULL").
+		Where("tpp.site_id = ? AND tppic.coa_code = ?", siteID, code).
 		Count(&planCompCount).Error
 	if err != nil {
 		return false, err
@@ -352,11 +414,15 @@ func (r *repository) IsCodeUsedInTariff(ctx context.Context, code string) (bool,
 }
 
 func (r *repository) IsAccountUsedInJournal(ctx context.Context, accountID string) (bool, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return false, err
+	}
 	var count int64
-	err := r.conn(ctx).
+	err = r.conn(ctx).
 		Table("journal_entry_lines l").
 		Joins("JOIN journal_entries j ON j.id = l.journal_entry_id").
-		Where("l.account_id = ? AND j.deleted_at IS NULL", accountID).
+		Where("l.account_id = ? AND j.site_id = ? AND j.deleted_at IS NULL", accountID, siteID).
 		Count(&count).Error
 	if err != nil {
 		return false, err
@@ -365,9 +431,13 @@ func (r *repository) IsAccountUsedInJournal(ctx context.Context, accountID strin
 }
 
 func (r *repository) FindRetainedEarningsAccount(ctx context.Context) (*ChartOfAccount, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var acc ChartOfAccount
-	err := r.conn(ctx).
-		Where("deleted_at IS NULL AND is_active = true AND is_postable = true AND type = 'EQUITY' AND (report_category = 'RETAINED_EARNINGS' OR code = '3200')").
+	err = r.conn(ctx).
+		Where("site_id = ? AND deleted_at IS NULL AND is_active = true AND is_postable = true AND type = 'EQUITY' AND (report_category = 'RETAINED_EARNINGS' OR code = '3200')", siteID).
 		Order("CASE WHEN report_category = 'RETAINED_EARNINGS' THEN 0 ELSE 1 END, code ASC").
 		First(&acc).Error
 	if err != nil {
@@ -377,9 +447,13 @@ func (r *repository) FindRetainedEarningsAccount(ctx context.Context) (*ChartOfA
 }
 
 func (r *repository) SetPostable(ctx context.Context, id string, isPostable bool) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.conn(ctx).
 		Table("chart_of_accounts").
-		Where("id = ? AND deleted_at IS NULL", id).
+		Where("id = ? AND site_id = ? AND deleted_at IS NULL", id, siteID).
 		Updates(map[string]any{
 			"is_postable": isPostable,
 			"updated_at":  time.Now().UTC(),

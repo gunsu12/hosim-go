@@ -9,8 +9,12 @@ import (
 	"strings"
 	"time"
 
+	"hosim-go/internal/audit"
+	"hosim-go/internal/database"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/enums"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
 
@@ -28,6 +32,7 @@ var (
 	ErrMaxMedicalRecordExceeded         = errors.New("nomor rekam medis telah mencapai batas maksimal (99999999)")
 	ErrInvalidMedicalRecordFormat       = errors.New("nomor rekam medis manual harus berupa 8 digit angka")
 	ErrInvalidInsuranceExpiryDateFormat = errors.New("format masa berlaku asuransi tidak valid (gunakan format YYYY-MM-DD)")
+	ErrCustomerNotFound                 = errors.New("penjamin / customer tidak ditemukan pada site aktif")
 )
 
 type EmergencyContactRequest struct {
@@ -199,13 +204,84 @@ type Service interface {
 	ListPatients(ctx context.Context, params ListParams) ([]Patient, int, error)
 }
 
+type Option func(*service)
+
+func WithTransactionManager(tm database.TransactionManager) Option {
+	return func(s *service) { s.txManager = tm }
+}
+
+func WithAuditWriter(w audit.AuditWriter) Option {
+	return func(s *service) { s.auditWriter = w }
+}
+
 type service struct {
-	repo Repository
+	repo        Repository
+	txManager   database.TransactionManager
+	auditWriter audit.AuditWriter
 }
 
 // NewService membuat instance baru dari service pasien
-func NewService(repo Repository) Service {
-	return &service{repo: repo}
+func NewService(repo Repository, opts ...Option) Service {
+	s := &service{repo: repo}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
+}
+
+func (s *service) writeAudit(ctx context.Context, operator, action, resourceID string, before, after any) {
+	if s.auditWriter == nil {
+		return
+	}
+	actor := audit.ResolveActor(ctx, operator)
+	_ = s.auditWriter.Write(ctx, audit.AuditEntry{
+		ActorID:       actor.ActorID,
+		ActorUsername: actor.ActorUsername,
+		ActorRole:     actor.ActorRole,
+		Action:        action,
+		ResourceType:  "PATIENT",
+		ResourceID:    resourceID,
+		Before:        before,
+		After:         after,
+		CorrelationID: actor.CorrelationID,
+		Timestamp:     time.Now().UTC(),
+	})
+}
+
+func redactedPatientAudit(p *Patient) map[string]any {
+	if p == nil {
+		return nil
+	}
+	return map[string]any{
+		"id":                p.ID,
+		"site_id":           p.SiteID,
+		"medical_record_no": p.MedicalRecordNo,
+		"full_name":         p.FullName,
+	}
+}
+
+func translatePatientPGError(err error) error {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return err
+	}
+	switch pgErr.Code {
+	case "23503":
+		if strings.Contains(strings.ToLower(pgErr.ConstraintName), "customer") {
+			return ErrCustomerNotFound
+		}
+	case "23505":
+		cn := strings.ToLower(pgErr.ConstraintName)
+		if strings.Contains(cn, "nik") {
+			return ErrNIKAlreadyExists
+		}
+		if strings.Contains(cn, "mrn") {
+			return ErrMedicalRecordNoExists
+		}
+	}
+	return err
 }
 
 // RegisterPatient mendaftarkan pasien baru di loket
@@ -345,6 +421,7 @@ func (s *service) RegisterPatient(ctx context.Context, req CreatePatientRequest,
 
 	// K. Buat Objek Entity Pasien
 	patient := &Patient{
+		SiteID:              sitecontext.SiteIDFromContext(ctx),
 		MedicalRecordNo:     medicalRecordNo,
 		NIK:                 req.NIK,
 		FamilyCardNo:        req.FamilyCardNo,
@@ -379,28 +456,71 @@ func (s *service) RegisterPatient(ctx context.Context, req CreatePatientRequest,
 		CreatedBy:           operatorID,
 	}
 
-	// I. Simpan ke database via repository (dengan auto-retry jika penomoran otomatis bertabrakan saat konkurensi)
+	// I. Simpan ke database via repository dalam transaksi (menggunakan sequence atomik per site)
 	if !isAutoRM {
-		patient.MedicalRecordNo = medicalRecordNo
-		return s.repo.Create(ctx, patient)
+		var created *Patient
+		runManual := func(txCtx context.Context) error {
+			patient.MedicalRecordNo = medicalRecordNo
+			c, err := s.repo.Create(txCtx, patient)
+			if err != nil {
+				return translatePatientPGError(err)
+			}
+			if manualSeq, convErr := strconv.ParseInt(medicalRecordNo, 10, 64); convErr == nil {
+				if err := s.repo.SyncMedicalRecordSequence(txCtx, manualSeq); err != nil {
+					return err
+				}
+			}
+			created = c
+			s.writeAudit(txCtx, operatorID, "PATIENT_CREATED", c.ID, nil, redactedPatientAudit(c))
+			return nil
+		}
+		if s.txManager != nil {
+			if err := s.txManager.WithTx(ctx, runManual); err != nil {
+				return nil, err
+			}
+		} else if err := runManual(ctx); err != nil {
+			return nil, err
+		}
+		return created, nil
 	}
 
-	const maxRetries = 3
+	const maxRetries = 5
 	for attempt := 1; attempt <= maxRetries; attempt++ {
-		generatedNo, err := s.generateNextMedicalRecordNo(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("gagal membuat nomor rekam medis otomatis: %w", err)
-		}
-		patient.MedicalRecordNo = generatedNo
-		patient.ID = "" // Reset ID agar selalu menggenerate UUID baru per percobaan
+		var created *Patient
+		runAuto := func(txCtx context.Context) error {
+			generatedNo, err := s.repo.NextMedicalRecordNo(txCtx)
+			if err != nil {
+				return fmt.Errorf("gagal membuat nomor rekam medis otomatis: %w", err)
+			}
+			patient.MedicalRecordNo = generatedNo
+			patient.ID = "" // Reset ID agar selalu menggenerate UUID baru per percobaan
 
-		created, err := s.repo.Create(ctx, patient)
+			c, err := s.repo.Create(txCtx, patient)
+			if err != nil {
+				return translatePatientPGError(err)
+			}
+			created = c
+			s.writeAudit(txCtx, operatorID, "PATIENT_CREATED", c.ID, nil, redactedPatientAudit(c))
+			return nil
+		}
+
+		var err error
+		if s.txManager != nil {
+			err = s.txManager.WithTx(ctx, runAuto)
+		} else {
+			err = runAuto(ctx)
+		}
 		if err == nil {
 			return created, nil
 		}
-
-		if attempt == maxRetries {
-			return nil, fmt.Errorf("gagal mendaftarkan pasien setelah %d percobaan: %w", maxRetries, err)
+		if errors.Is(err, ErrMaxMedicalRecordExceeded) ||
+			errors.Is(err, ErrNIKAlreadyExists) ||
+			errors.Is(err, ErrCustomerNotFound) ||
+			errors.Is(err, sitecontext.ErrSiteContextMissing) {
+			return nil, err
+		}
+		if !errors.Is(err, ErrMedicalRecordNoExists) || attempt == maxRetries {
+			return nil, fmt.Errorf("gagal mendaftarkan pasien setelah %d percobaan: %w", attempt, err)
 		}
 	}
 
@@ -583,7 +703,12 @@ func (s *service) UpdatePatient(ctx context.Context, id string, req UpdatePatien
 	}
 
 	// 7. Simpan perubahan ke repository
-	return s.repo.Update(ctx, patient)
+	updated, err := s.repo.Update(ctx, patient)
+	if err != nil {
+		return nil, translatePatientPGError(err)
+	}
+	s.writeAudit(ctx, operatorID, "PATIENT_UPDATED", updated.ID, nil, redactedPatientAudit(updated))
+	return updated, nil
 }
 
 // DeletePatient menghapus pasien (soft delete)
@@ -599,7 +724,11 @@ func (s *service) DeletePatient(ctx context.Context, id string, operatorID strin
 		return ErrPatientNotFound
 	}
 
-	return s.repo.Delete(ctx, id, operatorID)
+	if err := s.repo.Delete(ctx, id, operatorID); err != nil {
+		return err
+	}
+	s.writeAudit(ctx, operatorID, "PATIENT_DELETED", id, redactedPatientAudit(patient), nil)
+	return nil
 }
 
 func (s *service) GetPatientByID(ctx context.Context, id string) (*Patient, error) {
@@ -613,6 +742,10 @@ func (s *service) GetPatientByID(ctx context.Context, id string) (*Patient, erro
 	if patient == nil {
 		return nil, ErrPatientNotFound
 	}
+	s.writeAudit(ctx, "", "PATIENT_ACCESSED", patient.ID, nil, map[string]any{
+		"medical_record_no": patient.MedicalRecordNo,
+		"lookup":            "id",
+	})
 	return patient, nil
 }
 
@@ -627,6 +760,10 @@ func (s *service) GetPatientByNIK(ctx context.Context, nik string) (*Patient, er
 	if patient == nil {
 		return nil, ErrPatientNotFound
 	}
+	s.writeAudit(ctx, "", "PATIENT_ACCESSED", patient.ID, nil, map[string]any{
+		"medical_record_no": patient.MedicalRecordNo,
+		"lookup":            "nik",
+	})
 	return patient, nil
 }
 
@@ -641,6 +778,10 @@ func (s *service) GetPatientByMedicalRecordNo(ctx context.Context, rmNo string) 
 	if patient == nil {
 		return nil, ErrPatientNotFound
 	}
+	s.writeAudit(ctx, "", "PATIENT_ACCESSED", patient.ID, nil, map[string]any{
+		"medical_record_no": patient.MedicalRecordNo,
+		"lookup":            "rm",
+	})
 	return patient, nil
 }
 
@@ -655,32 +796,6 @@ func (s *service) ListPatients(ctx context.Context, params ListParams) ([]Patien
 		params.Limit = 100
 	}
 	return s.repo.FindAll(ctx, params)
-}
-
-// generateNextMedicalRecordNo menghasilkan format 8 digit angka berurutan: 00000001, 00000002, dst.
-func (s *service) generateNextMedicalRecordNo(ctx context.Context) (string, error) {
-	lastRM, err := s.repo.GetLastMedicalRecordNo(ctx)
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", err
-	}
-
-	// Jika belum ada data sama sekali di database, mulai dari nomor 00000001
-	if lastRM == "" {
-		return "00000001", nil
-	}
-
-	// Konversi string ke angka
-	lastNum, err := strconv.Atoi(lastRM)
-	if err != nil {
-		return "", fmt.Errorf("format no rekam medis terakhir (%s) bukan angka: %w", lastRM, err)
-	}
-
-	nextNum := lastNum + 1
-	if nextNum > 99999999 {
-		return "", ErrMaxMedicalRecordExceeded
-	}
-	// Format kembali menjadi 8 digit dengan awalan 0 (leading zeros)
-	return fmt.Sprintf("%08d", nextNum), nil
 }
 
 func isDigits(s string) bool {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"hosim-go/internal/database"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/enums"
 
 	"gorm.io/gorm"
@@ -47,6 +48,10 @@ func NewRepository(db *gorm.DB) Repository {
 }
 
 func (r *gormRepository) List(ctx context.Context, params ListParams) ([]Storage, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	page := params.Page
 	if page <= 0 {
 		page = 1
@@ -60,7 +65,7 @@ func (r *gormRepository) List(ctx context.Context, params ListParams) ([]Storage
 	}
 
 	db := database.DBFromContextOr(ctx, r.db)
-	q := db.Model(&Storage{})
+	q := db.Model(&Storage{}).Where("site_id = ?", siteID)
 
 	if params.ExcludeVirtual {
 		q = q.Where("is_virtual_storage = ? AND type <> ?", false, enums.StorageTypeVirtual)
@@ -72,7 +77,7 @@ func (r *gormRepository) List(ctx context.Context, params ListParams) ([]Storage
 		q = q.Where("departement_id = ?", deptID)
 	}
 	if like := escapeLikePattern(params.Search); like != "" {
-		q = q.Where(`name ILIKE ? ESCAPE '\' OR location ILIKE ? ESCAPE '\'`, like, like)
+		q = q.Where(`(name ILIKE ? ESCAPE '\' OR location ILIKE ? ESCAPE '\')`, like, like)
 	}
 
 	var total int64
@@ -81,8 +86,8 @@ func (r *gormRepository) List(ctx context.Context, params ListParams) ([]Storage
 	}
 
 	var rows []Storage
-	err := q.
-		Select("id", "departement_id", "name", "type", "is_virtual_storage", "capacity", "storage_parent_id", "location", "created_at", "updated_at").
+	err = q.
+		Select("id", "site_id", "departement_id", "name", "type", "is_virtual_storage", "capacity", "storage_parent_id", "location", "created_at", "updated_at").
 		Preload("Departement", func(tx *gorm.DB) *gorm.DB {
 			return tx.Select("id", "name")
 		}).
@@ -100,16 +105,20 @@ func (r *gormRepository) List(ctx context.Context, params ListParams) ([]Storage
 }
 
 func (r *gormRepository) FindByID(ctx context.Context, id string) (*Storage, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	db := database.DBFromContextOr(ctx, r.db)
 	var s Storage
-	err := db.
+	err = db.
 		Preload("Departement", func(tx *gorm.DB) *gorm.DB {
 			return tx.Select("id", "name")
 		}).
 		Preload("StorageParent", func(tx *gorm.DB) *gorm.DB {
 			return tx.Select("id", "name", "type")
 		}).
-		First(&s, "id = ?", id).Error
+		First(&s, "id = ? AND site_id = ?", id, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrStorageNotFound
@@ -120,11 +129,15 @@ func (r *gormRepository) FindByID(ctx context.Context, id string) (*Storage, err
 }
 
 func (r *gormRepository) FindByIDForUpdate(ctx context.Context, id string) (*Storage, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	db := database.DBFromContextOr(ctx, r.db)
 	var s Storage
-	err := db.
+	err = db.
 		Clauses(clause.Locking{Strength: "UPDATE"}).
-		First(&s, "id = ?", id).Error
+		First(&s, "id = ? AND site_id = ?", id, siteID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrStorageNotFound
@@ -135,14 +148,23 @@ func (r *gormRepository) FindByIDForUpdate(ctx context.Context, id string) (*Sto
 }
 
 func (r *gormRepository) Create(ctx context.Context, s *Storage) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	s.SiteID = siteID
 	db := database.DBFromContextOr(ctx, r.db)
 	return db.Create(s).Error
 }
 
 func (r *gormRepository) Update(ctx context.Context, s *Storage) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	db := database.DBFromContextOr(ctx, r.db)
 	return db.Model(&Storage{}).
-		Where("id = ?", s.ID).
+		Where("id = ? AND site_id = ?", s.ID, siteID).
 		Select("departement_id", "name", "type", "is_virtual_storage", "capacity", "storage_parent_id", "location", "updated_at", "updated_by").
 		Updates(map[string]any{
 			"departement_id":     s.DepartementID,
@@ -158,10 +180,14 @@ func (r *gormRepository) Update(ctx context.Context, s *Storage) error {
 }
 
 func (r *gormRepository) SoftDelete(ctx context.Context, id string, deletedBy string) error {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
 	db := database.DBFromContextOr(ctx, r.db)
 	now := time.Now().UTC()
 	if err := db.Model(&Storage{}).
-		Where("id = ?", id).
+		Where("id = ? AND site_id = ?", id, siteID).
 		Updates(map[string]any{
 			"deleted_by": deletedBy,
 			"updated_at": now,
@@ -169,32 +195,44 @@ func (r *gormRepository) SoftDelete(ctx context.Context, id string, deletedBy st
 		}).Error; err != nil {
 		return err
 	}
-	return db.Delete(&Storage{}, "id = ?", id).Error
+	return db.Where("id = ? AND site_id = ?", id, siteID).Delete(&Storage{}).Error
 }
 
 func (r *gormRepository) CountActiveChildren(ctx context.Context, parentID string) (int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return 0, err
+	}
 	db := database.DBFromContextOr(ctx, r.db)
 	var count int64
-	err := db.Model(&Storage{}).
-		Where("storage_parent_id = ?", parentID).
+	err = db.Model(&Storage{}).
+		Where("storage_parent_id = ? AND site_id = ?", parentID, siteID).
 		Count(&count).Error
 	return count, err
 }
 
 func (r *gormRepository) CountActiveByType(ctx context.Context, storageType enums.StorageType) (int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return 0, err
+	}
 	db := database.DBFromContextOr(ctx, r.db)
 	var count int64
-	err := db.Model(&Storage{}).
-		Where("type = ?", storageType).
+	err = db.Model(&Storage{}).
+		Where("type = ? AND site_id = ?", storageType, siteID).
 		Count(&count).Error
 	return count, err
 }
 
 func (r *gormRepository) CountLinkedServiceUnits(ctx context.Context, storageID string) (int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return 0, err
+	}
 	db := database.DBFromContextOr(ctx, r.db)
 	var count int64
-	err := db.Table("service_units").
-		Where("storage_id = ? AND deleted_at IS NULL", storageID).
+	err = db.Table("service_units").
+		Where("storage_id = ? AND site_id = ? AND deleted_at IS NULL", storageID, siteID).
 		Count(&count).Error
 	return count, err
 }
@@ -202,6 +240,9 @@ func (r *gormRepository) CountLinkedServiceUnits(ctx context.Context, storageID 
 func (r *gormRepository) LockHierarchy(ctx context.Context) error {
 	db := database.DBFromContextOr(ctx, r.db)
 	if db.Dialector != nil && db.Dialector.Name() == "postgres" {
+		if siteID := sitecontext.SiteIDFromContext(ctx); siteID != "" {
+			return db.Exec("SELECT pg_advisory_xact_lock(hashtext('storage_hierarchy:' || ?))", siteID).Error
+		}
 		return db.Exec("SELECT pg_advisory_xact_lock(78014202)").Error
 	}
 	return nil

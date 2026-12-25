@@ -10,6 +10,13 @@ import (
 
 // DefaultPermissions memuat seluruh permission bawaan sistem
 var DefaultPermissions = []Permission{
+	// Master Site / Rumah Sakit (Multi-Site - khusus ADMIN)
+	{Code: "site:read", Name: "Lihat Daftar Rumah Sakit / Site", Module: "Master Site & Organisasi"},
+	{Code: "site:create", Name: "Tambah Rumah Sakit / Site", Module: "Master Site & Organisasi"},
+	{Code: "site:update", Name: "Ubah Rumah Sakit / Site", Module: "Master Site & Organisasi"},
+	{Code: "site:delete", Name: "Hapus Rumah Sakit / Site", Module: "Master Site & Organisasi"},
+	{Code: "site:clone", Name: "Clone Setup Antar Site", Module: "Master Site & Organisasi"},
+
 	// Departemen
 	{Code: "department:read", Name: "Lihat Departemen", Module: "Master Departemen"},
 	{Code: "department:create", Name: "Tambah Departemen", Module: "Master Departemen"},
@@ -297,6 +304,16 @@ func SeedRBAC(db *gorm.DB) error {
 		}
 	}
 
+	// Resolve default site ID untuk akun bawaan (jika tabel sites sudah ada)
+	var defaultSiteID *string
+	var siteRow struct {
+		ID string `gorm:"column:id"`
+	}
+	if err := db.Table("sites").Select("id").Where("is_default = ? AND deleted_at IS NULL", true).Order("created_at ASC").Limit(1).Scan(&siteRow).Error; err == nil && siteRow.ID != "" {
+		idCopy := siteRow.ID
+		defaultSiteID = &idCopy
+	}
+
 	// 3. Seed Default Admin User
 	var adminRole Role
 	if err := db.Where("code = ?", "ADMIN").First(&adminRole).Error; err != nil {
@@ -312,14 +329,16 @@ func SeedRBAC(db *gorm.DB) error {
 		}
 
 		admin := User{
-			Username:  "admin",
-			Email:     "admin@hosim.local",
-			Password:  string(hashedPassword),
-			Name:      "Administrator Sistem",
-			RoleID:    &adminRole.ID,
-			IsActive:  true,
-			CreatedBy: "SEEDER",
-			UpdatedBy: "SEEDER",
+			Username:     "admin",
+			Email:        "admin@hosim.local",
+			Password:     string(hashedPassword),
+			Name:         "Administrator Sistem",
+			RoleID:       &adminRole.ID,
+			SiteID:       defaultSiteID,
+			ScopeVersion: 1,
+			IsActive:     true,
+			CreatedBy:    "SEEDER",
+			UpdatedBy:    "SEEDER",
 		}
 
 		if err := db.Create(&admin).Error; err != nil {
@@ -340,14 +359,16 @@ func SeedRBAC(db *gorm.DB) error {
 			}
 
 			doctor := User{
-				Username:  "dokter",
-				Email:     "hendra.wijaya@hosim.local",
-				Password:  string(hashedPassword),
-				Name:      "dr. Hendra Wijaya, Sp.B",
-				RoleID:    &doctorRole.ID,
-				IsActive:  true,
-				CreatedBy: "SEEDER",
-				UpdatedBy: "SEEDER",
+				Username:     "dokter",
+				Email:        "hendra.wijaya@hosim.local",
+				Password:     string(hashedPassword),
+				Name:         "dr. Hendra Wijaya, Sp.B",
+				RoleID:       &doctorRole.ID,
+				SiteID:       defaultSiteID,
+				ScopeVersion: 1,
+				IsActive:     true,
+				CreatedBy:    "SEEDER",
+				UpdatedBy:    "SEEDER",
 			}
 
 			if err := db.Create(&doctor).Error; err != nil {

@@ -5,7 +5,10 @@ import (
 	"errors"
 	"net/mail"
 	"strings"
+	"time"
 
+	"hosim-go/internal/audit"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/enums"
 
 	"gorm.io/gorm"
@@ -50,12 +53,44 @@ type Service interface {
 	ListReferals(ctx context.Context, params ListParams) ([]Referal, int64, error)
 }
 
-type service struct {
-	repo Repository
+type Option func(*service)
+
+func WithAuditWriter(w audit.AuditWriter) Option {
+	return func(s *service) { s.auditWriter = w }
 }
 
-func NewService(repo Repository) Service {
-	return &service{repo: repo}
+type service struct {
+	repo        Repository
+	auditWriter audit.AuditWriter
+}
+
+func NewService(repo Repository, opts ...Option) Service {
+	s := &service{repo: repo}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
+}
+
+func (s *service) writeAudit(ctx context.Context, operator, action, resourceID string, before, after any) {
+	if s.auditWriter == nil {
+		return
+	}
+	actor := audit.ResolveActor(ctx, operator)
+	_ = s.auditWriter.Write(ctx, audit.AuditEntry{
+		ActorID:       actor.ActorID,
+		ActorUsername: actor.ActorUsername,
+		ActorRole:     actor.ActorRole,
+		Action:        action,
+		ResourceType:  "REFERAL",
+		ResourceID:    resourceID,
+		Before:        before,
+		After:         after,
+		CorrelationID: actor.CorrelationID,
+		Timestamp:     time.Now().UTC(),
+	})
 }
 
 func (s *service) CreateReferal(ctx context.Context, req CreateReferalRequest, operatorID string) (*Referal, error) {
@@ -90,6 +125,7 @@ func (s *service) CreateReferal(ctx context.Context, req CreateReferalRequest, o
 	}
 
 	ref := &Referal{
+		SiteID:    sitecontext.SiteIDFromContext(ctx),
 		Code:      req.Code,
 		Name:      req.Name,
 		Type:      req.Type,
@@ -100,7 +136,12 @@ func (s *service) CreateReferal(ctx context.Context, req CreateReferalRequest, o
 		UpdatedBy: operatorID,
 	}
 
-	return s.repo.Create(ctx, ref)
+	created, err := s.repo.Create(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	s.writeAudit(ctx, operatorID, "REFERAL_CREATED", created.ID, nil, created)
+	return created, nil
 }
 
 func (s *service) UpdateReferal(ctx context.Context, id string, req UpdateReferalRequest, operatorID string) (*Referal, error) {
@@ -152,18 +193,27 @@ func (s *service) UpdateReferal(ctx context.Context, id string, req UpdateRefera
 	ref.Email = req.Email
 	ref.UpdatedBy = operatorID
 
-	return s.repo.Update(ctx, ref)
+	updated, err := s.repo.Update(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	s.writeAudit(ctx, operatorID, "REFERAL_UPDATED", updated.ID, nil, updated)
+	return updated, nil
 }
 
 func (s *service) DeleteReferal(ctx context.Context, id string, operatorID string) error {
-	_, err := s.repo.FindByID(ctx, id)
+	ref, err := s.repo.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrReferalNotFound
 		}
 		return err
 	}
-	return s.repo.Delete(ctx, id, operatorID)
+	if err := s.repo.Delete(ctx, id, operatorID); err != nil {
+		return err
+	}
+	s.writeAudit(ctx, operatorID, "REFERAL_DELETED", id, ref, nil)
+	return nil
 }
 
 func (s *service) GetReferalByID(ctx context.Context, id string) (*Referal, error) {

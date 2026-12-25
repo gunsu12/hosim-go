@@ -10,6 +10,7 @@ import (
 
 	"hosim-go/internal/audit"
 	"hosim-go/internal/database"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/enums"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -70,6 +71,7 @@ type UpdateStorageRequest struct {
 // Mempertahankan seluruh field lama (id, departement_id, name, storage_type, location) agar kompatibel dengan caller inventory/procurement.
 type StorageResponse struct {
 	ID                string            `json:"id"`
+	SiteID            string            `json:"site_id"`
 	DepartementID     *string           `json:"departement_id,omitempty"`
 	DepartementName   *string           `json:"departement_name,omitempty"`
 	Name              string            `json:"name"`
@@ -218,6 +220,7 @@ func (s *service) CreateStorage(ctx context.Context, req CreateStorageRequest, o
 
 		now := time.Now().UTC()
 		entity := &Storage{
+			SiteID:           sitecontext.SiteIDFromContext(ctx),
 			DepartementID:    sanitizeStringPtr(req.DepartementID),
 			Name:             name,
 			Type:             req.Type,
@@ -455,6 +458,7 @@ func (s *service) validateParentHierarchy(ctx context.Context, currentID string,
 func toStorageResponse(s *Storage) StorageResponse {
 	resp := StorageResponse{
 		ID:               s.ID,
+		SiteID:           s.SiteID,
 		DepartementID:    s.DepartementID,
 		Name:             s.Name,
 		Type:             s.Type,
@@ -501,6 +505,10 @@ func translatePGError(err error) error {
 		return err
 	}
 	switch pgErr.Code {
+	case "23505":
+		if strings.Contains(strings.ToLower(pgErr.ConstraintName), "virtual") {
+			return ErrVirtualStorageAlreadyExists
+		}
 	case "23503":
 		msg := strings.ToLower(pgErr.ConstraintName + " " + pgErr.Detail)
 		if strings.Contains(msg, "departement") {

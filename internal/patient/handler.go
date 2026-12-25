@@ -1,15 +1,29 @@
 package patient
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
+	"hosim-go/internal/audit"
 	"hosim-go/internal/middleware"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/response"
 
 	"github.com/gin-gonic/gin"
 )
+
+func enrichAuditContext(c *gin.Context) context.Context {
+	principal := middleware.GetPrincipal(c)
+	return audit.ContextWithActor(c.Request.Context(), audit.ActorInfo{
+		ActorID:       principal.UserID,
+		ActorUsername: principal.Username,
+		ActorRole:     principal.Role,
+		CorrelationID: strings.TrimSpace(c.GetHeader("X-Correlation-ID")),
+	})
+}
 
 type Handler struct {
 	service Service
@@ -51,8 +65,12 @@ func (h *Handler) Create(ctx *gin.Context) {
 
 	operatorID := getOperator(ctx)
 
-	patient, err := h.service.RegisterPatient(ctx.Request.Context(), req, operatorID)
+	patient, err := h.service.RegisterPatient(enrichAuditContext(ctx), req, operatorID)
 	if err != nil {
+		if errors.Is(err, sitecontext.ErrSiteContextMissing) {
+			response.Error(ctx, http.StatusForbidden, err.Error(), nil)
+			return
+		}
 		if errors.Is(err, ErrNIKAlreadyExists) || errors.Is(err, ErrMedicalRecordNoExists) {
 			response.Error(ctx, http.StatusConflict, err.Error(), nil)
 			return
@@ -61,7 +79,8 @@ func (h *Handler) Create(ctx *gin.Context) {
 			errors.Is(err, ErrInvalidNIKFormat) || errors.Is(err, ErrInvalidFamilyCardFormat) ||
 			errors.Is(err, ErrInvalidGender) || errors.Is(err, ErrInvalidEmail) ||
 			errors.Is(err, ErrInvalidDeceasedDate) || errors.Is(err, ErrMaxMedicalRecordExceeded) ||
-			errors.Is(err, ErrInvalidMedicalRecordFormat) || errors.Is(err, ErrInvalidInsuranceExpiryDateFormat) {
+			errors.Is(err, ErrInvalidMedicalRecordFormat) || errors.Is(err, ErrInvalidInsuranceExpiryDateFormat) ||
+			errors.Is(err, ErrCustomerNotFound) {
 			response.Error(ctx, http.StatusBadRequest, err.Error(), nil)
 			return
 		}
@@ -108,8 +127,12 @@ func (h *Handler) List(ctx *gin.Context) {
 
 func (h *Handler) GetByID(ctx *gin.Context) {
 	id := ctx.Param("id")
-	patient, err := h.service.GetPatientByID(ctx.Request.Context(), id)
+	patient, err := h.service.GetPatientByID(enrichAuditContext(ctx), id)
 	if err != nil {
+		if errors.Is(err, sitecontext.ErrSiteContextMissing) {
+			response.Error(ctx, http.StatusForbidden, err.Error(), nil)
+			return
+		}
 		response.Error(ctx, http.StatusNotFound, "Pasien tidak ditemukan", nil)
 		return
 	}
@@ -118,8 +141,12 @@ func (h *Handler) GetByID(ctx *gin.Context) {
 
 func (h *Handler) GetByNIK(ctx *gin.Context) {
 	nik := ctx.Param("nik")
-	patient, err := h.service.GetPatientByNIK(ctx.Request.Context(), nik)
+	patient, err := h.service.GetPatientByNIK(enrichAuditContext(ctx), nik)
 	if err != nil {
+		if errors.Is(err, sitecontext.ErrSiteContextMissing) {
+			response.Error(ctx, http.StatusForbidden, err.Error(), nil)
+			return
+		}
 		response.Error(ctx, http.StatusNotFound, "Pasien tidak ditemukan", nil)
 		return
 	}
@@ -128,8 +155,12 @@ func (h *Handler) GetByNIK(ctx *gin.Context) {
 
 func (h *Handler) GetByMedicalRecordNo(ctx *gin.Context) {
 	rmNo := ctx.Param("rmNo")
-	patient, err := h.service.GetPatientByMedicalRecordNo(ctx.Request.Context(), rmNo)
+	patient, err := h.service.GetPatientByMedicalRecordNo(enrichAuditContext(ctx), rmNo)
 	if err != nil {
+		if errors.Is(err, sitecontext.ErrSiteContextMissing) {
+			response.Error(ctx, http.StatusForbidden, err.Error(), nil)
+			return
+		}
 		response.Error(ctx, http.StatusNotFound, "Pasien tidak ditemukan", nil)
 		return
 	}
@@ -145,8 +176,12 @@ func (h *Handler) Update(ctx *gin.Context) {
 	}
 	operatorID := getOperator(ctx)
 
-	patient, err := h.service.UpdatePatient(ctx.Request.Context(), id, req, operatorID)
+	patient, err := h.service.UpdatePatient(enrichAuditContext(ctx), id, req, operatorID)
 	if err != nil {
+		if errors.Is(err, sitecontext.ErrSiteContextMissing) {
+			response.Error(ctx, http.StatusForbidden, err.Error(), nil)
+			return
+		}
 		if errors.Is(err, ErrPatientNotFound) {
 			response.Error(ctx, http.StatusNotFound, "Pasien tidak ditemukan", err.Error())
 			return
@@ -159,7 +194,8 @@ func (h *Handler) Update(ctx *gin.Context) {
 			errors.Is(err, ErrInvalidNIKFormat) || errors.Is(err, ErrInvalidFamilyCardFormat) ||
 			errors.Is(err, ErrInvalidGender) || errors.Is(err, ErrInvalidEmail) ||
 			errors.Is(err, ErrInvalidDeceasedDate) || errors.Is(err, ErrMaxMedicalRecordExceeded) ||
-			errors.Is(err, ErrInvalidMedicalRecordFormat) || errors.Is(err, ErrInvalidInsuranceExpiryDateFormat) {
+			errors.Is(err, ErrInvalidMedicalRecordFormat) || errors.Is(err, ErrInvalidInsuranceExpiryDateFormat) ||
+			errors.Is(err, ErrCustomerNotFound) {
 			response.Error(ctx, http.StatusBadRequest, err.Error(), nil)
 			return
 		}
@@ -173,8 +209,12 @@ func (h *Handler) Delete(ctx *gin.Context) {
 	id := ctx.Param("id")
 	operatorID := getOperator(ctx)
 
-	err := h.service.DeletePatient(ctx.Request.Context(), id, operatorID)
+	err := h.service.DeletePatient(enrichAuditContext(ctx), id, operatorID)
 	if err != nil {
+		if errors.Is(err, sitecontext.ErrSiteContextMissing) {
+			response.Error(ctx, http.StatusForbidden, err.Error(), nil)
+			return
+		}
 		if errors.Is(err, ErrPatientNotFound) {
 			response.Error(ctx, http.StatusNotFound, "Pasien tidak ditemukan", err.Error())
 			return

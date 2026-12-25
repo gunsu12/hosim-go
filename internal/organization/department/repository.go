@@ -4,6 +4,9 @@ import (
 	"context"
 	"strings"
 
+	"hosim-go/internal/database"
+	"hosim-go/internal/sitecontext"
+
 	"gorm.io/gorm"
 )
 
@@ -31,58 +34,98 @@ func NewRepository(db *gorm.DB) Repository {
 }
 
 func (r *repository) Create(ctx context.Context, dept *Departement) (*Departement, error) {
-	result := r.db.WithContext(ctx).Create(dept)
-	if result.Error != nil {
-		return nil, result.Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dept.SiteID = siteID
+	if err := database.DBFromContextOr(ctx, r.db).Create(dept).Error; err != nil {
+		return nil, err
 	}
 	return dept, nil
 }
 
 func (r *repository) Update(ctx context.Context, dept *Departement) (*Departement, error) {
-	result := r.db.WithContext(ctx).Save(dept)
-	if result.Error != nil {
-		return nil, result.Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
 	}
+	res := database.DBFromContextOr(ctx, r.db).Model(&Departement{}).
+		Where("id = ? AND site_id = ?", dept.ID, siteID).
+		Updates(map[string]any{
+			"code":                dept.Code,
+			"name":                dept.Name,
+			"address":             dept.Address,
+			"phone":               dept.Phone,
+			"email":               dept.Email,
+			"website":             dept.Website,
+			"description":         dept.Description,
+			"departement_type":    dept.DepartementType,
+			"ihs_organization_id": dept.IhsOrganizationId,
+			"is_active":           dept.IsActive,
+			"updated_by":          dept.UpdatedBy,
+		})
+	if res.Error != nil {
+		return nil, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	dept.SiteID = siteID
 	return dept, nil
 }
 
 func (r *repository) Delete(ctx context.Context, id string, deletedBy string) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&Departement{}).Where("id = ?", id).Update("deleted_by", deletedBy).Error; err != nil {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	return database.DBFromContextOr(ctx, r.db).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&Departement{}).Where("id = ? AND site_id = ?", id, siteID).Update("deleted_by", deletedBy).Error; err != nil {
 			return err
 		}
-		return tx.Delete(&Departement{}, "id = ?", id).Error
+		return tx.Where("id = ? AND site_id = ?", id, siteID).Delete(&Departement{}).Error
 	})
 }
 
 func (r *repository) FindByID(ctx context.Context, id string) (*Departement, error) {
-	var dept Departement
-	err := r.db.WithContext(ctx).First(&dept, "id = ?", id).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
 	if err != nil {
+		return nil, err
+	}
+	var dept Departement
+	if err := database.DBFromContextOr(ctx, r.db).First(&dept, "id = ? AND site_id = ?", id, siteID).Error; err != nil {
 		return nil, err
 	}
 	return &dept, nil
 }
 
 func (r *repository) FindByCode(ctx context.Context, code string) (*Departement, error) {
-	var dept Departement
-	err := r.db.WithContext(ctx).First(&dept, "code = ?", code).Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
 	if err != nil {
+		return nil, err
+	}
+	var dept Departement
+	if err := database.DBFromContextOr(ctx, r.db).First(&dept, "code = ? AND site_id = ?", code, siteID).Error; err != nil {
 		return nil, err
 	}
 	return &dept, nil
 }
 
 func (r *repository) FindAll(ctx context.Context, params ListParams) ([]Departement, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	var depts []Departement
 	var count int64
 
-	query := r.db.WithContext(ctx).Model(&Departement{})
+	query := database.DBFromContextOr(ctx, r.db).Model(&Departement{}).Where("site_id = ?", siteID)
 
 	if params.Search != "" {
 		searchTerm := "%" + strings.ToLower(strings.TrimSpace(params.Search)) + "%"
 		query = query.Where(
-			"LOWER(code) LIKE ? OR LOWER(name) LIKE ? OR LOWER(departement_type) LIKE ?",
+			"(LOWER(code) LIKE ? OR LOWER(name) LIKE ? OR LOWER(departement_type) LIKE ?)",
 			searchTerm, searchTerm, searchTerm,
 		)
 	}
@@ -99,8 +142,7 @@ func (r *repository) FindAll(ctx context.Context, params ListParams) ([]Departem
 	}
 	offset := (params.Page - 1) * params.Limit
 
-	err := query.Order("created_at DESC").Limit(params.Limit).Offset(offset).Find(&depts).Error
-	if err != nil {
+	if err := query.Order("created_at DESC").Limit(params.Limit).Offset(offset).Find(&depts).Error; err != nil {
 		return nil, 0, err
 	}
 

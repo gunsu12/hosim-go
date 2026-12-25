@@ -52,6 +52,8 @@ type User struct {
 	Name           string         `gorm:"size:150;not null" json:"name"`
 	RoleID         *string        `gorm:"size:36;index" json:"role_id,omitempty"`
 	Role           *Role          `gorm:"foreignKey:RoleID;references:ID" json:"role,omitempty"`
+	SiteID         *string        `gorm:"size:36;index" json:"site_id,omitempty"`
+	ScopeVersion   int            `gorm:"not null;default:1" json:"scope_version"`
 	PractitionerID *string        `gorm:"size:36;index" json:"practitioner_id,omitempty"`
 	IsActive       bool           `gorm:"default:true;index" json:"is_active"`
 	CreatedAt      time.Time      `gorm:"default:CURRENT_TIMESTAMP" json:"created_at"`

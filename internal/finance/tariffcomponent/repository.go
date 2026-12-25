@@ -4,6 +4,9 @@ import (
 	"context"
 	"strings"
 
+	"hosim-go/internal/database"
+	"hosim-go/internal/sitecontext"
+
 	"gorm.io/gorm"
 )
 
@@ -32,34 +35,73 @@ func NewRepository(db *gorm.DB) Repository {
 	return &repository{db: db}
 }
 
+func (r *repository) conn(ctx context.Context) *gorm.DB {
+	return database.DBFromContextOr(ctx, r.db)
+}
+
 func (r *repository) Create(ctx context.Context, tc *TariffComponent) (*TariffComponent, error) {
-	result := r.db.WithContext(ctx).Create(tc)
-	if result.Error != nil {
-		return nil, result.Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tc.SiteID = siteID
+	if err := r.conn(ctx).Create(tc).Error; err != nil {
+		return nil, err
 	}
 	return tc, nil
 }
 
 func (r *repository) Update(ctx context.Context, tc *TariffComponent) (*TariffComponent, error) {
-	result := r.db.WithContext(ctx).Save(tc)
-	if result.Error != nil {
-		return nil, result.Error
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
 	}
+	res := r.conn(ctx).Model(&TariffComponent{}).
+		Where("id = ? AND site_id = ?", tc.ID, siteID).
+		Select(
+			"code", "name", "description", "is_hospital_revenue", "is_operator_revenue",
+			"is_paramedic_revenue", "component_type", "default_coa_code", "is_active",
+			"updated_by", "updated_at",
+		).
+		Updates(tc)
+	if res.Error != nil {
+		return nil, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	tc.SiteID = siteID
 	return tc, nil
 }
 
 func (r *repository) Delete(ctx context.Context, id string, deletedBy string) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&TariffComponent{}).Where("id = ?", id).Update("deleted_by", deletedBy).Error; err != nil {
-			return err
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return err
+	}
+	run := func(tx *gorm.DB) error {
+		res := tx.Model(&TariffComponent{}).Where("id = ? AND site_id = ?", id, siteID).Update("deleted_by", deletedBy)
+		if res.Error != nil {
+			return res.Error
 		}
-		return tx.Delete(&TariffComponent{}, "id = ?", id).Error
-	})
+		if res.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return tx.Where("id = ? AND site_id = ?", id, siteID).Delete(&TariffComponent{}).Error
+	}
+	if tx := database.GetTxFromContext(ctx); tx != nil {
+		return run(tx.WithContext(ctx))
+	}
+	return r.db.WithContext(ctx).Transaction(run)
 }
 
 func (r *repository) FindByID(ctx context.Context, id string) (*TariffComponent, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var tc TariffComponent
-	err := r.db.WithContext(ctx).First(&tc, "id = ?", id).Error
+	err = r.conn(ctx).First(&tc, "id = ? AND site_id = ?", id, siteID).Error
 	if err != nil {
 		return nil, err
 	}
@@ -67,8 +109,12 @@ func (r *repository) FindByID(ctx context.Context, id string) (*TariffComponent,
 }
 
 func (r *repository) FindByCode(ctx context.Context, code string) (*TariffComponent, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var tc TariffComponent
-	err := r.db.WithContext(ctx).First(&tc, "code = ?", code).Error
+	err = r.conn(ctx).First(&tc, "code = ? AND site_id = ?", code, siteID).Error
 	if err != nil {
 		return nil, err
 	}
@@ -76,15 +122,19 @@ func (r *repository) FindByCode(ctx context.Context, code string) (*TariffCompon
 }
 
 func (r *repository) FindAll(ctx context.Context, params ListParams) ([]TariffComponent, int64, error) {
+	siteID, err := sitecontext.RequireSiteID(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	components := make([]TariffComponent, 0)
 	var count int64
 
-	query := r.db.WithContext(ctx).Model(&TariffComponent{})
+	query := r.conn(ctx).Model(&TariffComponent{}).Where("site_id = ?", siteID)
 
 	if params.Search != "" {
 		searchTerm := "%" + strings.ToLower(strings.TrimSpace(params.Search)) + "%"
 		query = query.Where(
-			"LOWER(code) LIKE ? OR LOWER(name) LIKE ?",
+			"(LOWER(code) LIKE ? OR LOWER(name) LIKE ?)",
 			searchTerm, searchTerm,
 		)
 	}
@@ -109,7 +159,7 @@ func (r *repository) FindAll(ctx context.Context, params ListParams) ([]TariffCo
 	}
 	offset := (params.Page - 1) * params.Limit
 
-	err := query.Order("created_at DESC").Limit(params.Limit).Offset(offset).Find(&components).Error
+	err = query.Order("created_at DESC").Limit(params.Limit).Offset(offset).Find(&components).Error
 	if err != nil {
 		return nil, 0, err
 	}

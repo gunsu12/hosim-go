@@ -12,10 +12,11 @@ import (
 
 type Patient struct {
 	ID                  string                    `gorm:"primaryKey;size:36" json:"id"`
-	MedicalRecordNo     string                    `gorm:"uniqueIndex;size:8;not null" json:"medical_record_no"`
-	NIK                 string                    `gorm:"uniqueIndex:idx_patients_nik,where:nik != '' AND nik IS NOT NULL AND deleted_at IS NULL;size:16" json:"nik"`
+	SiteID              string                    `gorm:"column:site_id;size:36;not null;index" json:"site_id"`
+	MedicalRecordNo     string                    `gorm:"size:8;not null" json:"medical_record_no"`
+	NIK                 string                    `gorm:"size:16" json:"nik"`
 	FamilyCardNo        string                    `gorm:"index;size:16" json:"family_card_no,omitempty"`
-	IHSPatientID        string                    `gorm:"uniqueIndex:idx_patients_ihs,where:ihs_patient_id != '' AND ihs_patient_id IS NOT NULL AND deleted_at IS NULL;size:50" json:"ihs_patient_id,omitempty"`
+	IHSPatientID        string                    `gorm:"size:50" json:"ihs_patient_id,omitempty"`
 	Title               string                    `gorm:"size:20" json:"title,omitempty"`
 	ShortName           string                    `gorm:"not null;size:150" json:"short_name"`
 	FullName            string                    `gorm:"index:idx_name_birth;not null;size:200" json:"full_name"`

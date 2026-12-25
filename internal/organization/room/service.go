@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
+	"hosim-go/internal/audit"
+	"hosim-go/internal/sitecontext"
 	"hosim-go/pkg/enums"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
 
@@ -18,6 +22,7 @@ var (
 	ErrCodeRequired          = errors.New("kode ruangan wajib diisi")
 	ErrNameRequired          = errors.New("nama ruangan wajib diisi")
 	ErrServiceUnitIDRequired = errors.New("unit layanan (service_unit_id) wajib diisi")
+	ErrServiceUnitNotFound   = errors.New("unit layanan tidak ditemukan pada site aktif")
 )
 
 type CreateRoomRequest struct {
@@ -58,12 +63,55 @@ type Service interface {
 	ListRooms(ctx context.Context, params ListParams) ([]Room, int64, error)
 }
 
-type service struct {
-	repo Repository
+type Option func(*service)
+
+func WithAuditWriter(w audit.AuditWriter) Option {
+	return func(s *service) { s.auditWriter = w }
 }
 
-func NewService(repo Repository) Service {
-	return &service{repo: repo}
+type service struct {
+	repo        Repository
+	auditWriter audit.AuditWriter
+}
+
+func NewService(repo Repository, opts ...Option) Service {
+	s := &service{repo: repo}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
+}
+
+func (s *service) writeAudit(ctx context.Context, operator, action, resourceID string, before, after any) {
+	if s.auditWriter == nil {
+		return
+	}
+	actor := audit.ResolveActor(ctx, operator)
+	_ = s.auditWriter.Write(ctx, audit.AuditEntry{
+		ActorID:       actor.ActorID,
+		ActorUsername: actor.ActorUsername,
+		ActorRole:     actor.ActorRole,
+		Action:        action,
+		ResourceType:  "ROOM",
+		ResourceID:    resourceID,
+		Before:        before,
+		After:         after,
+		CorrelationID: actor.CorrelationID,
+		Timestamp:     time.Now().UTC(),
+	})
+}
+
+func translateRoomPGError(err error) error {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return err
+	}
+	if pgErr.Code == "23503" && strings.Contains(strings.ToLower(pgErr.ConstraintName), "service_unit") {
+		return ErrServiceUnitNotFound
+	}
+	return err
 }
 
 func (s *service) CreateRoom(ctx context.Context, req CreateRoomRequest, operatorID string) (*Room, error) {
@@ -97,6 +145,7 @@ func (s *service) CreateRoom(ctx context.Context, req CreateRoomRequest, operato
 	}
 
 	room := &Room{
+		SiteID:        sitecontext.SiteIDFromContext(ctx),
 		Code:          req.Code,
 		Name:          req.Name,
 		Capacity:      req.Capacity,
@@ -107,7 +156,12 @@ func (s *service) CreateRoom(ctx context.Context, req CreateRoomRequest, operato
 		UpdatedBy:     operatorID,
 	}
 
-	return s.repo.Create(ctx, room)
+	created, err := s.repo.Create(ctx, room)
+	if err != nil {
+		return nil, translateRoomPGError(err)
+	}
+	s.writeAudit(ctx, operatorID, "ROOM_CREATED", created.ID, nil, created)
+	return created, nil
 }
 
 func (s *service) UpdateRoom(ctx context.Context, id string, req UpdateRoomRequest, operatorID string) (*Room, error) {
@@ -158,18 +212,27 @@ func (s *service) UpdateRoom(ctx context.Context, id string, req UpdateRoomReque
 	room.ServiceUnitID = req.ServiceUnitID
 	room.UpdatedBy = operatorID
 
-	return s.repo.Update(ctx, room)
+	updated, err := s.repo.Update(ctx, room)
+	if err != nil {
+		return nil, translateRoomPGError(err)
+	}
+	s.writeAudit(ctx, operatorID, "ROOM_UPDATED", updated.ID, nil, updated)
+	return updated, nil
 }
 
 func (s *service) DeleteRoom(ctx context.Context, id string, operatorID string) error {
-	_, err := s.repo.FindByID(ctx, id)
+	room, err := s.repo.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrRoomNotFound
 		}
 		return err
 	}
-	return s.repo.Delete(ctx, id, operatorID)
+	if err := s.repo.Delete(ctx, id, operatorID); err != nil {
+		return err
+	}
+	s.writeAudit(ctx, operatorID, "ROOM_DELETED", id, room, nil)
+	return nil
 }
 
 func (s *service) GetRoomByID(ctx context.Context, id string) (*Room, error) {

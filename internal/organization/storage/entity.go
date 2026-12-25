@@ -11,6 +11,7 @@ import (
 
 type Storage struct {
 	ID               string                 `gorm:"size:36;primaryKey" json:"id"`
+	SiteID           string                 `gorm:"column:site_id;size:36;not null;index" json:"site_id"`
 	DepartementID    *string                `gorm:"index;size:36" json:"departement_id,omitempty"`
 	Departement      *department.Department `gorm:"foreignKey:DepartementID;references:ID" json:"departement,omitempty"`
 	Name             string                 `gorm:"size:150;not null" json:"name"`
