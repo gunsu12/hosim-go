@@ -18,6 +18,7 @@ Kata **WAJIB**, **DILARANG**, dan **BOLEH** bersifat normatif.
 | **Katalog Tarif & Tindakan** | [`TariffLookupInput.svelte`](./src/lib/components/TariffLookupInput.svelte) | Input teks biasa atau dropdown statis |
 | **Tombol Aksi** | [`M3Button.svelte`](./src/lib/components/m3/M3Button.svelte) | Tag `<button>` tanpa styling standar M3 |
 | **Reaktivitas Komponen** | Svelte 5 Runes (`$state`, `$derived`, `$props`, `$effect`) | Sintaks Svelte 3/4 (`export let`, `$:` reactive declaration, `<slot />`) |
+| **`$effect` & Modal Init / Async Fetch** | `wasOpen` (non-`$state`) + `untrack(() => ...)` dari `'svelte'` | Memanggil helper yang baca & tulis `$state` (cache/loading/flag) secara sinkron di dalam `$effect` tanpa `untrack` (memicu `infinite_loop_guard` & browser lag) |
 | **Event Dispatcher** | Callback props (`onclick`, `onClose`, `onSuccess`) | `createEventDispatcher` |
 | **Batas Ukuran File** | **Target ~500 baris per file** (fleksibel bila orkestrasi belum dapat dirampingkan) | Menumpuk semua logika tanpa dekomposisi |
 | **Aksi Baris Tabel** | 1 Aksi Utama + `MoreVertical` (`fixed` & smart flipping) | 4–5 tombol berderet atau dropdown `absolute` terpotong di `overflow` |
@@ -105,6 +106,56 @@ Pola desain pada [`CustomerModal.svelte`](./src/lib/pages/finance/customer/compo
 - **TypeScript Hygiene**:
   - Selalu definisikan interface `Props` eksplisit untuk setiap komponen.
   - Impor tipe dari modul pemilik resminya di `$lib/types/...`. DILARANG mendeklarasikan ulang tipe domain di modul lain.
+
+### 5.1. Pencegahan `infinite_loop_guard` pada `$effect` Svelte 5
+- **Penyebab Teknis**: Svelte 5 melacak **seluruh `$state`** yang dibaca secara sinkron di dalam `$effect` **sebelum `await` pertama**, termasuk di dalam fungsi helper atau fungsi `async` yang dipanggil langsung dari `$effect`. Jika kode tersebut juga menulis `$state` yang sama (misal `cache`, `isLoading`, atau flag `loaded`), `$effect` akan memicu dirinya sendiri tanpa henti hingga browser hang/lag dan muncul error `infinite_loop_guard`.
+- **Aturan WAJIB**:
+  1. **Inisialisasi Modal**: Pada transisi buka modal (`isOpen: false -> true`), **WAJIB** menggunakan variabel biasa `let wasOpen = false;` dan membungkus seluruh isi inisialisasi di dalam `untrack(() => { ... })`.
+  2. **Fetch Reaktif di `$effect`**: Saat memicu pemuatan data berdasarkan perubahan filter/ID, baca **hanya** dependensi pemicu di luar `untrack`, lalu bungkus pemanggilan fungsi fetch di dalam `untrack(() => { ... })`.
+  3. **Flag Internal Non-UI**: Variabel kontrol internal yang tidak dirender ke UI (`wasOpen`, `loaded`, `fetchSeq`) **WAJIB** berupa `let` biasa, bukan `$state`.
+
+```ts
+// Salah (DILARANG) — baca & tulis $state di dalam $effect memicu infinite_loop_guard
+let loaded = $state(false);
+let cache = $state<Record<string, any>>({});
+
+async function loadData(id: string) {
+  if (loaded || cache[id]) return; // dibaca sinkron sebelum await -> DILACAK!
+  loaded = true;                   // ditulis sinkron -> memicu ulang $effect!
+  cache = { ...cache, [id]: [] };
+}
+
+$effect(() => {
+  if (!isOpen) return;
+  void loadData(targetId);
+});
+
+// Benar (WAJIB) — guard transisi wasOpen + untrack() + flag non-reaktif
+import { untrack } from 'svelte';
+
+let loaded = false;
+let wasOpen = false;
+let cache = $state<Record<string, any>>({});
+
+$effect(() => {
+  const open = isOpen;
+  if (open && !wasOpen) {
+    untrack(() => {
+      cache = {};
+      void loadData(targetId);
+    });
+  }
+  wasOpen = open;
+});
+
+$effect(() => {
+  if (!isOpen || !targetId) return;
+  const id = targetId;
+  untrack(() => {
+    void loadData(id);
+  });
+});
+```
 
 ---
 

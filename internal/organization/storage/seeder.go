@@ -22,6 +22,8 @@ const (
 	DepoOutpatientStorageName = "Depo Farmasi Rawat Jalan"
 	// DepoInpatientStorageName adalah nama depo farmasi rawat inap bawaan.
 	DepoInpatientStorageName = "Depo Farmasi Rawat Inap"
+	// VirtualTransitStorageName adalah nama lokasi virtual transit untuk distribusi stok antar-gudang.
+	VirtualTransitStorageName = "Lokasi Virtual Transit Distribusi"
 
 	maxStorageTextLen = 150
 )
@@ -130,6 +132,22 @@ func SeedStorages(db *gorm.DB) error {
 			depoExisting++
 		}
 
+		virtualCreated := 0
+		virtualExisting := 0
+		if _, vCreated, err := ensureStorage(tx, Storage{
+			Name:             VirtualTransitStorageName,
+			Type:             enums.StorageTypeVirtual,
+			IsVirtualStorage: true,
+			Capacity:         0,
+			Location:         "Virtual In-Transit (Distribusi Antar-Gudang & Unit)",
+		}); err != nil {
+			return fmt.Errorf("gagal seeding %s: %w", VirtualTransitStorageName, err)
+		} else if vCreated {
+			virtualCreated++
+		} else {
+			virtualExisting++
+		}
+
 		var units []serviceUnitSeedRow
 		if err := tx.Table("service_units su").
 			Select("su.id, su.code, su.name, su.departement_id, d.departement_type, su.address, su.type, su.storage_id, st.id AS active_storage_id").
@@ -219,11 +237,13 @@ func SeedStorages(db *gorm.DB) error {
 		}
 
 		log.Printf(
-			"[SEEDER][STORAGE] Gudang Utama (baru: %d, existing: %d) | Depo (baru: %d, existing: %d) | Unit Layanan (storage baru: %d, existing: %d, ditautkan: %d, sudah memiliki storage: %d)",
+			"[SEEDER][STORAGE] Gudang Utama (baru: %d, existing: %d) | Depo (baru: %d, existing: %d) | Virtual Transit (baru: %d, existing: %d) | Unit Layanan (storage baru: %d, existing: %d, ditautkan: %d, sudah memiliki storage: %d)",
 			centralCreated,
 			centralExisting,
 			depoCreated,
 			depoExisting,
+			virtualCreated,
+			virtualExisting,
 			unitStorageCreated,
 			unitStorageExisting,
 			unitLinked,
@@ -246,6 +266,10 @@ func ensureStorage(tx *gorm.DB, spec Storage) (*Storage, bool, error) {
 		if existing.DepartementID == nil && spec.DepartementID != nil {
 			updates["departement_id"] = *spec.DepartementID
 			existing.DepartementID = spec.DepartementID
+		}
+		if spec.IsVirtualStorage && !existing.IsVirtualStorage {
+			updates["is_virtual_storage"] = true
+			existing.IsVirtualStorage = true
 		}
 		if len(updates) > 0 {
 			updates["updated_at"] = time.Now().UTC()

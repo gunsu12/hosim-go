@@ -15,6 +15,7 @@ import {
   PackageCheck,
   FileSpreadsheet,
   Wallet,
+  Truck,
 } from "@lucide/svelte";
 
 export interface SubMenuItem {
@@ -22,6 +23,7 @@ export interface SubMenuItem {
   label: string;
   badge?: string | null;
   permission?: string;
+  anyPermissions?: string[];
 }
 
 export interface MenuItem {
@@ -88,6 +90,12 @@ export const navigationStructure: MenuItem[] = [
         label: "Ruangan & Bed (Room)",
         badge: null,
         permission: "room:read",
+      },
+      {
+        id: "master-storage",
+        label: "Gudang & Depo (Storage)",
+        badge: null,
+        permission: "storage:read",
       },
       {
         id: "master-customer",
@@ -342,6 +350,32 @@ export const navigationStructure: MenuItem[] = [
         label: "Monitoring Near-Expiry",
         badge: "ED",
         permission: "inventory:read",
+      },
+    ],
+  },
+  {
+    id: "inventory-distribution",
+    label: "Distribusi Stok",
+    shortLabel: "Distribusi",
+    icon: Truck,
+    children: [
+      {
+        id: "inventory-distribution-requests",
+        label: "Permintaan Distribusi",
+        badge: "DRQ",
+        anyPermissions: ["inventory:distribution:request", "inventory:manage"],
+      },
+      {
+        id: "inventory-distributions",
+        label: "Proses Distribusi",
+        badge: "Gudang",
+        anyPermissions: ["inventory:distribution:manage", "inventory:manage"],
+      },
+      {
+        id: "inventory-distribution-receiving",
+        label: "Konfirmasi Penerimaan",
+        badge: "Transit",
+        anyPermissions: ["inventory:distribution:confirm", "inventory:manage"],
       },
     ],
   },

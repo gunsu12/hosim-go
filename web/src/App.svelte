@@ -23,6 +23,7 @@
     PractitionerPage,
     DepartementPage,
     ServiceUnitPage,
+    StoragePage,
     RoomPage,
     CustomerPage,
     ReferalPage,
@@ -60,6 +61,9 @@
   // Domain Inventory & Procurement Pages
   import {
     InventoryBalancesPage,
+    InventoryDistributionRequestsPage,
+    InventoryDistributionProcessPage,
+    InventoryDistributionReceivingPage,
     InventoryTransfersPage,
     InventoryOpnamesPage,
     InventoryExpiringPage
@@ -143,12 +147,27 @@
     }, 4000);
   }
 
+  function resolveDefaultNav(moduleId: string, defaultNavId: string): string {
+    if (moduleId === 'inventory' && !auth.hasPermission('inventory:read')) {
+      if (auth.hasAnyPermission('inventory:distribution:request', 'inventory:manage')) {
+        return 'inventory-distribution-requests';
+      }
+      if (auth.hasAnyPermission('inventory:distribution:manage', 'inventory:manage')) {
+        return 'inventory-distributions';
+      }
+      if (auth.hasAnyPermission('inventory:distribution:confirm', 'inventory:manage')) {
+        return 'inventory-distribution-receiving';
+      }
+    }
+    return defaultNavId;
+  }
+
   function handleSelectModule(moduleId: string, defaultNavId: string): void {
     if (mainContainerRef) {
       launcherScrollTop = mainContainerRef.scrollTop;
     }
     lastActiveModule = moduleId;
-    activeNav = defaultNavId;
+    activeNav = resolveDefaultNav(moduleId, defaultNavId);
   }
 
   function handleNavigateToDesktop(): void {
@@ -244,6 +263,8 @@
           <ServiceUnitPage />
         {:else if activeNav === 'master-room'}
           <RoomPage />
+        {:else if activeNav === 'master-storage'}
+          <StoragePage />
         {:else if activeNav === 'finance-customer' || activeNav === 'master-customer' || activeNav === 'master-payer'}
           <FinanceCustomerPage />
         {:else if activeNav === 'finance-customer-contract'}
@@ -354,6 +375,12 @@
 
         {:else if activeNav === 'inventory-balances' || activeNav === 'inventory-workspace'}
           <InventoryBalancesPage onNavigate={(navId) => { activeNav = navId; }} />
+        {:else if activeNav === 'inventory-distribution-requests'}
+          <InventoryDistributionRequestsPage />
+        {:else if activeNav === 'inventory-distributions'}
+          <InventoryDistributionProcessPage />
+        {:else if activeNav === 'inventory-distribution-receiving'}
+          <InventoryDistributionReceivingPage />
         {:else if activeNav === 'inventory-transfers'}
           <InventoryTransfersPage />
         {:else if activeNav === 'inventory-opnames'}

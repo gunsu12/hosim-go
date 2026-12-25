@@ -54,6 +54,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/pressly/goose/v3"
+	"gorm.io/gorm"
 )
 
 func main() {
@@ -121,8 +122,6 @@ func main() {
 	serviceUnitService := serviceunit.NewService(serviceUnitRepo)
 	serviceUnitHandler := serviceunit.NewHandler(serviceUnitService)
 
-	storageHandler := storage.NewHandler(db)
-
 	// Master Ruangan / Room
 	roomRepo := room.NewRepository(db)
 	roomService := room.NewService(roomRepo)
@@ -187,6 +186,16 @@ func main() {
 	txManager := database.NewTransactionManager(db)
 	auditWriter := audit.NewWriter(db)
 	bizLoc := config.BusinessLocation(cfg.AppTimezone)
+
+	// Master Gudang & Depo (Storage)
+	storageRepo := storage.NewRepository(db)
+	storageService := storage.NewService(
+		storageRepo,
+		storage.WithTransactionManager(txManager),
+		storage.WithAuditWriter(auditWriter),
+		storage.WithStockDependencyChecker(&storageStockCheckerAdapter{db: db}),
+	)
+	storageHandler := storage.NewHandlerWithService(storageService)
 
 	// Bagan Akun (Chart of Accounts)
 	accountRepo := account.NewRepository(db)
@@ -595,4 +604,42 @@ func (a *productLineCOAValidatorAdapter) ValidatePostableCOA(ctx context.Context
 		return errors.New("akun COA merupakan akun header (tidak postable)")
 	}
 	return nil
+}
+
+type storageStockCheckerAdapter struct {
+	db *gorm.DB
+}
+
+func (a *storageStockCheckerAdapter) HasActiveStockBalance(ctx context.Context, storageID string) (bool, error) {
+	var count int64
+	err := database.DBFromContextOr(ctx, a.db).
+		Table("stock_balances").
+		Where("storage_id = ? AND (quantity > 0 OR reserved_quantity > 0)", storageID).
+		Count(&count).Error
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+func (a *storageStockCheckerAdapter) HasActiveDistribution(ctx context.Context, storageID string) (bool, error) {
+	db := database.DBFromContextOr(ctx, a.db)
+
+	var reqCount int64
+	if err := db.Table("distribution_requests").
+		Where("(from_storage_id = ? OR to_storage_id = ?) AND status IN ('OPEN', 'PROPOSED', 'PROCESSED') AND deleted_at IS NULL", storageID, storageID).
+		Count(&reqCount).Error; err != nil {
+		return false, err
+	}
+	if reqCount > 0 {
+		return true, nil
+	}
+
+	var distCount int64
+	if err := db.Table("stock_distributions").
+		Where("(from_storage_id = ? OR to_storage_id = ? OR virtual_storage_id = ?) AND status IN ('OPEN', 'APPROVED', 'DELIVERED') AND deleted_at IS NULL", storageID, storageID, storageID).
+		Count(&distCount).Error; err != nil {
+		return false, err
+	}
+	return distCount > 0, nil
 }

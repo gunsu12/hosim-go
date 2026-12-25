@@ -32,6 +32,7 @@ export interface ModuleDefinition {
   status: "ready" | "in_progress";
   statusText: string;
   permission?: string;
+  anyPermissions?: string[];
   features: string[];
   quickStats?: string;
 }
@@ -171,7 +172,15 @@ export const modules: ModuleDefinition[] = [
     status: "ready",
     statusText: "Aktif & Terintegrasi",
     permission: "inventory:read",
-    features: ["Saldo Stok per Depo", "Batch & FEFO", "Kartu Stok Ledger", "Mutasi Antar-Depo"],
+    anyPermissions: [
+      "inventory:read",
+      "inventory:manage",
+      "inventory:distribution:read",
+      "inventory:distribution:request",
+      "inventory:distribution:manage",
+      "inventory:distribution:confirm",
+    ],
+    features: ["Saldo Stok per Depo", "Batch & FEFO", "Kartu Stok Ledger", "Mutasi & Distribusi"],
     quickStats: "Terhubung ke Go Inventory",
   },
   {
@@ -223,12 +232,13 @@ export const modules: ModuleDefinition[] = [
       "Demografi Pasien",
       "Katalog Dokter & Nakes",
       "Struktur Poli & Ruangan",
+      "Gudang & Depo (Storage)",
       "Debitur & Rekanan",
       "Faskes Rujukan",
       "Kelas Tarif",
       "Katalog Universal Item",
     ],
-    quickStats: "9 Entitas Master",
+    quickStats: "10 Entitas Master",
   },
   {
     id: "accounting",

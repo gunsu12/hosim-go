@@ -36,13 +36,29 @@ func getOperator(c *gin.Context) string {
 	return "SYSTEM"
 }
 
+func sanitizeCorrelationID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 64 {
+		return ""
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		isAlphaNum := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+		isAllowed := isAlphaNum || ch == '-' || ch == '_' || ch == '.' || ch == ':'
+		if !isAllowed {
+			return ""
+		}
+	}
+	return s
+}
+
 func enrichAuditContext(c *gin.Context) context.Context {
 	principal := middleware.GetPrincipal(c)
 	return audit.ContextWithActor(c.Request.Context(), audit.ActorInfo{
 		ActorID:       principal.UserID,
 		ActorUsername: principal.Username,
 		ActorRole:     principal.Role,
-		CorrelationID: c.GetHeader("X-Correlation-ID"),
+		CorrelationID: sanitizeCorrelationID(c.GetHeader("X-Correlation-ID")),
 	})
 }
 
@@ -50,7 +66,7 @@ func enrichAuditContext(c *gin.Context) context.Context {
 func (h *Handler) RegisterRoutes(router *gin.RouterGroup) {
 	inv := router.Group("/inventory")
 	{
-		inv.GET("/balances", middleware.RequirePermission("inventory:read"), h.ListBalances)
+		inv.GET("/balances", middleware.RequireAnyPermission("inventory:read", "inventory:distribution:read", "inventory:distribution:request", "inventory:distribution:manage"), h.ListBalances)
 		inv.GET("/balances/:id", middleware.RequirePermission("inventory:read"), h.GetBalanceByID)
 		inv.GET("/balances/:id/movements", middleware.RequirePermission("inventory:read"), h.ListMovements)
 		inv.GET("/stock-intelligence", middleware.RequireAnyPermission("inventory:read", "procurement:requisition:read", "procurement:po:read"), h.GetStockIntelligence)
@@ -83,6 +99,34 @@ func (h *Handler) RegisterRoutes(router *gin.RouterGroup) {
 			tr.POST("/:id/reject", middleware.RequireAnyPermission("inventory:transfer_request:approve", "inventory:manage"), h.RejectTransferRequest)
 			tr.POST("/:id/fulfill", middleware.RequireAnyPermission("inventory:transfer_request:approve", "inventory:manage"), h.FulfillTransferRequest)
 			tr.POST("/:id/cancel", middleware.RequireAnyPermission("inventory:transfer_request:create", "inventory:manage"), h.CancelTransferRequest)
+		}
+
+		// Permintaan Distribusi (DRQ)
+		drq := inv.Group("/distribution-requests")
+		{
+			drq.GET("", middleware.RequireAnyPermission("inventory:distribution:read", "inventory:distribution:request", "inventory:distribution:manage", "inventory:read"), h.ListDistributionRequests)
+			drq.POST("", middleware.RequireAnyPermission("inventory:distribution:request", "inventory:manage"), h.CreateDistributionRequest)
+			drq.GET("/:id", middleware.RequireAnyPermission("inventory:distribution:read", "inventory:distribution:request", "inventory:distribution:manage", "inventory:read"), h.GetDistributionRequestByID)
+			drq.PUT("/:id", middleware.RequireAnyPermission("inventory:distribution:request", "inventory:manage"), h.UpdateDistributionRequest)
+			drq.POST("/:id/propose", middleware.RequireAnyPermission("inventory:distribution:request", "inventory:manage"), h.ProposeDistributionRequest)
+			drq.POST("/:id/reject", middleware.RequireAnyPermission("inventory:distribution:manage", "inventory:manage"), h.RejectDistributionRequest)
+			drq.POST("/:id/close", middleware.RequireAnyPermission("inventory:distribution:manage", "inventory:manage"), h.CloseDistributionRequest)
+			drq.POST("/:id/cancel", middleware.RequireAnyPermission("inventory:distribution:request", "inventory:manage"), h.CancelDistributionRequest)
+		}
+
+		// Distribusi Gudang / SBBK dengan Lokasi Virtual Transit (DST)
+		dst := inv.Group("/distributions")
+		{
+			dst.GET("/available-batches", middleware.RequireAnyPermission("inventory:distribution:read", "inventory:distribution:manage", "inventory:read"), h.ListAvailableBatches)
+			dst.GET("", middleware.RequireAnyPermission("inventory:distribution:read", "inventory:distribution:manage", "inventory:distribution:confirm", "inventory:distribution:request", "inventory:read"), h.ListDistributions)
+			dst.POST("", middleware.RequireAnyPermission("inventory:distribution:manage", "inventory:manage"), h.CreateDistribution)
+			dst.GET("/:id", middleware.RequireAnyPermission("inventory:distribution:read", "inventory:distribution:manage", "inventory:distribution:confirm", "inventory:distribution:request", "inventory:read"), h.GetDistributionByID)
+			dst.PUT("/:id", middleware.RequireAnyPermission("inventory:distribution:manage", "inventory:manage"), h.UpdateDistribution)
+			dst.POST("/:id/approve", middleware.RequireAnyPermission("inventory:distribution:manage", "inventory:manage"), h.ApproveDistribution)
+			dst.POST("/:id/deliver", middleware.RequireAnyPermission("inventory:distribution:manage", "inventory:manage"), h.DeliverDistribution)
+			dst.POST("/:id/confirm", middleware.RequireAnyPermission("inventory:distribution:confirm", "inventory:manage"), h.ConfirmDistribution)
+			dst.POST("/:id/reject", middleware.RequireAnyPermission("inventory:distribution:confirm", "inventory:manage"), h.RejectDistribution)
+			dst.POST("/:id/cancel", middleware.RequireAnyPermission("inventory:distribution:manage", "inventory:manage"), h.CancelDistribution)
 		}
 	}
 }
@@ -222,10 +266,16 @@ func (h *Handler) TransferStock(c *gin.Context) {
 
 func (h *Handler) handleError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, context.Canceled):
+		c.AbortWithStatus(499)
+	case errors.Is(err, context.DeadlineExceeded):
+		response.Error(c, http.StatusGatewayTimeout, "Permintaan ke layanan inventory melebihi batas waktu", nil)
 	case errors.Is(err, ErrBalanceNotFound),
 		errors.Is(err, ErrBatchNotFound),
 		errors.Is(err, ErrOpnameNotFound),
-		errors.Is(err, ErrTransferRequestNotFound):
+		errors.Is(err, ErrTransferRequestNotFound),
+		errors.Is(err, ErrDistributionRequestNotFound),
+		errors.Is(err, ErrDistributionNotFound):
 		response.Error(c, http.StatusNotFound, err.Error(), nil)
 	case errors.Is(err, ErrInsufficientStock),
 		errors.Is(err, ErrInsufficientBatchStock),
@@ -235,6 +285,7 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		errors.Is(err, ErrAccountNotPostable),
 		errors.Is(err, ErrInvalidAccountType),
 		errors.Is(err, ErrStorageNotAllowed),
+		errors.Is(err, ErrVirtualStorageNotFound),
 		errors.Is(err, ErrOpnameInvalidTransition),
 		errors.Is(err, ErrOpnameInvalidVariance),
 		errors.Is(err, ErrOpnameBelowReserved),
@@ -242,7 +293,16 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		errors.Is(err, ErrOpnameProductLineCOAMissing),
 		errors.Is(err, ErrTransferRequestInvalidState),
 		errors.Is(err, ErrTransferRequestMakerChecker),
-		errors.Is(err, ErrTransferRequestInvalidApproveQt):
+		errors.Is(err, ErrTransferRequestInvalidApproveQt),
+		errors.Is(err, ErrDistributionRequestInvalidState),
+		errors.Is(err, ErrDistributionRequestCannotClose),
+		errors.Is(err, ErrDistributionInvalidState),
+		errors.Is(err, ErrDistributionItemNotInRequest),
+		errors.Is(err, ErrDistributionQtyExceedsRequest),
+		errors.Is(err, ErrDistributionInvalidReceiveQty),
+		errors.Is(err, ErrDistributionDiscrepancyReasonReq),
+		errors.Is(err, ErrDistributionMakerChecker),
+		errors.Is(err, ErrDistributionReceiverSameAsDeliverer):
 		response.Error(c, http.StatusUnprocessableEntity, err.Error(), nil)
 	case errors.Is(err, ErrInvalidQuantity),
 		errors.Is(err, ErrInvalidThreshold),
@@ -256,7 +316,13 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		errors.Is(err, ErrIdempotencyRequired),
 		errors.Is(err, ErrReasonRequired),
 		errors.Is(err, ErrTransferRequestEmptyItems),
-		errors.Is(err, ErrTransferRequestSameStorage):
+		errors.Is(err, ErrTransferRequestSameStorage),
+		errors.Is(err, ErrDistributionRequestEmptyItems),
+		errors.Is(err, ErrDistributionRequestDuplicateItem),
+		errors.Is(err, ErrDistributionRequestSameStorage),
+		errors.Is(err, ErrDistributionEmptyItems),
+		errors.Is(err, ErrDistributionSameStorage),
+		errors.Is(err, ErrDistributionDuplicateBatch):
 		response.Error(c, http.StatusBadRequest, err.Error(), nil)
 	default:
 		log.Printf("[INVENTORY][ERROR] %v", err)

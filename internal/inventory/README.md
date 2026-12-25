@@ -24,6 +24,14 @@ Panduan teknis untuk developer dan AI agent mengenai domain **Manajemen Saldo St
 | `GET` | `/api/v1/inventory/balances/:id/movements` | `inventory:read` | Kartu stok (buku besar mutasi); mengecek eksistensi saldo via `ExistsBalanceByID`. |
 | `PUT` | `/api/v1/inventory/balances/:id/threshold` | `inventory:manage` | Ubah `min_stock` & `max_stock` (`ErrInvalidThreshold` bila invalid -> `400`). |
 | `POST` | `/api/v1/inventory/transfers` | `inventory:manage` | Mutasi stok antar-gudang berbasis FEFO (`TransferStockResult` berformat `snake_case`). |
+| `GET/POST` | `/api/v1/inventory/distribution-requests` | `inventory:distribution:read` / `request` / `manage` | Daftar (read/request/manage) & buat draf permintaan distribusi unit (`OPEN`). |
+| `GET/PUT` | `/api/v1/inventory/distribution-requests/:id` | `inventory:distribution:read` / `request` / `manage` | Detail & revisi draf permintaan distribusi (`OPEN`). |
+| `POST` | `/api/v1/inventory/distribution-requests/:id/{propose,reject,close,cancel}` | `request` / `manage` | Siklus permintaan: `OPEN -> PROPOSED -> PROCESSED -> CLOSED` (atau `REJECTED` / `CANCELLED`). |
+| `GET` | `/api/v1/inventory/distributions/available-batches` | `inventory:distribution:read` / `manage` | Daftar batch aktif FEFO untuk picking manual staf gudang. |
+| `GET/POST` | `/api/v1/inventory/distributions` | `read` / `manage` / `confirm` / `request` | Daftar (role terkait) & buat dokumen distribusi/SBBK (dari permintaan atau langsung/push). |
+| `GET/PUT` | `/api/v1/inventory/distributions/:id` | `read` / `manage` / `confirm` / `request` | Detail & revisi picking batch draf distribusi (`OPEN`). |
+| `POST` | `/api/v1/inventory/distributions/:id/{approve,deliver,cancel}` | `inventory:distribution:manage` | Setujui (`OPEN -> APPROVED`), kirim ke **Lokasi Virtual Transit** (`APPROVED -> DELIVERED`), atau batalkan. |
+| `POST` | `/api/v1/inventory/distributions/:id/{confirm,reject}` | `inventory:distribution:confirm` / `inventory:manage` | Konfirmasi penerimaan penuh/parsial (selisih otomatis kembali ke gudang asal) atau tolak penuh (`DELIVERED -> CONFIRMED / REJECTED`). |
 
 Error internal (500) dan kegagalan binding JSON disanitasi dari respons HTTP klien (`detail: nil`) dan dicatat ke server log.
 
@@ -49,6 +57,8 @@ Seluruh port berpartisipasi otomatis dalam transaksi `database.TransactionManage
 - [repository.go](repository.go): Query GORM ter-context, row locking `FOR UPDATE`, & idempotency persistence.
 - [service.go](service.go): Implementasi use case atomik, FEFO deduction, & audit trail.
 - [handler.go](handler.go): HTTP transport Gin, mapping status code, & sanitasi error.
+- [distribution_entity.go](distribution_entity.go), [distribution_dto.go](distribution_dto.go), [distribution_repository.go](distribution_repository.go), [distribution_service.go](distribution_service.go), [distribution_handler.go](distribution_handler.go): Domain permintaan distribusi (`DRQ`), distribusi gudang/SBBK (`DST`), transit virtual exact-batch, & konfirmasi penerimaan penuh/parsial/tolak.
+- [distribution_service_test.go](distribution_service_test.go): Unit & HTTP handler test alur distribusi lengkap melalui lokasi virtual transit.
 - [service_test.go](service_test.go): Unit test saldo, FEFO, threshold, & isolasi idempotency.
 
 ```powershell

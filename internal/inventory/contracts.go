@@ -12,17 +12,22 @@ import (
 type MovementType string
 
 const (
-	MovementTypeDispense          MovementType = "DISPENSE"
-	MovementTypePurchaseReceipt   MovementType = "PURCHASE_RECEIPT"
-	MovementTypeDirectPurchase    MovementType = "DIRECT_PURCHASE"
-	MovementTypeDonationReceipt   MovementType = "DONATION_RECEIPT"
-	MovementTypeReturnReplacement MovementType = "RETURN_REPLACEMENT"
-	MovementTypePurchaseReturn    MovementType = "PURCHASE_RETURN"
-	MovementTypeTransferIn        MovementType = "TRANSFER_IN"
-	MovementTypeTransferOut       MovementType = "TRANSFER_OUT"
-	MovementTypeOpnameAdjustment  MovementType = "OPNAME_ADJUSTMENT"
-	MovementTypeOpeningStock      MovementType = "OPENING_STOCK"
-	MovementTypeExpiredWriteOff   MovementType = "EXPIRED_WRITEOFF"
+	MovementTypeDispense               MovementType = "DISPENSE"
+	MovementTypePurchaseReceipt        MovementType = "PURCHASE_RECEIPT"
+	MovementTypeDirectPurchase         MovementType = "DIRECT_PURCHASE"
+	MovementTypeDonationReceipt        MovementType = "DONATION_RECEIPT"
+	MovementTypeReturnReplacement      MovementType = "RETURN_REPLACEMENT"
+	MovementTypePurchaseReturn         MovementType = "PURCHASE_RETURN"
+	MovementTypeTransferIn             MovementType = "TRANSFER_IN"
+	MovementTypeTransferOut            MovementType = "TRANSFER_OUT"
+	MovementTypeOpnameAdjustment       MovementType = "OPNAME_ADJUSTMENT"
+	MovementTypeOpeningStock           MovementType = "OPENING_STOCK"
+	MovementTypeExpiredWriteOff        MovementType = "EXPIRED_WRITEOFF"
+	MovementTypeDistributionOut        MovementType = "DISTRIBUTION_OUT"
+	MovementTypeDistributionTransitIn  MovementType = "DISTRIBUTION_TRANSIT_IN"
+	MovementTypeDistributionTransitOut MovementType = "DISTRIBUTION_TRANSIT_OUT"
+	MovementTypeDistributionIn         MovementType = "DISTRIBUTION_IN"
+	MovementTypeDistributionReturnIn   MovementType = "DISTRIBUTION_RETURN_IN"
 )
 
 // IsValid memeriksa apakah nilai MovementType valid.
@@ -38,7 +43,12 @@ func (m MovementType) IsValid() bool {
 		MovementTypeTransferOut,
 		MovementTypeOpnameAdjustment,
 		MovementTypeOpeningStock,
-		MovementTypeExpiredWriteOff:
+		MovementTypeExpiredWriteOff,
+		MovementTypeDistributionOut,
+		MovementTypeDistributionTransitIn,
+		MovementTypeDistributionTransitOut,
+		MovementTypeDistributionIn,
+		MovementTypeDistributionReturnIn:
 		return true
 	default:
 		return false
@@ -60,6 +70,7 @@ const (
 	ReferenceTypeOpname            ReferenceType = "OPNAME"
 	ReferenceTypeOpeningStock      ReferenceType = "OPENING_STOCK"
 	ReferenceTypeAdjustment        ReferenceType = "ADJUSTMENT"
+	ReferenceTypeDistribution      ReferenceType = "DISTRIBUTION"
 )
 
 // IsValid memeriksa apakah nilai ReferenceType valid.
@@ -75,7 +86,8 @@ func (r ReferenceType) IsValid() bool {
 		ReferenceTypeTransferRequest,
 		ReferenceTypeOpname,
 		ReferenceTypeOpeningStock,
-		ReferenceTypeAdjustment:
+		ReferenceTypeAdjustment,
+		ReferenceTypeDistribution:
 		return true
 	default:
 		return false

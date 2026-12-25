@@ -337,8 +337,8 @@ func NewProductLineHandler(service ProductLineService) *ProductLineHandler {
 func (h *ProductLineHandler) RegisterRoutes(router *gin.RouterGroup) {
 	productLines := router.Group("/item-product-lines")
 	{
-		productLines.GET("", middleware.RequirePermission("item:read"), h.List)
-		productLines.GET("/:id", middleware.RequirePermission("item:read"), h.GetByID)
+		productLines.GET("", middleware.RequireAnyPermission("item:read", "inventory:read", "inventory:distribution:read", "inventory:distribution:request", "inventory:distribution:manage", "inventory:distribution:confirm"), h.List)
+		productLines.GET("/:id", middleware.RequireAnyPermission("item:read", "inventory:read", "inventory:distribution:read", "inventory:distribution:request", "inventory:distribution:manage", "inventory:distribution:confirm"), h.GetByID)
 		productLines.POST("", middleware.RequirePermission("item:create"), h.Create)
 		productLines.PUT("/:id", middleware.RequirePermission("item:update"), h.Update)
 		productLines.DELETE("/:id", middleware.RequirePermission("item:delete"), h.Delete)

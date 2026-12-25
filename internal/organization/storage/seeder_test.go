@@ -14,6 +14,15 @@ func TestSeedStorages_NilDB(t *testing.T) {
 	}
 }
 
+func TestVirtualTransitStorageName(t *testing.T) {
+	if strings.TrimSpace(VirtualTransitStorageName) == "" {
+		t.Fatal("VirtualTransitStorageName tidak boleh kosong")
+	}
+	if utf8.RuneCountInString(VirtualTransitStorageName) > maxStorageTextLen {
+		t.Fatalf("VirtualTransitStorageName melebihi %d karakter", maxStorageTextLen)
+	}
+}
+
 func TestResolveServiceUnitParentID(t *testing.T) {
 	const (
 		centralMed    = "central-med"

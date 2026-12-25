@@ -423,6 +423,11 @@
             <tr class="hover:bg-[#f8fafd] dark:hover:bg-[#28292a]/70 transition-colors">
               <td class="px-4 py-3 font-medium text-[#1f1f1f] dark:text-[#e3e3e3] whitespace-nowrap">
                 {storageLabel(bal.storage_id)}
+                {#if storageMap.get(bal.storage_id)?.storage_type === 'virtual'}
+                  <span class="ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300">
+                    Transit Virtual
+                  </span>
+                {/if}
               </td>
               <td class="px-4 py-3 text-[#1f1f1f] dark:text-[#e3e3e3]">
                 {itemLabel(bal.item_id)}
@@ -600,6 +605,11 @@
             <option value="PURCHASE_RETURN">Retur Pembelian</option>
             <option value="TRANSFER_IN">Transfer Masuk</option>
             <option value="TRANSFER_OUT">Transfer Keluar</option>
+            <option value="DISTRIBUTION_OUT">Distribusi Keluar (ke Transit)</option>
+            <option value="DISTRIBUTION_TRANSIT_IN">Masuk Transit Virtual</option>
+            <option value="DISTRIBUTION_TRANSIT_OUT">Keluar Transit Virtual</option>
+            <option value="DISTRIBUTION_IN">Distribusi Diterima (Masuk Unit)</option>
+            <option value="DISTRIBUTION_RETURN_IN">Pengembalian Selisih/Tolak Distribusi</option>
             <option value="DISPENSE">Dispensing Pasien</option>
             <option value="OPNAME_ADJUSTMENT">Stok Opname</option>
           </select>

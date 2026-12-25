@@ -53,8 +53,8 @@ func getOperator(c *gin.Context) string {
 func (h *Handler) RegisterRoutes(router *gin.RouterGroup) {
 	items := router.Group("/items")
 	{
-		items.GET("", middleware.RequirePermission("item:read"), h.List)
-		items.GET("/:id", middleware.RequirePermission("item:read"), h.GetByID)
+		items.GET("", middleware.RequireAnyPermission("item:read", "inventory:read", "inventory:distribution:read", "inventory:distribution:request", "inventory:distribution:manage", "inventory:distribution:confirm"), h.List)
+		items.GET("/:id", middleware.RequireAnyPermission("item:read", "inventory:read", "inventory:distribution:read", "inventory:distribution:request", "inventory:distribution:manage", "inventory:distribution:confirm"), h.GetByID)
 		items.DELETE("/:id", middleware.RequirePermission("item:delete"), h.DeleteItem)
 
 		items.POST("/medications", middleware.RequirePermission("item:create"), h.CreateMedication)

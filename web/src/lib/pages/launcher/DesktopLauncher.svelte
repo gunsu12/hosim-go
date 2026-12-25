@@ -81,7 +81,10 @@
   // Filter modul berdasarkan pencarian dan role/permission
   let filteredModules = $derived(
     modules.filter((m) => {
-      if (m.permission && !auth.hasPermission(m.permission)) {
+      const allowed = m.anyPermissions?.length
+        ? auth.hasAnyPermission(...m.anyPermissions)
+        : !m.permission || auth.hasPermission(m.permission);
+      if (!allowed) {
         return false;
       }
       if (!searchQuery.trim()) return true;

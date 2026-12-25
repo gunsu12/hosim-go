@@ -290,7 +290,7 @@ func (r *gormRepository) AggregateDispenseUsageByItems(ctx context.Context, stor
 		Table("stock_movements sm").
 		Select("sb.item_id, COALESCE(SUM(ABS(sm.quantity)), 0) AS total_usage").
 		Joins("JOIN stock_balances sb ON sb.id = sm.stock_balance_id").
-		Where("sb.item_id IN ? AND sm.movement_type IN ? AND sm.created_at >= ?", itemIDs, []MovementType{MovementTypeDispense, MovementTypeTransferOut}, since)
+		Where("sb.item_id IN ? AND sm.movement_type IN ? AND sm.created_at >= ?", itemIDs, []MovementType{MovementTypeDispense, MovementTypeTransferOut, MovementTypeDistributionOut}, since)
 	if sid := strings.TrimSpace(storageID); sid != "" {
 		q = q.Where("sb.storage_id = ?", sid)
 	}

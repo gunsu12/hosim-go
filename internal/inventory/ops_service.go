@@ -46,7 +46,7 @@ func (s *service) ensureReceivableStorage(ctx context.Context, storageID string)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrStorageNotAllowed, err)
 	}
-	if info.Type == enums.StorageTypeVirtual {
+	if info.IsVirtualStorage || info.Type == enums.StorageTypeVirtual {
 		return fmt.Errorf("%w: lokasi '%s' bertipe virtual", ErrStorageNotAllowed, info.Name)
 	}
 	return nil

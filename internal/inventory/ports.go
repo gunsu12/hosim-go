@@ -26,14 +26,20 @@ type CatalogInventoryReader interface {
 
 // StorageInfo menyimpan metadata lokasi gudang/depo.
 type StorageInfo struct {
-	ID   string
-	Name string
-	Type enums.StorageType
+	ID               string
+	Name             string
+	Type             enums.StorageType
+	IsVirtualStorage bool
 }
 
 // StorageChecker adalah outbound port untuk memverifikasi lokasi gudang/depo aktif dan non-virtual.
 type StorageChecker interface {
 	GetStorageInfo(ctx context.Context, storageID string) (*StorageInfo, error)
+}
+
+// VirtualStorageResolver adalah outbound port sempit untuk menemukan lokasi virtual transit distribusi.
+type VirtualStorageResolver interface {
+	GetVirtualTransitStorage(ctx context.Context) (*StorageInfo, error)
 }
 
 // COAAccountInfo membawa informasi akun COA untuk posting jurnal inventory.

@@ -12,6 +12,7 @@ import (
 	"hosim-go/internal/database"
 	"hosim-go/internal/inventory"
 	"hosim-go/internal/organization/storage"
+	"hosim-go/pkg/enums"
 
 	"gorm.io/gorm"
 )
@@ -65,6 +66,7 @@ type StorageGormAdapter struct {
 }
 
 var _ inventory.StorageChecker = (*StorageGormAdapter)(nil)
+var _ inventory.VirtualStorageResolver = (*StorageGormAdapter)(nil)
 
 // NewStorageGormAdapter membuat instance StorageGormAdapter.
 func NewStorageGormAdapter(db *gorm.DB) *StorageGormAdapter {
@@ -77,14 +79,39 @@ func (a *StorageGormAdapter) GetStorageInfo(ctx context.Context, storageID strin
 	}
 	var st storage.Storage
 	if err := database.DBFromContextOr(ctx, a.db).
-		Select("id", "name", "type").
+		Select("id", "name", "type", "is_virtual_storage").
 		First(&st, "id = ?", storageID).Error; err != nil {
 		return nil, err
 	}
 	return &inventory.StorageInfo{
-		ID:   st.ID,
-		Name: st.Name,
-		Type: st.Type,
+		ID:               st.ID,
+		Name:             st.Name,
+		Type:             st.Type,
+		IsVirtualStorage: st.IsVirtualStorage,
+	}, nil
+}
+
+// GetVirtualTransitStorage menemukan lokasi virtual transit aktif pertama untuk alur distribusi stok.
+func (a *StorageGormAdapter) GetVirtualTransitStorage(ctx context.Context) (*inventory.StorageInfo, error) {
+	if a.db == nil {
+		return nil, errors.New("koneksi database storage reader belum diinisialisasi")
+	}
+	var st storage.Storage
+	if err := database.DBFromContextOr(ctx, a.db).
+		Select("id", "name", "type", "is_virtual_storage").
+		Where("is_virtual_storage = ? AND type = ?", true, enums.StorageTypeVirtual).
+		Order("created_at ASC, id ASC").
+		First(&st).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, inventory.ErrVirtualStorageNotFound
+		}
+		return nil, err
+	}
+	return &inventory.StorageInfo{
+		ID:               st.ID,
+		Name:             st.Name,
+		Type:             st.Type,
+		IsVirtualStorage: st.IsVirtualStorage,
 	}, nil
 }
 

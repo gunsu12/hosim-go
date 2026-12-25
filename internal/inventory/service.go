@@ -44,6 +44,28 @@ type Service interface {
 	RejectTransferRequest(ctx context.Context, id string, reason string, actor string) (*TransferRequestResponse, error)
 	FulfillTransferRequest(ctx context.Context, id string, idempotencyKey string, actor string) (*TransferRequestResponse, error)
 	CancelTransferRequest(ctx context.Context, id string, reason string, actor string) (*TransferRequestResponse, error)
+
+	// Permintaan Distribusi (DRQ)
+	CreateDistributionRequest(ctx context.Context, req CreateDistributionRequestPayload, actor string) (*DistributionRequestResponse, error)
+	UpdateDistributionRequest(ctx context.Context, id string, req UpdateDistributionRequestPayload, actor string) (*DistributionRequestResponse, error)
+	GetDistributionRequestByID(ctx context.Context, id string) (*DistributionRequestResponse, error)
+	ListDistributionRequests(ctx context.Context, params ListDistributionRequestsParams) ([]DistributionRequestResponse, int64, error)
+	ProposeDistributionRequest(ctx context.Context, id string, actor string) (*DistributionRequestResponse, error)
+	RejectDistributionRequest(ctx context.Context, id string, reason string, actor string) (*DistributionRequestResponse, error)
+	CloseDistributionRequest(ctx context.Context, id string, reason string, actor string) (*DistributionRequestResponse, error)
+	CancelDistributionRequest(ctx context.Context, id string, reason string, actor string) (*DistributionRequestResponse, error)
+
+	// Distribusi Gudang / SBBK dengan Lokasi Virtual Transit (DST)
+	ListAvailableBatches(ctx context.Context, storageID, itemID string) ([]AvailableBatchResponse, error)
+	CreateDistribution(ctx context.Context, req CreateDistributionPayload, actor string) (*DistributionResponse, error)
+	UpdateDistribution(ctx context.Context, id string, req UpdateDistributionPayload, actor string) (*DistributionResponse, error)
+	GetDistributionByID(ctx context.Context, id string) (*DistributionResponse, error)
+	ListDistributions(ctx context.Context, params ListDistributionsParams) ([]DistributionResponse, int64, error)
+	ApproveDistribution(ctx context.Context, id string, actor string) (*DistributionResponse, error)
+	DeliverDistribution(ctx context.Context, id string, req DeliverDistributionPayload, actor string) (*DistributionResponse, error)
+	ConfirmDistribution(ctx context.Context, id string, req ConfirmDistributionPayload, actor string) (*DistributionResponse, error)
+	RejectDistribution(ctx context.Context, id string, req RejectDistributionPayload, actor string) (*DistributionResponse, error)
+	CancelDistribution(ctx context.Context, id string, reason string, actor string) (*DistributionResponse, error)
 }
 
 // ServiceOption mengonfigurasi dependensi opsional untuk Inventory Service.
@@ -68,14 +90,30 @@ func WithOpsRepository(opsRepo OpsRepository) ServiceOption {
 	return func(s *service) { s.opsRepo = opsRepo }
 }
 
+// WithDistributionRepository menyuntikkan DistributionRepository opsional (berguna untuk unit test).
+func WithDistributionRepository(distRepo DistributionRepository) ServiceOption {
+	return func(s *service) { s.distRepo = distRepo }
+}
+
+// WithVirtualStorageResolver menyuntikkan resolver lokasi virtual transit distribusi.
+func WithVirtualStorageResolver(vr VirtualStorageResolver) ServiceOption {
+	return func(s *service) { s.virtualStorageResolver = vr }
+}
+
 // WithCatalogReader menyuntikkan pembaca metadata item & COA persediaan.
 func WithCatalogReader(r CatalogInventoryReader) ServiceOption {
 	return func(s *service) { s.catalogReader = r }
 }
 
 // WithStorageChecker menyuntikkan verifikator lokasi gudang/depo.
+// Bila implementasi sekaligus memenuhi VirtualStorageResolver, resolver ikut terdaftar otomatis.
 func WithStorageChecker(sc StorageChecker) ServiceOption {
-	return func(s *service) { s.storageChecker = sc }
+	return func(s *service) {
+		s.storageChecker = sc
+		if vr, ok := sc.(VirtualStorageResolver); ok {
+			s.virtualStorageResolver = vr
+		}
+	}
 }
 
 // WithAccountVerifier menyuntikkan verifikator akun COA postable.
@@ -94,15 +132,17 @@ func WithMakerChecker(enforce bool) ServiceOption {
 }
 
 type service struct {
-	repo                Repository
-	opsRepo             OpsRepository
-	txManager           database.TransactionManager
-	auditWriter         audit.AuditWriter
-	catalogReader       CatalogInventoryReader
-	storageChecker      StorageChecker
-	accountVerifier     AccountVerifier
-	journalPort         AccountingJournalPort
-	enforceMakerChecker bool
+	repo                   Repository
+	opsRepo                OpsRepository
+	distRepo               DistributionRepository
+	txManager              database.TransactionManager
+	auditWriter            audit.AuditWriter
+	catalogReader          CatalogInventoryReader
+	storageChecker         StorageChecker
+	virtualStorageResolver VirtualStorageResolver
+	accountVerifier        AccountVerifier
+	journalPort            AccountingJournalPort
+	enforceMakerChecker    bool
 }
 
 // NewService membuat instance Service inventory.
@@ -110,6 +150,9 @@ func NewService(repo Repository, opts ...ServiceOption) Service {
 	s := &service{repo: repo}
 	if op, ok := repo.(OpsRepository); ok {
 		s.opsRepo = op
+	}
+	if dr, ok := repo.(DistributionRepository); ok {
+		s.distRepo = dr
 	}
 	for _, opt := range opts {
 		if opt != nil {

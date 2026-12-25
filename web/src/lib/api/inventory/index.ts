@@ -21,6 +21,18 @@ import type {
   TransferRequestRecord,
   CreateTransferRequestDTO,
   TransferRequestListParams,
+  DistributionRequestRecord,
+  CreateDistributionRequestDTO,
+  UpdateDistributionRequestDTO,
+  DistributionRequestListParams,
+  AvailableBatchRecord,
+  DistributionRecord,
+  CreateDistributionDTO,
+  UpdateDistributionDTO,
+  DeliverDistributionDTO,
+  ConfirmDistributionDTO,
+  RejectDistributionDTO,
+  DistributionListParams,
 } from '../../types/inventory';
 
 function defaultMeta(len: number, page = 1, limit = 20): InventoryPaginationMeta {
@@ -303,6 +315,234 @@ export async function cancelTransferRequest(
 ): Promise<TransferRequestRecord> {
   const res = await authFetch<TransferRequestRecord>(
     `/inventory/transfer-requests/${encodeURIComponent(id)}/cancel`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ reason: reason || '' }),
+    },
+  );
+  return res.data;
+}
+
+// ==================== Distribution Requests (DRQ) ====================
+export async function listDistributionRequests(
+  params?: DistributionRequestListParams,
+): Promise<InventoryPaginatedResult<DistributionRequestRecord>> {
+  const q = new URLSearchParams();
+  if (params?.from_storage_id) q.set('from_storage_id', params.from_storage_id);
+  if (params?.to_storage_id) q.set('to_storage_id', params.to_storage_id);
+  if (params?.status) q.set('status', params.status);
+  if (params?.priority) q.set('priority', params.priority);
+  if (params?.search) q.set('search', params.search);
+  if (params?.page) q.set('page', String(params.page));
+  if (params?.limit) q.set('limit', String(params.limit));
+  const qs = q.toString() ? `?${q.toString()}` : '';
+  const res = await authFetch<DistributionRequestRecord[]>(`/inventory/distribution-requests${qs}`);
+  return {
+    data: res.data || [],
+    meta: res.meta || defaultMeta(res.data?.length || 0, params?.page, params?.limit),
+  };
+}
+
+export async function getDistributionRequestById(id: string): Promise<DistributionRequestRecord> {
+  const res = await authFetch<DistributionRequestRecord>(
+    `/inventory/distribution-requests/${encodeURIComponent(id)}`,
+  );
+  return res.data;
+}
+
+export async function createDistributionRequest(
+  payload: CreateDistributionRequestDTO,
+): Promise<DistributionRequestRecord> {
+  const res = await authFetch<DistributionRequestRecord>('/inventory/distribution-requests', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function updateDistributionRequest(
+  id: string,
+  payload: UpdateDistributionRequestDTO,
+): Promise<DistributionRequestRecord> {
+  const res = await authFetch<DistributionRequestRecord>(
+    `/inventory/distribution-requests/${encodeURIComponent(id)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    },
+  );
+  return res.data;
+}
+
+export async function proposeDistributionRequest(id: string): Promise<DistributionRequestRecord> {
+  const res = await authFetch<DistributionRequestRecord>(
+    `/inventory/distribution-requests/${encodeURIComponent(id)}/propose`,
+    { method: 'POST' },
+  );
+  return res.data;
+}
+
+export async function rejectDistributionRequest(
+  id: string,
+  reason: string,
+): Promise<DistributionRequestRecord> {
+  const res = await authFetch<DistributionRequestRecord>(
+    `/inventory/distribution-requests/${encodeURIComponent(id)}/reject`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    },
+  );
+  return res.data;
+}
+
+export async function closeDistributionRequest(
+  id: string,
+  reason?: string,
+): Promise<DistributionRequestRecord> {
+  const res = await authFetch<DistributionRequestRecord>(
+    `/inventory/distribution-requests/${encodeURIComponent(id)}/close`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ reason: reason || '' }),
+    },
+  );
+  return res.data;
+}
+
+export async function cancelDistributionRequest(
+  id: string,
+  reason?: string,
+): Promise<DistributionRequestRecord> {
+  const res = await authFetch<DistributionRequestRecord>(
+    `/inventory/distribution-requests/${encodeURIComponent(id)}/cancel`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ reason: reason || '' }),
+    },
+  );
+  return res.data;
+}
+
+// ==================== Stock Distributions (DST / Virtual Transit) ====================
+export async function listAvailableBatches(
+  storageId: string,
+  itemId: string,
+): Promise<AvailableBatchRecord[]> {
+  const q = new URLSearchParams({ storage_id: storageId, item_id: itemId });
+  const res = await authFetch<AvailableBatchRecord[]>(
+    `/inventory/distributions/available-batches?${q.toString()}`,
+  );
+  return res.data || [];
+}
+
+export async function listDistributions(
+  params?: DistributionListParams,
+): Promise<InventoryPaginatedResult<DistributionRecord>> {
+  const q = new URLSearchParams();
+  if (params?.distribution_request_id) q.set('distribution_request_id', params.distribution_request_id);
+  if (params?.from_storage_id) q.set('from_storage_id', params.from_storage_id);
+  if (params?.to_storage_id) q.set('to_storage_id', params.to_storage_id);
+  if (params?.status) q.set('status', params.status);
+  if (params?.in_transit_only) q.set('in_transit_only', 'true');
+  if (params?.search) q.set('search', params.search);
+  if (params?.page) q.set('page', String(params.page));
+  if (params?.limit) q.set('limit', String(params.limit));
+  const qs = q.toString() ? `?${q.toString()}` : '';
+  const res = await authFetch<DistributionRecord[]>(`/inventory/distributions${qs}`);
+  return {
+    data: res.data || [],
+    meta: res.meta || defaultMeta(res.data?.length || 0, params?.page, params?.limit),
+  };
+}
+
+export async function getDistributionById(id: string): Promise<DistributionRecord> {
+  const res = await authFetch<DistributionRecord>(
+    `/inventory/distributions/${encodeURIComponent(id)}`,
+  );
+  return res.data;
+}
+
+export async function createDistribution(
+  payload: CreateDistributionDTO,
+): Promise<DistributionRecord> {
+  const res = await authFetch<DistributionRecord>('/inventory/distributions', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function updateDistribution(
+  id: string,
+  payload: UpdateDistributionDTO,
+): Promise<DistributionRecord> {
+  const res = await authFetch<DistributionRecord>(
+    `/inventory/distributions/${encodeURIComponent(id)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    },
+  );
+  return res.data;
+}
+
+export async function approveDistribution(id: string): Promise<DistributionRecord> {
+  const res = await authFetch<DistributionRecord>(
+    `/inventory/distributions/${encodeURIComponent(id)}/approve`,
+    { method: 'POST' },
+  );
+  return res.data;
+}
+
+export async function deliverDistribution(
+  id: string,
+  payload: DeliverDistributionDTO,
+): Promise<DistributionRecord> {
+  const res = await authFetch<DistributionRecord>(
+    `/inventory/distributions/${encodeURIComponent(id)}/deliver`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+  return res.data;
+}
+
+export async function confirmDistribution(
+  id: string,
+  payload: ConfirmDistributionDTO,
+): Promise<DistributionRecord> {
+  const res = await authFetch<DistributionRecord>(
+    `/inventory/distributions/${encodeURIComponent(id)}/confirm`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+  return res.data;
+}
+
+export async function rejectDistribution(
+  id: string,
+  payload: RejectDistributionDTO,
+): Promise<DistributionRecord> {
+  const res = await authFetch<DistributionRecord>(
+    `/inventory/distributions/${encodeURIComponent(id)}/reject`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+  return res.data;
+}
+
+export async function cancelDistribution(
+  id: string,
+  reason?: string,
+): Promise<DistributionRecord> {
+  const res = await authFetch<DistributionRecord>(
+    `/inventory/distributions/${encodeURIComponent(id)}/cancel`,
     {
       method: 'POST',
       body: JSON.stringify({ reason: reason || '' }),

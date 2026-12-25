@@ -114,8 +114,13 @@ var DefaultPermissions = []Permission{
 	{Code: "role:update", Name: "Ubah Peran", Module: "Manajemen Pengguna"},
 	{Code: "role:delete", Name: "Hapus Peran", Module: "Manajemen Pengguna"},
 
+	// Master Gudang & Depo (Storage)
+	{Code: "storage:read", Name: "Lihat Daftar Gudang & Depo", Module: "Master Gudang & Depo"},
+	{Code: "storage:create", Name: "Tambah Gudang & Depo", Module: "Master Gudang & Depo"},
+	{Code: "storage:update", Name: "Ubah Gudang & Depo", Module: "Master Gudang & Depo"},
+	{Code: "storage:delete", Name: "Hapus Gudang & Depo", Module: "Master Gudang & Depo"},
+
 	// Inventory / Logistik Stok
-	{Code: "storage:read", Name: "Lihat Daftar Gudang & Depo", Module: "Inventory"},
 	{Code: "inventory:read", Name: "Lihat Saldo & Kartu Stok", Module: "Inventory"},
 	{Code: "inventory:manage", Name: "Kelola Threshold & Mutasi Stok", Module: "Inventory"},
 	{Code: "inventory:opname:read", Name: "Lihat Dokumen Stock Opname & Penyesuaian", Module: "Inventory"},
@@ -123,6 +128,10 @@ var DefaultPermissions = []Permission{
 	{Code: "inventory:transfer_request:read", Name: "Lihat Permintaan Mutasi Depo", Module: "Inventory"},
 	{Code: "inventory:transfer_request:create", Name: "Buat Permintaan Mutasi Depo", Module: "Inventory"},
 	{Code: "inventory:transfer_request:approve", Name: "Setujui & Penuhi Permintaan Mutasi Depo", Module: "Inventory"},
+	{Code: "inventory:distribution:read", Name: "Lihat Permintaan & Dokumen Distribusi Stok", Module: "Inventory"},
+	{Code: "inventory:distribution:request", Name: "Buat & Ajukan Permintaan Distribusi Stok", Module: "Inventory"},
+	{Code: "inventory:distribution:manage", Name: "Proses, Setujui, & Kirim Distribusi Gudang", Module: "Inventory"},
+	{Code: "inventory:distribution:confirm", Name: "Konfirmasi / Tolak Penerimaan Distribusi Unit", Module: "Inventory"},
 
 	// Procurement - Supplier / PBF
 	{Code: "procurement:supplier:read", Name: "Lihat Master Pemasok/PBF", Module: "Pengadaan"},

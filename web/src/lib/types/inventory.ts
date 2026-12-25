@@ -19,7 +19,12 @@ export type MovementType =
   | 'TRANSFER_OUT'
   | 'OPNAME_ADJUSTMENT'
   | 'OPENING_STOCK'
-  | 'EXPIRED_WRITEOFF';
+  | 'EXPIRED_WRITEOFF'
+  | 'DISTRIBUTION_OUT'
+  | 'DISTRIBUTION_TRANSIT_IN'
+  | 'DISTRIBUTION_TRANSIT_OUT'
+  | 'DISTRIBUTION_IN'
+  | 'DISTRIBUTION_RETURN_IN';
 
 export type ReferenceType =
   | 'DISPENSING'
@@ -32,7 +37,8 @@ export type ReferenceType =
   | 'TRANSFER_REQUEST'
   | 'OPNAME'
   | 'OPENING_STOCK'
-  | 'ADJUSTMENT';
+  | 'ADJUSTMENT'
+  | 'DISTRIBUTION';
 
 export type DecimalValue = string | number;
 
@@ -308,6 +314,212 @@ export interface TransferRequestListParams {
   from_storage_id?: string;
   to_storage_id?: string;
   status?: TransferRequestStatus;
+  search?: string;
+  page?: number;
+  limit?: number;
+}
+
+// ==================== Distribution Requests (DRQ) & Stock Distributions (DST) ====================
+export type DistributionRequestStatus =
+  | 'OPEN'
+  | 'PROPOSED'
+  | 'PROCESSED'
+  | 'CLOSED'
+  | 'REJECTED'
+  | 'CANCELLED';
+
+export type DistributionStatus =
+  | 'OPEN'
+  | 'APPROVED'
+  | 'DELIVERED'
+  | 'CONFIRMED'
+  | 'REJECTED'
+  | 'CANCELLED';
+
+export interface DistributionRequestItemRecord {
+  id: string;
+  item_id: string;
+  requested_qty: DecimalValue;
+  delivered_qty: DecimalValue;
+  confirmed_qty: DecimalValue;
+  remaining_qty: DecimalValue;
+  notes?: string;
+}
+
+export interface DistributionRequestSummaryRef {
+  id: string;
+  distribution_number: string;
+  distribution_date: string;
+  status: DistributionStatus;
+  has_discrepancy: boolean;
+}
+
+export interface DistributionRequestRecord {
+  id: string;
+  request_number: string;
+  from_storage_id: string;
+  to_storage_id: string;
+  request_date: string;
+  priority: TransferRequestPriority;
+  status: DistributionRequestStatus;
+  notes?: string;
+  proposed_at?: string;
+  proposed_by?: string;
+  processed_at?: string;
+  processed_by?: string;
+  closed_at?: string;
+  closed_by?: string;
+  close_reason?: string;
+  rejected_at?: string;
+  rejected_by?: string;
+  rejection_reason?: string;
+  cancelled_at?: string;
+  cancelled_by?: string;
+  cancel_reason?: string;
+  items?: DistributionRequestItemRecord[];
+  distributions?: DistributionRequestSummaryRef[];
+  created_at: string;
+  created_by: string;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface CreateDistributionRequestDTO {
+  from_storage_id: string;
+  to_storage_id: string;
+  request_date: string;
+  priority?: TransferRequestPriority;
+  notes?: string;
+  items: Array<{
+    item_id: string;
+    requested_qty: DecimalValue;
+    notes?: string;
+  }>;
+}
+
+export type UpdateDistributionRequestDTO = CreateDistributionRequestDTO;
+
+export interface DistributionRequestListParams {
+  from_storage_id?: string;
+  to_storage_id?: string;
+  status?: DistributionRequestStatus;
+  priority?: TransferRequestPriority;
+  search?: string;
+  page?: number;
+  limit?: number;
+}
+
+export interface AvailableBatchRecord {
+  batch_id: string;
+  stock_balance_id: string;
+  storage_id: string;
+  item_id: string;
+  batch_number: string;
+  expired_date: string;
+  quantity: DecimalValue;
+  available_balance_qty: DecimalValue;
+  hna?: DecimalValue;
+  purchase_price?: DecimalValue;
+  is_active: boolean;
+}
+
+export interface DistributionItemRecord {
+  id: string;
+  item_id: string;
+  batch_number: string;
+  expired_date: string;
+  dispatched_qty: DecimalValue;
+  received_qty: DecimalValue;
+  returned_qty: DecimalValue;
+  unit_hna?: DecimalValue;
+  unit_cost?: DecimalValue;
+  source_batch_id?: string;
+  virtual_batch_id?: string;
+  destination_batch_id?: string;
+  notes?: string;
+  receipt_notes?: string;
+}
+
+export interface DistributionRecord {
+  id: string;
+  distribution_number: string;
+  distribution_request_id?: string;
+  from_storage_id: string;
+  virtual_storage_id: string;
+  to_storage_id: string;
+  distribution_date: string;
+  status: DistributionStatus;
+  has_discrepancy: boolean;
+  notes?: string;
+  approved_at?: string;
+  approved_by?: string;
+  delivered_at?: string;
+  delivered_by?: string;
+  confirmed_at?: string;
+  confirmed_by?: string;
+  confirmation_notes?: string;
+  rejected_at?: string;
+  rejected_by?: string;
+  rejection_reason?: string;
+  cancelled_at?: string;
+  cancelled_by?: string;
+  cancel_reason?: string;
+  items?: DistributionItemRecord[];
+  created_at: string;
+  created_by: string;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface DistributionItemInputDTO {
+  item_id: string;
+  batch_number?: string;
+  expired_date?: string;
+  dispatched_qty: DecimalValue;
+  notes?: string;
+}
+
+export interface CreateDistributionDTO {
+  distribution_request_id?: string;
+  from_storage_id?: string;
+  to_storage_id?: string;
+  distribution_date: string;
+  notes?: string;
+  items?: DistributionItemInputDTO[];
+}
+
+export interface UpdateDistributionDTO {
+  distribution_date: string;
+  notes?: string;
+  items: DistributionItemInputDTO[];
+}
+
+export interface DeliverDistributionDTO {
+  idempotency_key: string;
+  close_request?: boolean;
+}
+
+export interface ConfirmDistributionDTO {
+  idempotency_key: string;
+  notes?: string;
+  items?: Array<{
+    id: string;
+    received_qty: DecimalValue;
+    notes?: string;
+  }>;
+}
+
+export interface RejectDistributionDTO {
+  idempotency_key: string;
+  reason: string;
+}
+
+export interface DistributionListParams {
+  distribution_request_id?: string;
+  from_storage_id?: string;
+  to_storage_id?: string;
+  status?: DistributionStatus;
+  in_transit_only?: boolean;
   search?: string;
   page?: number;
   limit?: number;

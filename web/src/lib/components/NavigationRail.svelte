@@ -59,8 +59,10 @@
       })
       .map((item) => ({
         ...item,
-        children: item.children.filter(
-          (sub) => !sub.permission || auth.hasPermission(sub.permission),
+        children: item.children.filter((sub) =>
+          sub.anyPermissions?.length
+            ? auth.hasAnyPermission(...sub.anyPermissions)
+            : !sub.permission || auth.hasPermission(sub.permission),
         ),
       }))
       .filter((item) => item.children.length > 0),

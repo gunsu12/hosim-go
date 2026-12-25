@@ -37,6 +37,7 @@ erDiagram
         string id PK "UUID v7"
         string name "Nama Titik Simpan (cth: Depo Ranap Lt 1)"
         string storage_type "Enum: central | depo | cabinet | virtual"
+        bool is_virtual_storage "Flag eksplisit proteksi lokasi virtual"
         float capacity "Kapasitas muat maksimal"
         string storage_parent_id FK "Referensi self-join ke Storage induk"
         string departement_id FK "Departemen penanggung jawab (opsional)"
@@ -87,7 +88,9 @@ sequenceDiagram
    - Suatu storage tidak boleh menunjuk dirinya sendiri atau turunannya sebagai `storage_parent_id`.
 2. **Kapasitas Non-Negatif**:
    - `capacity` harus berupa nilai numerik `>= 0`.
-3. **Integritas Penghapusan (Integrity on Delete)**:
+3. **Integritas Penghapusan & Proteksi Lokasi Virtual (`is_virtual_storage`)**:
+   - Kolom `is_virtual_storage` dijaga konsisten terhadap kolom `type` oleh database CHECK constraint `chk_storages_virtual_flag` (`(type = 'virtual' AND is_virtual_storage = TRUE) OR (type <> 'virtual' AND is_virtual_storage = FALSE)`).
+   - Lokasi virtual (`is_virtual_storage = true`) bersifat permanen: **tidak dapat dihapus** (`DELETE` selalu mengembalikan HTTP `422`) dan **tidak dapat diubah menjadi tipe non-virtual** (`PUT` selalu mengembalikan HTTP `422`).
    - Dilarang menghapus Storage jika masih menaungi child storage (sub-depo/lemari) aktif.
    - Dilarang menghapus Storage jika masih memiliki saldo stok aktif di modul inventori.
 
@@ -96,12 +99,21 @@ sequenceDiagram
 ## 6. 🌐 Endpoint REST API (`/api/v1/storages`)
 
 - **`GET /api/v1/storages`**:
-  - **Otorisasi RBAC**: Menggunakan `middleware.RequireAnyPermission("storage:read", "inventory:read", "procurement:requisition:read", "procurement:po:read", "procurement:receipt:read", "procurement:return:read")` agar seluruh divisi klinis, inventory, dan pengadaan dapat memilih lokasi gudang/depo.
+  - **Otorisasi RBAC**: Menggunakan `middleware.RequireAnyPermission("storage:read", "inventory:read", "inventory:distribution:read", "inventory:distribution:request", "inventory:distribution:manage", "inventory:distribution:confirm", "procurement:requisition:read", "procurement:po:read", "procurement:receipt:read", "procurement:return:read")` agar seluruh divisi klinis, inventory, distribusi, dan pengadaan dapat memilih lokasi gudang/depo.
   - **Query Parameters**:
-    - `exclude_virtual` (`true`/`false`): Menyaring lokasi virtual transit agar tidak dipilih saat penerimaaan barang/PR/PO.
-    - `storage_type` (`central`, `depo`, `cabinet`, `virtual`) & `search` (`ILIKE` nama/lokasi).
+    - `exclude_virtual` (`true`/`false`): Menyaring lokasi virtual transit agar tidak dipilih saat penerimaan barang/PR/PO.
+    - `storage_type` (`central`, `depo`, `cabinet`, `virtual`), `departement_id`, & `search` (`ILIKE` nama/lokasi).
     - `page` & `limit` (paginasi server-side; default `200`, batas maksimum `500`).
-  - **Sanitasi Error**: Kegagalan query internal mencatat error ke log server dan mengembalikan HTTP 500 standar tanpa detail SQL mentah (`detail: nil`).
+  - **Kompatibilitas JSON**: Menyertakan field lama (`id`, `departement_id`, `name`, `storage_type`, `location`) serta field tambahan (`departement_name`, `is_virtual_storage`, `capacity`, `storage_parent_id`, `storage_parent_name`, `created_at`, `updated_at`).
+- **`GET /api/v1/storages/:id`**:
+  - **Otorisasi RBAC**: `RequireAnyPermission("storage:read", "inventory:read", "inventory:distribution:read")`.
+- **`POST /api/v1/storages`**:
+  - **Otorisasi RBAC**: `storage:create`. Memvalidasi nama, lokasi, tipe, konsistensi `is_virtual_storage`, kapasitas `>= 0`, dan keberadaan `storage_parent_id`.
+- **`PUT /api/v1/storages/:id`**:
+  - **Otorisasi RBAC**: `storage:update`. Berjalan atomik dalam transaksi dengan `FOR UPDATE`, menolak siklus hierarki (`422`), dan menolak penurunan status lokasi virtual (`is_virtual_storage = true`) ke tipe non-virtual (`422`).
+- **`DELETE /api/v1/storages/:id`**:
+  - **Otorisasi RBAC**: `storage:delete`. Soft-delete atomik dalam transaksi dengan `FOR UPDATE`: menolak tanpa syarat jika `is_virtual_storage = true` (atau `type = 'virtual'`), masih memiliki sub-storage aktif, masih tertaut ke `service_units` aktif, atau masih memiliki saldo stok aktif (`quantity > 0`) di `stock_balances` (`422`).
+- **Sanitasi Error**: Kegagalan query internal mencatat error ke log server dan mengembalikan HTTP 500 standar tanpa detail SQL mentah (`detail: nil`).
 
 ---
 
@@ -118,8 +130,10 @@ Seeder pada [`seeder.go`](file:///c:/laragon/www/hosim-go/internal/organization/
 ## 8. 📂 Peta File Sumber Daya (Code Tour)
 
 - [`entity.go`](file:///c:/laragon/www/hosim-go/internal/organization/storage/entity.go): Definisi struct `Storage`, relasi self-join parent, relasi `Department`, dan hook auto-UUID.
-- [`repository.go`](file:///c:/laragon/www/hosim-go/internal/organization/storage/repository.go): Query daftar storage terpaginasi berbasis context.
-- [`handler.go`](file:///c:/laragon/www/hosim-go/internal/organization/storage/handler.go): HTTP handler `GET /storages`, RBAC `RequireAnyPermission`, & sanitasi error.
+- [`repository.go`](file:///c:/laragon/www/hosim-go/internal/organization/storage/repository.go): Query dan persistensi master storage berbasis context & transaction propagation.
+- [`service.go`](file:///c:/laragon/www/hosim-go/internal/organization/storage/service.go): Business rules CRUD, validasi hierarki anti-siklus, dan guard penghapusan atomik.
+- [`service_test.go`](file:///c:/laragon/www/hosim-go/internal/organization/storage/service_test.go): Unit test validasi, hierarki melingkar, dan guard penghapusan.
+- [`handler.go`](file:///c:/laragon/www/hosim-go/internal/organization/storage/handler.go): HTTP handler CRUD `/storages`, RBAC, & sanitasi error.
 - [`seeder.go`](file:///c:/laragon/www/hosim-go/internal/organization/storage/seeder.go): Seeder idempoten gudang utama, depo farmasi, dan storage unit layanan.
 - [`seeder_test.go`](file:///c:/laragon/www/hosim-go/internal/organization/storage/seeder_test.go): Unit test resolusi parent storage, penamaan, dan guard disambiguasi.
 - [`doc.go`](file:///c:/laragon/www/hosim-go/internal/organization/storage/doc.go): Dokumentasi ringkas package storage.
