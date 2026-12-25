@@ -3,6 +3,7 @@ import { login as apiLogin } from '$lib/api/auth';
 import type { AuthSession, UserProfile } from '../types';
 
 const STORAGE_KEY = 'hosim_auth_session';
+const ACTIVE_SITE_STORAGE_KEY = 'hosim_active_site_id';
 
 function loadInitialSession(): AuthSession | null {
   try {
@@ -31,6 +32,11 @@ export function createAuthStore() {
     });
     window.addEventListener('hosim:session-expired', () => {
       session = null;
+      try {
+        localStorage.removeItem(ACTIVE_SITE_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
     });
   }
 
@@ -88,6 +94,11 @@ export function createAuthStore() {
     logout(): void {
       session = null;
       localStorage.removeItem(STORAGE_KEY);
+      try {
+        localStorage.removeItem(ACTIVE_SITE_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
     }
   };
 }

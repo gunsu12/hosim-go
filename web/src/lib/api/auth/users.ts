@@ -1,9 +1,10 @@
 import { authFetch, type PaginatedData } from '../client';
-import type { UserRecord, CreateUserDTO, UpdateUserDTO } from '../../types/auth';
+import type { UserRecord, CreateUserDTO, UpdateUserDTO, TransferUserSiteDTO } from '../../types/auth';
 
 export async function getUsers(params?: {
   search?: string;
   role_id?: string;
+  site_id?: string;
   is_active?: boolean;
   page?: number;
   limit?: number;
@@ -11,6 +12,7 @@ export async function getUsers(params?: {
   const q = new URLSearchParams();
   if (params?.search) q.set('search', params.search);
   if (params?.role_id) q.set('role_id', params.role_id);
+  if (params?.site_id) q.set('site_id', params.site_id);
   if (params?.is_active !== undefined) q.set('is_active', String(params.is_active));
   if (params?.page) q.set('page', String(params.page));
   if (params?.limit) q.set('limit', String(params.limit));
@@ -57,6 +59,14 @@ export async function linkPractitioner(id: string, practitioner_id: string): Pro
 export async function unlinkPractitioner(id: string): Promise<UserRecord> {
   const res = await authFetch<UserRecord>(`/auth/users/${id}/unlink-practitioner`, {
     method: 'POST',
+  });
+  return res.data;
+}
+
+export async function transferUserSite(id: string, payload: TransferUserSiteDTO): Promise<UserRecord> {
+  const res = await authFetch<UserRecord>(`/auth/users/${id}/transfer-site`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
   });
   return res.data;
 }

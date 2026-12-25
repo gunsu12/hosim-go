@@ -16,6 +16,8 @@
     getPermissions
   } from '$lib/api/auth';
   import { getPractitioners } from '$lib/api/practitioners';
+  import { getSites } from '$lib/api/organization/sites';
+  import { auth } from '$lib/stores/auth.svelte';
   import UsersTab from './components/UsersTab.svelte';
   import RolesTab from './components/RolesTab.svelte';
   import PermissionsTab from './components/PermissionsTab.svelte';
@@ -24,12 +26,14 @@
   import UserDeleteModal from './components/UserDeleteModal.svelte';
   import RoleDeleteModal from './components/RoleDeleteModal.svelte';
   import LinkPractitionerModal from './components/LinkPractitionerModal.svelte';
+  import TransferUserSiteModal from './components/TransferUserSiteModal.svelte';
   import type {
     UserRecord,
     RoleRecord,
     PermissionRecord
   } from '../../types/auth';
   import type { PractitionerRecord } from '../../types/master/practitioner';
+  import type { SiteRecord } from '../../types/master/site';
 
   interface Props {
     initialTab?: 'users' | 'roles' | 'permissions';
@@ -52,13 +56,17 @@
 
   let users = $state<UserRecord[]>([]);
   let roles = $state<RoleRecord[]>([]);
+  let sites = $state<SiteRecord[]>([]);
   let permissions = $state<PermissionRecord[]>([]);
   let practitioners = $state<PractitionerRecord[]>([]);
 
   // Filters State
   let userSearch = $state('');
   let filterRole = $state('');
+  let filterSite = $state('');
   let filterStatus = $state('');
+
+  const isAdmin = $derived(auth.hasRole('ADMIN'));
 
   let roleSearch = $state('');
   let permSearch = $state('');
@@ -82,6 +90,9 @@
   let showLinkPractitionerModal = $state(false);
   let userToLink = $state<UserRecord | null>(null);
 
+  let showTransferSiteModal = $state(false);
+  let userToTransfer = $state<UserRecord | null>(null);
+
   function showSuccess(msg: string) {
     successMessage = msg;
     setTimeout(() => {
@@ -93,22 +104,25 @@
     isLoading = true;
     errorMessage = null;
     try {
-      const [uRes, rRes, pRes, prRes] = await Promise.all([
+      const [uRes, rRes, pRes, prRes, sRes] = await Promise.all([
         getUsers({
           search: userSearch.trim() || undefined,
           role_id: filterRole || undefined,
+          site_id: filterSite || undefined,
           is_active: filterStatus ? filterStatus === 'true' : undefined,
           limit: 100
         }),
         getRoles(),
         getPermissions(),
-        getPractitioners({ limit: 100 })
+        getPractitioners({ limit: 100 }),
+        isAdmin ? getSites({ limit: 200 }).catch(() => ({ data: [] as SiteRecord[] })) : Promise.resolve({ data: [] as SiteRecord[] })
       ]);
 
       users = uRes.data || [];
       roles = rRes || [];
       permissions = pRes || [];
       practitioners = prRes.data || [];
+      sites = sRes.data || [];
     } catch (err: any) {
       errorMessage = err.message || 'Gagal memuat data otentikasi & wewenang';
     } finally {
@@ -158,6 +172,11 @@
   function handleOpenLinkPractitioner(u: UserRecord) {
     userToLink = u;
     showLinkPractitionerModal = true;
+  }
+
+  function handleOpenTransferSite(u: UserRecord) {
+    userToTransfer = u;
+    showTransferSiteModal = true;
   }
 </script>
 
@@ -261,17 +280,21 @@
     <UsersTab
       {users}
       {roles}
+      {sites}
       {practitioners}
       {isLoading}
       {userSearch}
       {filterRole}
+      {filterSite}
       {filterStatus}
       onSearchChange={(val) => { userSearch = val; loadData(); }}
       onFilterRoleChange={(val) => { filterRole = val; loadData(); }}
+      onFilterSiteChange={(val) => { filterSite = val; loadData(); }}
       onFilterStatusChange={(val) => { filterStatus = val; loadData(); }}
       onOpenEditUser={handleOpenEditUser}
       onOpenDeleteUser={handleOpenDeleteUser}
       onOpenLinkPractitioner={handleOpenLinkPractitioner}
+      onOpenTransferSite={handleOpenTransferSite}
     />
   {:else if activeTab === 'roles'}
     <RolesTab
@@ -304,6 +327,7 @@
   mode={userModalMode}
   user={selectedUser}
   {roles}
+  {sites}
   {practitioners}
   onClose={() => { showUserModal = false; selectedUser = null; }}
   onSuccess={(saved) => {
@@ -355,6 +379,18 @@
   onClose={() => { showLinkPractitionerModal = false; userToLink = null; }}
   onSuccess={(updated) => {
     showSuccess(`Tautan tenaga medis untuk '${updated.username}' berhasil diperbarui!`);
+    loadData();
+  }}
+/>
+
+<!-- 6. Transfer Site Pengguna (Khusus ADMIN) -->
+<TransferUserSiteModal
+  isOpen={showTransferSiteModal}
+  user={userToTransfer}
+  {sites}
+  onClose={() => { showTransferSiteModal = false; userToTransfer = null; }}
+  onSuccess={(updated) => {
+    showSuccess(`Pengguna '${updated.username}' berhasil dipindahkan ke site ${updated.site_code || ''}! Sesi lama dicabut.`);
     loadData();
   }}
 />

@@ -13,9 +13,12 @@
     ShieldCheck,
     LayoutGrid,
     ChevronRight,
+    Building2,
   } from "@lucide/svelte";
   import { onMount } from "svelte";
   import { checkBackendHealth } from "$lib/api/client";
+  import { siteStore } from "$lib/stores/site.svelte";
+  import M3Select from "./m3/M3Select.svelte";
   import ThemeToggle from "./ThemeToggle.svelte";
   import type { UserProfile } from "../types";
 
@@ -82,9 +85,21 @@
 
   onMount(() => {
     refreshHealth();
+    if (user?.role?.toUpperCase() === "ADMIN") {
+      void siteStore.loadSites();
+    }
     const interval = setInterval(refreshHealth, 15000);
     return () => clearInterval(interval);
   });
+
+  const isAdmin = $derived(user?.role?.toUpperCase() === "ADMIN");
+  const siteOptions = $derived(
+    siteStore.sites.map((s) => ({
+      value: s.id,
+      label: `[${s.code}] ${s.name}`,
+      badge: s.is_active ? undefined : "Nonaktif",
+    })),
+  );
 </script>
 
 <svelte:window onclick={handleDocumentClick} />
@@ -170,8 +185,42 @@
     </div>
   </div>
 
-  <!-- Status Backend & Profil Pengguna -->
+  <!-- Site Switcher / Badge, Theme Switcher & Profil Pengguna -->
   <div class="flex items-center gap-2 sm:gap-3 relative">
+    {#if user}
+      {#if isAdmin}
+        <div class="hidden sm:flex items-center gap-1.5 min-w-[210px] max-w-[260px]" title="Ganti Site Aktif (Khusus ADMIN)">
+          <Building2 class="w-4 h-4 text-[#0b57d0] dark:text-[#a8c7fa] shrink-0" />
+          <div class="flex-1 min-w-0">
+            <M3Select
+              size="sm"
+              value={siteStore.activeSiteId}
+              options={siteOptions}
+              placeholder="Pilih Site..."
+              onchange={(val) => {
+                if (val && val !== siteStore.activeSiteId) {
+                  siteStore.setActiveSite(val);
+                }
+              }}
+            />
+          </div>
+        </div>
+      {:else}
+        <div
+          class="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#e8f0fe] dark:bg-[#0b57d0]/20 text-[#0b57d0] dark:text-[#a8c7fa] border border-[#d3e3fd] dark:border-[#0b57d0]/40 text-xs font-semibold"
+          title={user.site_name || "Rumah Sakit Aktif"}
+        >
+          <Building2 class="w-3.5 h-3.5 shrink-0" />
+          <span class="font-mono font-bold">{user.site_code || "RS01"}</span>
+          {#if user.site_name}
+            <span class="hidden lg:inline truncate max-w-[140px] font-medium">
+              {user.site_name}
+            </span>
+          {/if}
+        </div>
+      {/if}
+    {/if}
+
     <!-- Theme Switcher (Terang / Gelap / Sistem) -->
     <ThemeToggle />
 

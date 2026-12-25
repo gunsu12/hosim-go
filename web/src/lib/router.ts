@@ -9,6 +9,7 @@ export const ROUTE_MAP: Record<string, string> = {
   'anamnesis': '/clinical/anamnesis',
 
   // Master Data Domains
+  'master-site': '/master/site',
   'master-patient': '/master/patient',
   'master-practitioner': '/master/practitioner',
   'master-departement': '/master/departement',

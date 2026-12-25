@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { User, CheckCircle2, AlertCircle, Loader2 } from '@lucide/svelte';
   import M3Modal from '../../../components/m3/M3Modal.svelte';
   import M3Button from '../../../components/m3/M3Button.svelte';
@@ -6,14 +7,18 @@
   import M3Select from '../../../components/m3/M3Select.svelte';
   import PractitionerLookupInput from '../../../components/PractitionerLookupInput.svelte';
   import { createUser, updateUser } from '$lib/api/auth';
+  import { auth } from '$lib/stores/auth.svelte';
+  import { siteStore } from '$lib/stores/site.svelte';
   import type { UserRecord, RoleRecord, CreateUserDTO, UpdateUserDTO } from '../../../types/auth';
   import type { PractitionerRecord } from '../../../types/master/practitioner';
+  import type { SiteRecord } from '../../../types/master/site';
 
   interface Props {
     isOpen: boolean;
     mode: 'create' | 'edit';
     user?: UserRecord | null;
     roles: RoleRecord[];
+    sites?: SiteRecord[];
     practitioners?: PractitionerRecord[];
     onClose: () => void;
     onSuccess: (saved: UserRecord) => void;
@@ -24,6 +29,7 @@
     mode = 'create',
     user = null,
     roles = [],
+    sites = [],
     practitioners = [],
     onClose = () => {},
     onSuccess = () => {}
@@ -34,32 +40,49 @@
   let name = $state('');
   let password = $state('');
   let roleId = $state('');
+  let siteId = $state('');
   let practitionerId = $state('');
   let isActive = $state(true);
   let isSubmitting = $state(false);
   let errorMessage = $state<string | null>(null);
+  let wasOpen = false;
+
+  const isAdmin = $derived(auth.hasRole('ADMIN'));
+  const siteOptions = $derived(
+    sites.map((s) => ({
+      value: s.id,
+      label: `[${s.code}] ${s.name}`,
+      badge: s.is_active ? undefined : 'Nonaktif'
+    }))
+  );
 
   $effect(() => {
-    if (isOpen) {
-      errorMessage = null;
-      if (mode === 'edit' && user) {
-        username = user.username;
-        email = user.email;
-        name = user.name;
-        password = '';
-        roleId = user.role_id || (roles.find((r) => r.code === user.role)?.id || '');
-        practitionerId = user.practitioner_id || '';
-        isActive = user.is_active;
-      } else {
-        username = '';
-        email = '';
-        name = '';
-        password = '';
-        roleId = roles.length > 0 ? roles[0].id : '';
-        practitionerId = '';
-        isActive = true;
-      }
+    const open = isOpen;
+    if (open && !wasOpen) {
+      untrack(() => {
+        errorMessage = null;
+        if (mode === 'edit' && user) {
+          username = user.username;
+          email = user.email;
+          name = user.name;
+          password = '';
+          roleId = user.role_id || (roles.find((r) => r.code === user.role)?.id || '');
+          siteId = user.site_id || '';
+          practitionerId = user.practitioner_id || '';
+          isActive = user.is_active;
+        } else {
+          username = '';
+          email = '';
+          name = '';
+          password = '';
+          roleId = roles.length > 0 ? roles[0].id : '';
+          siteId = siteStore.activeSiteId || auth.user?.site_id || (sites[0]?.id || '');
+          practitionerId = '';
+          isActive = true;
+        }
+      });
     }
+    wasOpen = open;
   });
 
   async function handleSubmit(e: SubmitEvent) {
@@ -92,6 +115,7 @@
           password: password,
           name: name.trim(),
           role_id: roleId || undefined,
+          site_id: siteId || undefined,
           practitioner_id: practitionerId.trim() ? practitionerId.trim() : undefined,
           is_active: isActive
         };
@@ -221,6 +245,22 @@
           helperText="Dokter bertanggung jawab atas SOAP rekam medis & SATUSEHAT."
         />
       </div>
+
+      {#if isAdmin && siteOptions.length > 0}
+        <div class="sm:col-span-2">
+          <M3Select
+            id="form-user-site"
+            label="Rumah Sakit / Site Penempatan"
+            required={mode === 'create'}
+            disabled={mode === 'edit'}
+            bind:value={siteId}
+            options={siteOptions}
+            helperText={mode === 'edit'
+              ? 'Gunakan aksi Transfer Site pada tabel pengguna untuk memindahkan akun ke RS lain.'
+              : 'Menentukan isolasi data pasien, nakes, dan master organisasi untuk akun ini.'}
+          />
+        </div>
+      {/if}
     </div>
   </div>
 

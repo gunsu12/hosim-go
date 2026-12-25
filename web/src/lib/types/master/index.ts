@@ -1,5 +1,6 @@
 // Master Data Domain Types Barrel Export
 
+export * from './site';
 export * from './patient';
 export * from './practitioner';
 export * from './departement';

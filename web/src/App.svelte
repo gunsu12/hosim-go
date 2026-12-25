@@ -8,6 +8,7 @@
   import DesktopLauncher from '$lib/pages/launcher/DesktopLauncher.svelte';
   import ModulePlaceholder from '$lib/pages/launcher/ModulePlaceholder.svelte';
   import { auth } from '$lib/stores/auth.svelte';
+  import { siteStore } from '$lib/stores/site.svelte';
   import type { BodyFinding, ClinicalNotes } from '$lib/types';
   import { getNavFromCurrentHash, setHashFromNav, getModuleFromNav } from '$lib/router';
 
@@ -19,6 +20,7 @@
 
   // Domain Master Pages (Organized in domain folders matching internal/master/)
   import {
+    SitePage,
     PatientPage,
     PractitionerPage,
     DepartementPage,
@@ -193,7 +195,10 @@
     <TopBar
       onToggleSidebar={() => isSidebarExpanded = !isSidebarExpanded}
       user={auth.user}
-      onLogout={() => auth.logout()}
+      onLogout={() => {
+        siteStore.reset();
+        auth.logout();
+      }}
       {activeModule}
       onNavigateToDesktop={handleNavigateToDesktop}
     />
@@ -239,8 +244,14 @@
             savedScrollTop={launcherScrollTop}
           />
 
-        <!-- 2. CLINICAL MODULES -->
-        {:else if activeNav === 'physical'}
+        <!-- 1.5 MASTER SITE (GLOBAL - KHUSUS ADMIN) -->
+        {:else if activeNav === 'master-site'}
+          <SitePage />
+
+        {:else}
+          {#key siteStore.activeSiteId || auth.user?.site_id || 'default'}
+            <!-- 2. CLINICAL MODULES -->
+            {#if activeNav === 'physical'}
           <PhysicalExamPage
             bind:findings
             onSave={handleSaveExamination}
@@ -453,6 +464,8 @@
               <p class="mt-2">2. <strong>14 Ags 2026, 09:30</strong> — Rawat Jalan Kontrol Rutin Hipertensi di Poliklinik Penyakit Dalam</p>
             </div>
           </div>
+        {/if}
+          {/key}
         {/if}
       </main>
     </div>

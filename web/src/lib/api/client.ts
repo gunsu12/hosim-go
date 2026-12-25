@@ -1,7 +1,27 @@
 const API_BASE = '/api/v1';
 const STORAGE_KEY = 'hosim_auth_session';
+const ACTIVE_SITE_STORAGE_KEY = 'hosim_active_site_id';
 
-export { API_BASE, STORAGE_KEY };
+export { API_BASE, STORAGE_KEY, ACTIVE_SITE_STORAGE_KEY };
+
+export function getActiveSiteId(): string | null {
+  try {
+    return localStorage.getItem(ACTIVE_SITE_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function getSessionRole(): string | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed?.user?.role ? String(parsed.user.role).toUpperCase() : null;
+  } catch {
+    return null;
+  }
+}
 
 export interface ApiResponse<T> {
   success: boolean;
@@ -105,6 +125,13 @@ export async function authFetch<T>(endpoint: string, options: RequestInit = {}):
 
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  // Untuk role ADMIN, teruskan header X-Site-ID dari site switcher aktif
+  const role = getSessionRole();
+  const activeSiteId = getActiveSiteId();
+  if (role === 'ADMIN' && activeSiteId && !headers['X-Site-ID']) {
+    headers['X-Site-ID'] = activeSiteId;
   }
 
   if (options.body && !(options.body instanceof FormData) && !headers['Content-Type']) {

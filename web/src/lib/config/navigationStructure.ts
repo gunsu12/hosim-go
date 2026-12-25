@@ -62,6 +62,12 @@ export const navigationStructure: MenuItem[] = [
     icon: Database,
     children: [
       {
+        id: "master-site",
+        label: "Rumah Sakit / Site",
+        badge: "Admin",
+        permission: "site:read",
+      },
+      {
         id: "master-patient",
         label: "Pasien (Patient)",
         badge: null,

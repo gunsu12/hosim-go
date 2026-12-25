@@ -8,6 +8,10 @@ export interface UserProfile {
   role: string;
   role_id?: string;
   role_name?: string;
+  site_id?: string;
+  site_code?: string;
+  site_name?: string;
+  scope_version?: number;
   practitioner_id?: string;
   permissions: string[];
   is_active?: boolean;
@@ -39,6 +43,10 @@ export interface UserRecord {
   role_id?: string;
   role: string;
   role_name?: string;
+  site_id?: string;
+  site_code?: string;
+  site_name?: string;
+  scope_version?: number;
   practitioner_id?: string;
   permissions: string[];
   is_active: boolean;
@@ -51,6 +59,7 @@ export interface CreateUserDTO {
   password: string;
   name: string;
   role_id?: string;
+  site_id?: string;
   practitioner_id?: string;
   is_active?: boolean;
 }
@@ -59,9 +68,15 @@ export interface UpdateUserDTO {
   name: string;
   email: string;
   role_id?: string;
+  site_id?: string;
   practitioner_id?: string;
   is_active?: boolean;
   password?: string;
+}
+
+export interface TransferUserSiteDTO {
+  target_site_id: string;
+  reason: string;
 }
 
 export interface LinkPractitionerDTO {
